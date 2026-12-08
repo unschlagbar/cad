@@ -23,12 +23,15 @@ use iron_oxide::primitives::Vec2;
 use iron_oxide::{
     graphics::{
         DeviceConfig, GpuPreference, HostBuffer, Resources, Swapchain, VkBase, VulkanImage,
-        as_bytes, intersect,
+        as_bytes, intersect, set_window_background,
     },
     primitives::Matrix4,
     ui::{FontImage, Ui},
 };
-use pyronyx::khr::swapchain::{SwapchainDevice, SwapchainQueue};
+use pyronyx::khr::{
+    present_wait::PresentWaitDevice,
+    swapchain::{SwapchainDevice, SwapchainQueue},
+};
 use pyronyx::vk::{
     self, BufferUsageFlags, CommandBuffer, CommandPool, Extent2D, Fence, PipelineStageFlags,
     Rect2D, RenderPass, Semaphore,
@@ -66,6 +69,10 @@ pub struct Renderer {
     /// presentation that waited on it is done, which is known per image.
     render_finished: Vec<Semaphore>,
     in_flight: Fence,
+    /// The id of the last present, counting up; ids need `VkBase::present_wait`.
+    present_id: u64,
+    /// The last present not yet seen on screen by [`Renderer::wait_shown`].
+    unshown: Option<u64>,
 
     resources: Resources,
     font_atlas: VulkanImage,
@@ -86,6 +93,10 @@ pub struct Lost;
 
 /// Turns the errors that mean [`Lost`] into it. Any other error is a bug or
 /// out of memory, and panics with `call`.
+/// How long [`Renderer::wait_shown`] waits, in nanoseconds. A covered
+/// window may never show a frame, and must not stall the event loop.
+const SHOWN_TIMEOUT: u64 = 100_000_000;
+
 fn check<T>(result: Result<T, vk::Error>, call: &str) -> Result<T, Lost> {
     result.map_err(|e| match e {
         vk::Error::DeviceLost | vk::Error::SurfaceLostKHR => Lost,
@@ -105,6 +116,9 @@ impl Renderer {
             ..Default::default()
         };
         let (base, surface) = VkBase::create(vk::API_VERSION_1_2, c"cad", window, &config);
+        // A live resize exposes the window's right and bottom edges, which
+        // belong to the viewport.
+        set_window_background(window, scene_pass::BACKGROUND);
         let size = window.inner_size();
         let extent = Extent2D {
             width: size.width,
@@ -199,6 +213,8 @@ impl Renderer {
             image_available,
             render_finished: Vec::new(),
             in_flight,
+            present_id: 0,
+            unshown: None,
             resources,
             font_atlas,
             projection,
@@ -242,6 +258,8 @@ impl Renderer {
                 .recreate(&self.base, self.ui_pass, &mut [vk::ImageView::null()]),
             "create swapchain",
         )?;
+        // Its presents belong to the swapchain just replaced.
+        self.unshown = None;
         self.swapchain_images = self
             .base
             .device
@@ -372,13 +390,45 @@ impl Renderer {
             image_indices: &image_index,
             ..Default::default()
         };
+        self.present_id += 1;
+        let mut present_id = vk::PresentIdKHR {
+            swapchain_count: 1,
+            present_ids: &self.present_id,
+            ..Default::default()
+        };
+        let present = if self.base.present_wait {
+            present.next(&mut present_id)
+        } else {
+            present
+        };
         match self.base.present_queue.present(&present) {
-            Ok(()) => {}
+            Ok(()) => self.unshown = self.base.present_wait.then_some(self.present_id),
             Err(vk::Error::OutOfDateKHR | vk::Error::SuboptimalKHR) => self.rebuild()?,
             Err(e) => check(Err(e), "queue_present")?,
         }
 
         Ok(Some(FrameTiming { ui_update }))
+    }
+
+    /// Waits until the last presented frame is on screen. Called after each
+    /// frame, it keeps at most one image queued for display: the next frame
+    /// starts right after a refresh, with the input that arrived meanwhile.
+    /// Returns how long it waited, or `None` where the GPU cannot tell.
+    pub fn wait_shown(&mut self) -> Result<Option<Duration>, Lost> {
+        let Some(id) = self.unshown.take() else {
+            return Ok(None);
+        };
+        let start = Instant::now();
+        match self
+            .base
+            .device
+            .wait_for_present(self.swapchain.inner, id, SHOWN_TIMEOUT)
+        {
+            // Out of date: the next frame rebuilds the swapchain anyway.
+            Ok(()) | Err(vk::Error::Timeout | vk::Error::OutOfDateKHR) => {}
+            Err(e) => check(Err(e), "wait_for_present")?,
+        }
+        Ok(Some(start.elapsed()))
     }
 
     fn record(&self, image_index: u32, camera: &OrbitCamera, doc: &Document) {

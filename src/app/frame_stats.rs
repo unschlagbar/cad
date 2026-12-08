@@ -11,6 +11,9 @@ pub struct FrameSample {
     /// From the start of the redraw to the end of present, including the wait
     /// for the previous frame and for a swapchain image.
     pub frame: Duration,
+    /// After present, until the frame was on screen; `None` where the GPU
+    /// cannot tell.
+    pub wait_shown: Option<Duration>,
     pub allocations: Option<u64>,
 }
 
@@ -62,6 +65,13 @@ impl FrameStats {
                 last.ui_update.as_secs_f64() * 1e3,
                 last.frame.as_secs_f64() * 1e3,
             );
+            if let Some(wait) = last.wait_shown {
+                let _ = write!(
+                    self.summary,
+                    ", shown after {:.2} ms",
+                    wait.as_secs_f64() * 1e3
+                );
+            }
             if let Some(allocations) = last.allocations {
                 let _ = write!(self.summary, ", {allocations} allocs");
             }

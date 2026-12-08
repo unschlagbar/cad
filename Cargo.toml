@@ -8,7 +8,7 @@ edition = "2024"
 # the frame loop, and bitflags for its redraw flags.
 [dependencies]
 iron_oxide = { path = "../iron_oxide", features = ["vulkan", "clipboard"] }
-pyronyx = "0.5"
+pyronyx = "0.5.1"
 bitflags = "2.13"
 
 [build-dependencies]

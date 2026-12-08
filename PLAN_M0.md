@@ -285,8 +285,8 @@ Every step is built as proper architecture, not as a patch: look at the whole pi
 
 M0 is done when every "from M1" item of `PLAN_EN.md` Section 4 is met and the idle measurement shows 0 frames.
 
-Next, in this order:
-1. Commit: cad and iron_oxide have changes from the exit check; slice has uncommitted changes from steps 7 to 10 (including `data/`). Only when the user says so.
-2. `PLAN_M1.md` in the style of this file: decisions and an ordered list of steps for camera (3.1), selection and picking (3.2, `PICK` and `TRANSFORMS` flags), modal tools (3.3, `G X 20`), a document with several bodies, and automatic budget measurement (private working set at idle, with the stage breakdown above as its baseline).
+    - Resize flicker (L1): the swapchain is recreated with `old_swapchain`, so what remains is Windows filling the strip a live resize exposes before the next present. winit registers its window class without a background brush; `iron_oxide::graphics::set_window_background` gives it one, and cad uses the viewport's colour, which is what that strip shows once drawn. During a scripted border drag the strip sampled as the viewport colour every time; a one-frame flash is still judged by eye. The brush makes Windows wait for the frame at the new size, so a resize step lasts one frame: 15 to 21 ms, of which recreating the swapchain is 7 to 10 ms and reallocating the MSAA and depth targets 3 ms. Tried and reverted: a monitor-sized swapchain presented one-to-one (`VK_*_swapchain_maintenance1` with present scaling), recreated only when the window outgrows it. Resize steps fell to 7 to 10 ms (one vblank at 143 Hz), but VRAM rose by 115 MB, GPU-shared memory by 32 MB at start, and the resize felt slower.
 
-Open on the side: standby on real hardware (step 10); window-resize flicker by eye (L1); slice's `text()`/`label()` helpers in `order_tab.rs` take fixed pixel sizes, so slice's text does not follow a theme size change.
+M0 is done. Next: `PLAN_M1.md`.
+
+Open on the side: standby on real hardware (step 10); slice's `text()`/`label()` helpers in `order_tab.rs` take fixed pixel sizes, so slice's text does not follow a theme size change.

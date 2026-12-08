@@ -2,7 +2,7 @@
 //! into the swapchain image, limited to the viewport rectangle. The UI pass
 //! then loads that image and draws over it.
 
-use iron_oxide::graphics::VkBase;
+use iron_oxide::graphics::{VkBase, formats::RGBA};
 use pyronyx::vk::{
     self, AccessFlags, AttachmentLoadOp, AttachmentStoreOp, ImageLayout, PipelineStageFlags,
 };
@@ -12,7 +12,8 @@ use super::memory::DeviceImage;
 /// Every Vulkan implementation supports 4 samples for color and depth.
 pub const SAMPLES: vk::SampleCountFlags = vk::SampleCountFlags::Type4;
 pub const DEPTH_FORMAT: vk::Format = vk::Format::D32Sfloat;
-const CLEAR_COLOR: [f32; 4] = [0.16, 0.17, 0.19, 1.0];
+/// The viewport's background. The swapchain is UNORM, so it shows as given.
+pub const BACKGROUND: RGBA = RGBA::rgb(0x29, 0x2b, 0x30);
 /// Reverse Z: far is 0.
 const CLEAR_DEPTH: f32 = 0.0;
 
@@ -86,11 +87,12 @@ impl ScenePass {
     }
 
     pub fn begin(&self, cmd: vk::CommandBuffer, image_index: u32, area: vk::Rect2D) {
+        let background = BACKGROUND.as_color();
         let clear_values = [
             vk::ClearValue::default(),
             vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: CLEAR_COLOR,
+                    float32: [background.r, background.g, background.b, background.a],
                 },
             },
             vk::ClearValue {

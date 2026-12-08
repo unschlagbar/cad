@@ -141,12 +141,17 @@ impl App {
         let allocations = alloc_count::allocations()
             .zip(allocations)
             .map(|(after, before)| after - before);
+        let wait_shown = match renderer.wait_shown() {
+            Ok(wait) => wait,
+            Err(Lost) => return self.renderer_lost(flags),
+        };
 
         self.stats.record(
             flags,
             FrameSample {
                 ui_update: timing.ui_update,
                 frame,
+                wait_shown,
                 allocations,
             },
         );
