@@ -1,0 +1,24 @@
+[package]
+name = "cad"
+version = "0.1.0"
+edition = "2024"
+
+# winit, pyronyx and bitflags are the versions iron_oxide already pulls in.
+# The app names winit and pyronyx because it owns the window, the device and
+# the frame loop, and bitflags for its redraw flags.
+[dependencies]
+iron_oxide = { path = "../iron_oxide", features = ["vulkan", "clipboard"] }
+pyronyx = "0.5"
+bitflags = "2.13"
+
+[build-dependencies]
+iron_oxide = { path = "../iron_oxide", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = [
+    "rwh_06",
+    "wayland",
+] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+winit = "0.30"
