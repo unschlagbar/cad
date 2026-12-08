@@ -1,6 +1,7 @@
-//! Keyboard shortcuts on physical keys, so a binding stays in place on every
-//! keyboard layout. Text is read from `KeyEvent::text` instead, and the UI
-//! gets every key before any shortcut does.
+//! Keyboard shortcuts. A chord's key is what `iron_oxide::ui::shortcut_key`
+//! makes of an event: a letter by its label, so `Ctrl+Z` follows the Z on
+//! every Latin layout, and any other key by its position. The UI gets every
+//! key before any shortcut does.
 
 use winit::keyboard::{KeyCode, ModifiersState};
 

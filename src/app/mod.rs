@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use iron_oxide::{
     primitives::Vec2,
-    ui::{ArteryFont, Ui, UiEvent, ValueChange},
+    ui::{ArteryFont, Ui, UiEvent, ValueChange, shortcut_key},
 };
 use pyronyx::vk;
 use winit::{
@@ -25,7 +25,7 @@ use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, DeviceEvents},
-    keyboard::{ModifiersState, PhysicalKey},
+    keyboard::ModifiersState,
     window::{Fullscreen, Theme, Window, WindowId},
 };
 
@@ -318,7 +318,7 @@ impl App {
     /// Runs the action bound to `key`, if any. A bound chord is swallowed
     /// whole, its releases and repeats included; returns whether it was.
     fn shortcut(&mut self, event_loop: &ActiveEventLoop, key: &KeyEvent) -> bool {
-        let PhysicalKey::Code(code) = key.physical_key else {
+        let Some(code) = shortcut_key(key) else {
             return false;
         };
         let chord = Chord {

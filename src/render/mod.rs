@@ -15,15 +15,15 @@ pub use camera::{OrbitCamera, ViewPreset};
 pub use display::{Display, Unit};
 
 use std::{
-    ptr,
+    slice,
     time::{Duration, Instant},
 };
 
 use iron_oxide::primitives::Vec2;
 use iron_oxide::{
     graphics::{
-        DEVICE_LOCAL_SLOT, DeviceConfig, GpuPreference, HOST_VISIBLE_SLOT, Resources, Swapchain,
-        VkBase, VulkanImage, intersect,
+        DeviceConfig, GpuPreference, HostBuffer, Resources, Swapchain, VkBase, VulkanImage,
+        as_bytes, intersect,
     },
     primitives::Matrix4,
     ui::{FontImage, Ui},
@@ -69,7 +69,8 @@ pub struct Renderer {
 
     resources: Resources,
     font_atlas: VulkanImage,
-    projection: *mut Matrix4,
+    /// The UI's pixel projection, a uniform buffer.
+    projection: HostBuffer,
 
     mesh_pipeline: MeshPipeline,
     cube: Mesh,
@@ -163,21 +164,12 @@ impl Renderer {
         resources.texture_atlas.load_directory(
             no_textures,
             &base,
-            DEVICE_LOCAL_SLOT,
             cmd_pool,
             &mut resources.mem_manager,
         );
 
-        let (uniform_buffer, _) = resources.mem_manager.create_buffer(
-            &base,
-            HOST_VISIBLE_SLOT,
-            size_of::<Matrix4>() as u64,
-            BufferUsageFlags::UniformBuffer,
-        );
-        let mem = &resources.mem_manager;
-        let projection = mem.memory_pool[HOST_VISIBLE_SLOT]
-            .as_ptr(mem.buffers.last().unwrap())
-            .cast();
+        let mut projection = HostBuffer::empty(BufferUsageFlags::UniformBuffer);
+        projection.reserve(&base, size_of::<Matrix4>() as u64);
 
         let ubo_layout = Ui::create_ubo_desc_layout(&base.device);
         let img_layout = Ui::create_img_desc_layout(&base.device);
@@ -186,7 +178,7 @@ impl Renderer {
             &base.device,
             ubo_layout,
             img_layout,
-            uniform_buffer,
+            projection.buffer,
             font_atlas.view,
             font_atlas.view,
             resources.texture_atlas.atlas.as_ref().unwrap().view,
@@ -278,7 +270,9 @@ impl Renderer {
             1000.0,
             -1000.0,
         );
-        unsafe { ptr::write(self.projection, projection) };
+        // `Matrix4` is 16 f32 without padding.
+        self.projection
+            .write(0, unsafe { as_bytes(slice::from_ref(&projection)) });
         Ok(())
     }
 
@@ -450,6 +444,7 @@ impl Renderer {
         self.mesh_pipeline.destroy(device);
         self.scene.destroy(device);
         device.destroy_image_view(self.font_atlas.view, None);
+        self.projection.destroy(device);
         self.resources.destroy(&self.base);
         self.swapchain.destroy(device, &self.base.instance);
         for &semaphore in &self.render_finished {

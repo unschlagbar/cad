@@ -25,6 +25,7 @@ Paths are relative to `../iron_oxide/src` unless stated otherwise. Effort: S up 
 | Windows clipboard | **`windows-sys 0.52`** with the features `Win32_Foundation`, `Win32_System_DataExchange`, `Win32_System_Memory`. | winit 0.30.12 already depends on exactly this version, so no new crate enters the tree. |
 | Frames in flight | **Stay at 1** for now. | `Resources::upload` rewrites one shared host buffer in place (memory_manager.rs:171). One frame in flight is also good for input latency. |
 | Redraw system | **Built properly from the start** (Section 4). | Assembly animation and moving parts come later and must not need a rewrite of the frame loop. |
+| Shortcut keys | **A letter key counts by its label, every other key by its position** (`iron_oxide::ui::shortcut_key`, for cad's shortcuts and the text field's Ctrl keys). Replaces "physical keys" from step 4. | By position, Ctrl+Z on QWERTZ was the key labelled Y, and a text field (which matched labels) undid where the app redid. Digits, numpad and F-keys stay positional; a non-Latin layout falls back to positions. |
 
 Still open from `PLAN_EN.md` Section 11: Windows/Linux first, license, name.
 
@@ -239,5 +240,53 @@ Every step is built as proper architecture, not as a patch: look at the whole pi
      - Standby and resume on real hardware (sleep the machine with cad open; the log shows a `lost` line if the GPU was lost).
      - A real driver reset (`dxcap -forcetdr`, from the Windows Graphics Tools, needs admin).
      - Allocation failures inside iron_oxide (`Resources`, uploads) still panic; per the Vulkan spec they only report out of memory, not loss.
+11. **M0 exit check.** Every "from M1" item of `PLAN_EN.md` Section 4, with its proof. "Live" means driven on December 8 with real input through `SendInput` (raw mouse motion, scancodes on the German layout), which posted messages could not do.
+
+    | ID | Proof | Open |
+    |---|---|---|
+    | R1, R2 | Step 3: one device, scene pass into the viewport rectangle, UI on top. | — |
+    | R3 | Idle again: 1 startup frame, then 0 frames in 10 s (release). | — |
+    | R4 | Step 10: a proxy message wakes the loop in 0.05–0.14 ms, one frame. | — |
+    | R5 | Step 6: layers; menus and tooltips above panels and viewport. | — |
+    | R6 | Step 6: 0 allocations per steady frame, UI and camera. | — |
+    | R7 | Step 9: screenshots at 100, 150, 200 %, switched at runtime. | — |
+    | R8 | Step 10: 41 simulated losses, minimize, resize. | Standby on real hardware. |
+    | E1 | Step 4: `Press(MouseButton)`; modifiers are separate state. | Shift/Ctrl + middle get meanings with the camera (M1, 3.1). |
+    | E2 | Steps 4, 8: viewport input only through `Ui::hovered_canvas`; the wheel bubbles to scroll areas. | — |
+    | E3 | Step 4: orbit modal gets every event. Live: 100 camera frames, UI untouched. | — |
+    | E4 | Live: a 2000 px raw drag on the number field changed the value by the full 19.8 while the cursor stayed at the field; the orbit the same over 3000 px. | — |
+    | E5 | Step 4: contexts with lookup order. | Scene, sketch and part contexts come with their tools. |
+    | E6 | Steps 4, 7: the UI gets keys first. | — |
+    | E7 | Live, German layout: `3,5` typed commits 3.50 (`parse_number`); Ctrl + the key labelled Z undoes, Ctrl + labelled Y redoes. Tests `tests::number_field`, `tests::keys`. | — |
+    | E8 | Step 4: moves coalesced, one hover test per batch. | Cost with a large tree (W9, M3). |
+    | L1 | Step 8: divider drag, viewport follows in the same frame. | Window resize flicker, by eye. |
+    | L2, L6 | Step 8. | — |
+    | W1 | Live: drag, double click and typing. Step 5: Shift, Ctrl. | — |
+    | W3 | Live: the drag made one history entry; a second drag cancelled by Esc restored 21.80 and added none. | — |
+    | W4 | Step 7. | IME. Ctrl keys inside a field with a real keyboard (now drivable with `SendInput`). |
+    | W5, W6 | Step 7. | — |
+    | W14 | `Ui::tooltip_delay` is adjustable at runtime. | A user setting comes with preferences. |
+    | V1, V2, V3, V5 | Step 6. | Handle drags come with the first tool. |
+    | T1–T5 | Step 9. | — |
+
+    Found on the way:
+    - Memory budget (`PLAN_EN.md` Section 2, < 100 MB including the driver). Measured as the private working set (Task Manager's "Memory"): the working set also counts driver code pages shared with every other process that uses the GPU. Measured stage by stage (Windows, RTX 5080, release):
+
+      | Stage | Private working set |
+      |---|---|
+      | Process, window, font | 2 MB |
+      | Vulkan instance and device | +30 MB (driver) |
+      | First swapchain | +45 MB (driver: NVIDIA presents windowed Vulkan through DXGI, loading D3D12, DirectComposition and its D3D driver) |
+      | First present | +11 MB (driver) |
+      | iron_oxide's 16 MB host-visible pool | +16 MB, resident in full although it held a 64-byte uniform after start-up |
+
+      Fixed: the pool is gone. `MemManager` is only the device-local texture pool; uniforms, meshes and chart data are `HostBuffer`s sized to need, and an upload stages through a `HostBuffer` freed after the copy. **109 → 94 MB** private working set (working set 179 → 165 MB). The rest is driver; the levers left are outside cad: NVIDIA's "Vulkan/OpenGL present method" setting (native instead of DXGI layered) and the Intel Vulkan driver the loader loads alongside (about 7 MB). 94 MB leaves little room: M1's budget measurement watches it.
+    - `KeyModifiers::Ctrg` in iron_oxide renamed to `Ctrl` (slice updated). The dead `graphics/buffer.rs`, `graphics/camera.rs` and `VulkanImage::save_to_png` are removed; `graphics::as_bytes` replaces five hand-written byte casts.
 
 M0 is done when every "from M1" item of `PLAN_EN.md` Section 4 is met and the idle measurement shows 0 frames.
+
+Next, in this order:
+1. Commit: cad and iron_oxide have changes from the exit check; slice has uncommitted changes from steps 7 to 10 (including `data/`). Only when the user says so.
+2. `PLAN_M1.md` in the style of this file: decisions and an ordered list of steps for camera (3.1), selection and picking (3.2, `PICK` and `TRANSFORMS` flags), modal tools (3.3, `G X 20`), a document with several bodies, and automatic budget measurement (private working set at idle, with the stage breakdown above as its baseline).
+
+Open on the side: standby on real hardware (step 10); window-resize flicker by eye (L1); slice's `text()`/`label()` helpers in `order_tab.rs` take fixed pixel sizes, so slice's text does not follow a theme size change.

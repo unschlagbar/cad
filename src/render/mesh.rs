@@ -2,7 +2,7 @@
 
 use std::slice;
 
-use iron_oxide::graphics::{HostBuffer, VkBase, create_shader_modul};
+use iron_oxide::graphics::{HostBuffer, VkBase, as_bytes, create_shader_modul};
 use pyronyx::vk;
 
 use super::scene_pass;
@@ -168,12 +168,7 @@ impl MeshPipeline {
     pub fn bind(&self, cmd: vk::CommandBuffer, push: &MeshPush) {
         cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, self.pipeline);
         // `MeshPush` is plain f32 data without padding.
-        let bytes = unsafe {
-            slice::from_raw_parts(
-                (push as *const MeshPush).cast::<u8>(),
-                size_of::<MeshPush>(),
-            )
-        };
+        let bytes = unsafe { as_bytes(slice::from_ref(push)) };
         cmd.push_constants(self.layout, vk::ShaderStageFlags::Vertex, 0, bytes);
     }
 
@@ -191,17 +186,15 @@ pub struct Mesh {
 
 impl Mesh {
     pub fn new(base: &VkBase, vertices: &[Vertex], indices: &[u32]) -> Self {
+        // `Vertex` is `repr(C)` f32 data without padding.
+        let (vertices_bytes, index_bytes) = unsafe { (as_bytes(vertices), as_bytes(indices)) };
         Self {
             vertices: HostBuffer::with_data(
                 base,
                 vk::BufferUsageFlags::VertexBuffer,
-                as_bytes(vertices),
+                vertices_bytes,
             ),
-            indices: HostBuffer::with_data(
-                base,
-                vk::BufferUsageFlags::IndexBuffer,
-                as_bytes(indices),
-            ),
+            indices: HostBuffer::with_data(base, vk::BufferUsageFlags::IndexBuffer, index_bytes),
             index_count: indices.len() as u32,
         }
     }
@@ -245,9 +238,4 @@ impl Mesh {
         self.vertices.destroy(device);
         self.indices.destroy(device);
     }
-}
-
-fn as_bytes<T: Copy>(data: &[T]) -> &[u8] {
-    // Only used with padding-free `repr(C)` vertex data and integers.
-    unsafe { slice::from_raw_parts(data.as_ptr().cast(), size_of_val(data)) }
 }
