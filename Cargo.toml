@@ -14,6 +14,15 @@ bitflags = "2.13"
 [build-dependencies]
 iron_oxide = { path = "../iron_oxide", default-features = false }
 
+# windows-sys 0.52 is the version winit already pulls in; the budget run
+# (`cad --bench`) reads the private working set through it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = [
     "rwh_06",

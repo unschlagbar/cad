@@ -4,7 +4,8 @@
 use iron_oxide::graphics::VkBase;
 use pyronyx::vk::{self, AccessFlags, ImageLayout, PipelineStageFlags, Rect2D};
 
-const BACKGROUND: [f32; 4] = [0.07, 0.07, 0.08, 1.0];
+/// The window's ground, #181715.
+const BACKGROUND: [f32; 4] = [0.094, 0.090, 0.082, 1.0];
 
 pub fn create_render_pass(base: &VkBase, format: vk::Format) -> vk::RenderPass {
     let color = vk::AttachmentDescription {

@@ -1,0 +1,226 @@
+use std::collections::HashSet;
+use std::f64::consts::PI;
+
+use crate::kernel::{Element, Face, Mesh, Shape, Surface, Triangle};
+use crate::math::Vec3;
+
+fn shapes() -> [Shape; 3] {
+    [
+        Shape::Box {
+            size: Vec3::new(2.0, 3.0, 4.0),
+        },
+        Shape::Cylinder {
+            radius: 1.5,
+            height: 2.0,
+        },
+        Shape::Sphere { radius: 2.0 },
+    ]
+}
+
+fn corners(mesh: &Mesh, i: usize) -> [Vec3; 3] {
+    mesh.triangles[i].points.map(|p| mesh.points[p as usize])
+}
+
+/// Every side is used once in each direction, so the mesh is closed and
+/// consistently oriented.
+#[test]
+fn primitives_are_closed() {
+    for shape in shapes() {
+        let mesh = shape.mesh();
+        let mut sides = HashSet::new();
+        for triangle in &mesh.triangles {
+            let [a, b, c] = triangle.points;
+            for side in [(a, b), (b, c), (c, a)] {
+                assert!(sides.insert(side), "{shape:?}: side {side:?} twice");
+            }
+        }
+        for &(p, q) in &sides {
+            assert!(sides.contains(&(q, p)), "{shape:?}: side {p}-{q} open");
+        }
+    }
+}
+
+#[test]
+fn primitives_face_outward() {
+    for shape in shapes() {
+        let mesh = shape.mesh();
+        let mut volume = 0.0;
+        for (i, triangle) in mesh.triangles.iter().enumerate() {
+            let [a, b, c] = corners(&mesh, i);
+            let normal = (b - a).cross(c - a);
+            let center = (a + b + c) * (1.0 / 3.0);
+            let surface = mesh.faces[triangle.face as usize].surface;
+            assert!(
+                normal.dot(surface.normal_at(center)) > 0.0,
+                "{shape:?}: triangle {i}"
+            );
+            volume += a.dot(b.cross(c)) / 6.0;
+        }
+        let exact = match shape {
+            Shape::Box { size } => size.x * size.y * size.z,
+            Shape::Cylinder { radius, height } => PI * radius * radius * height,
+            Shape::Sphere { radius } => 4.0 / 3.0 * PI * radius.powi(3),
+        };
+        assert!(
+            (volume / exact - 1.0).abs() < 0.05,
+            "{shape:?}: volume {volume}"
+        );
+    }
+}
+
+#[test]
+fn primitives_have_their_faces_edges_and_vertices() {
+    let counts: Vec<_> = shapes()
+        .iter()
+        .map(|shape| {
+            let mesh = shape.mesh();
+            (mesh.faces.len(), mesh.edges.len(), mesh.vertices.len())
+        })
+        .collect();
+    assert_eq!(counts, [(6, 12, 8), (3, 2, 0), (1, 0, 0)]);
+}
+
+#[test]
+fn box_edges_run_between_two_corners() {
+    let mesh = shapes()[0].mesh();
+    let corners: HashSet<u32> = mesh.vertices.iter().map(|v| v.point).collect();
+    for edge in &mesh.edges {
+        assert!(!edge.closed);
+        assert_eq!(edge.points.len(), 2);
+        assert!(edge.points.iter().all(|p| corners.contains(p)));
+        assert_ne!(edge.faces[0], edge.faces[1]);
+    }
+}
+
+#[test]
+fn cylinder_edges_are_closed_circles_around_the_caps() {
+    let mesh = shapes()[1].mesh();
+    for edge in &mesh.edges {
+        assert!(edge.closed);
+        assert_eq!(edge.points.len(), 32);
+        let names = edge.faces.map(|f| shapes()[1].face_names()[f as usize]);
+        assert_eq!(names[0], "cylinder side");
+        let z = mesh.points[edge.points[0] as usize].z;
+        assert!(edge.points.iter().all(|&p| mesh.points[p as usize].z == z));
+    }
+}
+
+#[test]
+fn shape_key_tells_parameters_apart() {
+    let a = Shape::Sphere { radius: 1.0 };
+    let b = Shape::Sphere { radius: 1.5 };
+    let c = Shape::Cylinder {
+        radius: 1.0,
+        height: 0.0,
+    };
+    assert_eq!(a.key(), Shape::Sphere { radius: 1.0 }.key());
+    assert_ne!(a.key(), b.key());
+    assert_ne!(a.key(), c.key());
+}
+
+#[test]
+fn every_face_has_a_name() {
+    for shape in shapes() {
+        assert_eq!(shape.mesh().faces.len(), shape.face_names().len());
+    }
+}
+
+#[test]
+fn bounding_radius_holds_every_point() {
+    for shape in shapes() {
+        let radius = shape.bounding_radius();
+        let far = shape
+            .mesh()
+            .points
+            .iter()
+            .map(|p| p.length())
+            .fold(0.0, f64::max);
+        assert!(far <= radius + 1e-12 && far > radius * 0.99, "{shape:?}");
+    }
+}
+
+#[test]
+fn element_counts_match_the_mesh() {
+    for shape in shapes() {
+        let mesh = shape.mesh();
+        let counts = [mesh.faces.len(), mesh.edges.len(), mesh.vertices.len()].map(|n| n as u32);
+        assert_eq!(shape.element_counts(), counts, "{shape:?}");
+    }
+    let small = Shape::Box {
+        size: Vec3::new(1.0, 1.0, 1.0),
+    };
+    assert_eq!(small.element_counts(), [6, 12, 8]);
+}
+
+#[test]
+fn element_points_lie_on_the_element() {
+    let mesh = Shape::Box {
+        size: Vec3::new(2.0, 2.0, 2.0),
+    }
+    .mesh();
+    let top = BOX_TOP;
+    for p in mesh.element_points(Element::Face(top)) {
+        assert_eq!(p.z, 1.0);
+    }
+    for (i, edge) in mesh.edges.iter().enumerate() {
+        let points = mesh.element_points(Element::Edge(i as u32));
+        assert_eq!(points.len(), edge.points.len());
+    }
+    assert_eq!(mesh.element_points(Element::Vertex(0)).len(), 1);
+}
+
+/// Index of the box's +Z face (`Shape::face_names`).
+const BOX_TOP: u32 = 4;
+
+#[test]
+fn edge_chain_continues_through_two_edge_vertices() {
+    // Face 0 above the x axis; faces 1 and 2 below it touch only at (1, 0),
+    // so the edges 0|1 and 0|2 meet there and nothing else does.
+    let p = |x, y| Vec3::new(x, y, 0.0);
+    let points = vec![
+        p(0.0, 0.0),
+        p(1.0, 0.0),
+        p(2.0, 0.0),
+        p(2.0, 1.0),
+        p(0.0, 1.0),
+        p(0.5, -1.0),
+        p(1.5, -1.0),
+    ];
+    let t = |points, face| Triangle { points, face };
+    let triangles = vec![
+        t([0, 1, 4], 0),
+        t([1, 2, 3], 0),
+        t([1, 3, 4], 0),
+        t([0, 5, 1], 1),
+        t([1, 6, 2], 2),
+    ];
+    let plane = Face {
+        surface: Surface::Plane { normal: Vec3::Z },
+    };
+    let mesh = Mesh::new(points, triangles, vec![plane; 3]);
+    assert_eq!(mesh.edges.len(), 2);
+    assert_eq!(mesh.edge_chain(0), vec![0, 1]);
+    assert_eq!(mesh.edge_chain(1), vec![1, 0]);
+
+    // Box corners join three edges: a chain is one edge.
+    let cube = shapes()[0].mesh();
+    assert_eq!(cube.edge_chain(3), vec![3]);
+}
+
+#[test]
+fn dimensions_name_and_change_the_parameters() {
+    let cylinder = Shape::Cylinder {
+        radius: 1.0,
+        height: 2.0,
+    };
+    assert_eq!(cylinder.dimension_names(), ["Radius", "Height"]);
+    assert_eq!(
+        cylinder.with_dimension(1, 5.0),
+        Shape::Cylinder {
+            radius: 1.0,
+            height: 5.0
+        }
+    );
+    let size = Vec3::new(1.0, 2.0, 3.0);
+    assert_eq!(Shape::Box { size }.dimensions(), [1.0, 2.0, 3.0]);
+}

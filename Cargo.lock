@@ -134,6 +134,7 @@ dependencies = [
  "bitflags 2.13.2",
  "iron_oxide",
  "pyronyx",
+ "windows-sys 0.52.0",
  "winit",
 ]
 

@@ -7,38 +7,51 @@
 //! the UI, and what lands on the viewport canvas belongs to the viewport.
 
 mod alloc_count;
+pub(crate) mod bench;
 mod frame_stats;
 mod modal;
+pub(crate) mod properties;
 mod redraw;
 pub(crate) mod shortcuts;
 mod status;
+pub(crate) mod transform;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iron_oxide::{
     primitives::Vec2,
-    ui::{ArteryFont, Ui, UiEvent, ValueChange, shortcut_key},
+    ui::{ArteryFont, MenuEntry, Ui, UiEvent, ValueChange, WindowCaption, shortcut_key},
 };
 use pyronyx::vk;
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
-    event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, DeviceEvents},
-    keyboard::ModifiersState,
+    event::{
+        DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    },
+    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents},
+    keyboard::{Key, ModifiersState, NamedKey},
     window::{Fullscreen, Theme, Window, WindowId},
 };
 
 use crate::{
-    doc::{Command, Document},
-    render::{Display, Lost, OrbitCamera, Renderer, Unit, VIEWPORT_CANVAS, ViewPreset},
+    doc::{BodyId, Command, Document, PickMode, Selected, Selection, select_all},
+    kernel::Element,
+    math::{Quat, Transform, Vec3},
+    render::{
+        Display, Handle, Highlights, Hit, Lost, OrbitCamera, Renderer, Scene, SceneChanges,
+        ToolGuide, Unit, VIEWPORT_CANVAS, ViewPreset,
+    },
     ui,
 };
+pub use bench::Bench;
 use frame_stats::{FrameSample, FrameStats};
-use modal::{Modal, PointerGrab};
+use modal::{CameraDrag, Modal, PointerGrab};
+use properties::LastOp;
 use redraw::{Redraw, RedrawFlags};
 use shortcuts::{Action, Chord, Context, Shortcuts};
-use status::{Editing, StatusLine};
+use status::StatusLine;
+use transform::{Keys, Tool, TransformTool};
 
 /// Built by `font/atlas.sh`.
 pub(crate) const FONT: &[u8] = include_bytes!("../../font/harness.arfont");
@@ -48,9 +61,12 @@ pub(crate) const ICON_FONT: &str = "Icons";
 
 pub struct App {
     doc: Document,
+    selection: Selection,
     display: Display,
     font: ArteryFont<'static>,
     ui: Ui,
+    /// The UI's title bar in place of the system caption, where the platform allows it.
+    caption: Option<WindowCaption>,
     window: Option<Window>,
     renderer: Option<Renderer>,
     /// The latest size from `Resized`, applied on the next frame.
@@ -67,13 +83,64 @@ pub struct App {
     modal: Option<Modal>,
     /// Held while a UI drag asks for a pointer lock.
     ui_grab: Option<PointerGrab>,
-    /// The value a field is changing, between its `Begin` and its end.
-    editing: Option<Editing>,
     status: StatusLine,
+    /// The element under the cursor, as the image on screen shows it.
+    hover: Option<Hit>,
+    /// A frame changed the scene under the cursor since the last pick.
+    hover_stale: bool,
+    /// A pick was asked for and its answer is wanted.
+    picking: bool,
+    /// A click on the viewport that waits for the pick under it.
+    pending_click: Option<Click>,
+    /// A view change on its way: from, to, and when it started.
+    view_animation: Option<(OrbitCamera, OrbitCamera, Instant)>,
+    /// Where the gizmo stands: the selection's centre; none without a selection.
+    gizmo_at: Option<Vec3>,
+    /// A running transform's value as the overlay shows it, reused.
+    tool_value: String,
+    /// The active body's fields, and the body and shape kind they were
+    /// built for; `None` before they were built.
+    properties: ui::FieldPanel,
+    properties_for: Option<Option<(BodyId, u8)>>,
+    /// The last operation's fields, while it can still be changed.
+    adjust: ui::FieldPanel,
+    last_op: Option<LastOp>,
+    /// The budget run, while `cad --bench` runs. Real input is ignored then.
+    bench: Option<Bench>,
+    placement: WindowPlacement,
 }
 
+/// Where and how the window opens, from the command line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowPlacement {
+    /// The monitor it opens on, centred, by its index in winit's list.
+    pub monitor: Option<usize>,
+    /// Opens without taking the focus, so a test run leaves the app in use alone.
+    pub background: bool,
+}
+
+/// A left click on the viewport, with what its modifiers ask for.
+#[derive(Clone, Copy, Debug)]
+struct Click {
+    /// Shift: add what is not selected, take out what is.
+    toggle: bool,
+    /// Alt: the whole chain of an edge.
+    chain: bool,
+}
+
+/// Touchpads scroll in pixels, and a zoom drag moves them; this many make
+/// one wheel notch.
+const PIXELS_PER_NOTCH: f64 = 50.0;
+/// How long a view change animates.
+const VIEW_ANIMATION: Duration = Duration::from_millis(150);
+
+/// Flags whose frames move the scene under a still cursor.
+const SCENE_MOVED: RedrawFlags = RedrawFlags::GEOMETRY
+    .union(RedrawFlags::TRANSFORMS)
+    .union(RedrawFlags::CAMERA);
+
 impl App {
-    pub fn new() -> Self {
+    pub fn new(bench: Option<Bench>, placement: WindowPlacement) -> Self {
         let font = ArteryFont::parse(FONT).expect("font/harness.arfont");
         let mut ui = Ui::create(
             true,
@@ -87,9 +154,11 @@ impl App {
 
         Self {
             doc,
+            selection: Selection::default(),
             display,
             font,
             ui,
+            caption: None,
             window: None,
             renderer: None,
             size: PhysicalSize::default(),
@@ -102,17 +171,58 @@ impl App {
             shortcuts: Shortcuts::default(),
             modal: None,
             ui_grab: None,
-            editing: None,
             status: StatusLine::default(),
+            hover: None,
+            hover_stale: false,
+            picking: false,
+            pending_click: None,
+            view_animation: None,
+            gizmo_at: None,
+            tool_value: String::new(),
+            properties: ui::properties(),
+            properties_for: None,
+            adjust: ui::adjust(),
+            last_op: None,
+            bench,
+            placement,
         }
     }
 
     fn draw(&mut self) {
+        if self.renderer.is_none() {
+            return;
+        }
+        let flags = self.redraw.take(&self.ui);
+        let hover = self.hover_target();
+        let selection_box = self.selection_box();
+        let active = self.active_body();
+        let moved = RedrawFlags::SELECTION | RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS;
+        // A transform hides the gizmo, and its end marks the document changed.
+        if flags.intersects(moved) && self.modal.is_none() {
+            let selected = self.selection.bounds(&self.doc);
+            self.gizmo_at = selected.map(|(center, _)| center);
+        }
+        let (gizmo, tool_guide) = match &self.modal {
+            Some(Modal::Transform { tool, .. }) => {
+                self.tool_value.clear();
+                tool.write_value(&mut self.tool_value, &self.display);
+                let mut axes = tool.guide_axes();
+                let [x, y] = tool.cursor_on_screen();
+                let guide = ToolGuide {
+                    pivot: tool.pivot,
+                    axes: [axes.next(), axes.next()],
+                    cursor: Vec2::new(x as f32, y as f32),
+                    to_cursor: tool.tool != Tool::Move,
+                    value: &self.tool_value,
+                };
+                (None, Some(guide))
+            }
+            _ => (self.gizmo_at, None),
+        };
         let Some(renderer) = &mut self.renderer else {
             return;
         };
 
-        let flags = self.redraw.take(&self.ui);
         let allocations = alloc_count::allocations();
         let start = Instant::now();
 
@@ -127,8 +237,25 @@ impl App {
             self.ui.resize(self.size.into());
         }
 
-        let timing = match renderer.draw_frame(&mut self.ui, &self.camera, &self.doc, &self.display)
-        {
+        let scene = Scene {
+            camera: &self.camera,
+            doc: &self.doc,
+            display: &self.display,
+            changes: SceneChanges {
+                geometry: flags.contains(RedrawFlags::GEOMETRY),
+                placement: flags.intersects(RedrawFlags::TRANSFORMS | RedrawFlags::CAMERA),
+                highlights: flags.contains(RedrawFlags::SELECTION),
+            },
+            highlights: Highlights {
+                selection: &self.selection,
+                hover,
+            },
+            selection_box,
+            gizmo,
+            active,
+            tool_guide,
+        };
+        let timing = match renderer.draw_frame(&mut self.ui, &scene) {
             Ok(Some(timing)) => timing,
             Ok(None) => {
                 // Nothing presented; try again once the surface allows it.
@@ -141,26 +268,48 @@ impl App {
         let allocations = alloc_count::allocations()
             .zip(allocations)
             .map(|(after, before)| after - before);
-        let wait_shown = match renderer.wait_shown() {
-            Ok(wait) => wait,
-            Err(Lost) => return self.renderer_lost(flags),
-        };
+        if renderer.finish_frame().is_err() {
+            return self.renderer_lost(flags);
+        }
+        if flags.intersects(RedrawFlags::UI | RedrawFlags::SURFACE)
+            && let Some(caption) = &self.caption
+            && let Some(bar) = ui::title_bar_element(&mut self.ui)
+        {
+            caption.update(bar);
+        }
 
-        self.stats.record(
-            flags,
-            FrameSample {
-                ui_update: timing.ui_update,
-                frame,
-                wait_shown,
-                allocations,
-            },
-        );
+        let sample = FrameSample {
+            ui_update: timing.ui_update,
+            frame,
+            lead: timing.lead,
+            previous_gpu: timing.previous_gpu,
+            allocations,
+        };
+        self.hover_stale |= flags.intersects(SCENE_MOVED);
+        self.stats.record(flags, sample);
+        if let Some(bench) = &mut self.bench {
+            bench.frame(flags, &sample, timing.present_id);
+        }
+        self.collect_shown();
         println!("{}", self.stats.summary());
+    }
+
+    /// Hands the frames that reached the screen to the stats and the bench.
+    fn collect_shown(&mut self) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        for shown in renderer.drain_shown() {
+            self.stats.shown(&shown);
+            if let Some(bench) = &mut self.bench {
+                bench.shown(&shown);
+            }
+        }
     }
 
     /// The GPU device or the surface is gone. The renderer starts over on the
     /// same window, and the frame that failed is drawn again with everything
-    /// it needs: the UI's draw data lived in the old renderer.
+    /// it needs: the UI's and the scene's draw data lived in the old renderer.
     fn renderer_lost(&mut self, flags: RedrawFlags) {
         let start = Instant::now();
         if let Some(mut renderer) = self.renderer.take() {
@@ -174,7 +323,8 @@ impl App {
             start.elapsed().as_secs_f64() * 1000.0
         );
         self.ui.color_changed();
-        self.redraw.mark(flags | RedrawFlags::SURFACE);
+        self.redraw
+            .mark(flags | RedrawFlags::SURFACE | RedrawFlags::GEOMETRY);
     }
 
     fn flush_move(&mut self) {
@@ -191,13 +341,177 @@ impl App {
         self.hover_viewport(over_viewport.then_some(self.cursor));
     }
 
+    /// Hover tests the viewport at `cursor`, `None` when it is not over it:
+    /// the gizmo first, then the model under it, whose answer comes later
+    /// (`apply_pick`).
     fn hover_viewport(&mut self, cursor: Option<PhysicalPosition<f64>>) {
-        let cursor = cursor.filter(|_| self.display.gizmo);
-        if let Some(renderer) = &mut self.renderer
-            && renderer.hover_gizmo(cursor)
-        {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        if renderer.hover_gizmo(cursor.filter(|_| self.display.gizmo)) {
             self.redraw.mark(RedrawFlags::OVERLAY);
         }
+        match cursor {
+            Some(cursor) if renderer.gizmo_hovered().is_none() => {
+                let mode = self.selection.mode();
+                if renderer
+                    .request_pick(cursor, self.ui.scale_factor, mode)
+                    .is_err()
+                {
+                    return self.renderer_lost(RedrawFlags::empty());
+                }
+                self.picking = true;
+            }
+            _ => {
+                self.picking = false;
+                self.pending_click = None;
+                self.set_hover(None);
+            }
+        }
+    }
+
+    /// Takes the answer of the last pick, if it came.
+    fn apply_pick(&mut self) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let answer = match renderer.take_pick() {
+            Ok(answer) => answer,
+            Err(Lost) => return self.renderer_lost(RedrawFlags::empty()),
+        };
+        if let Some(hit) = answer
+            && std::mem::take(&mut self.picking)
+        {
+            // The pick saw the last frame; the body can be gone since.
+            self.set_hover(hit.filter(|hit| self.doc.body(hit.body).is_some()));
+            if let Some(click) = self.pending_click.take() {
+                self.select(click);
+            }
+        }
+    }
+
+    fn set_hover(&mut self, hit: Option<Hit>) {
+        let before = self.hover_target();
+        self.hover = hit;
+        if self.hover_target() != before {
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+    }
+
+    /// What a click would select: the hovered element as the pick mode
+    /// takes it.
+    fn hover_target(&self) -> Option<Selected> {
+        let hit = self.hover?;
+        self.selection.mode().target(hit.body, hit.element)
+    }
+
+    /// A left click on the viewport selects what is under it, once the pick
+    /// there has answered.
+    fn click(&mut self, click: Click) {
+        if self.hover_stale {
+            self.refresh_hover();
+        }
+        match self.picking {
+            true => self.pending_click = Some(click),
+            false => self.select(click),
+        }
+    }
+
+    fn select(&mut self, click: Click) {
+        let changed = match (self.hover_target(), click) {
+            (None, Click { toggle, .. }) => !toggle && self.selection.clear(),
+            (
+                Some(Selected::Element(body, Element::Edge(edge))),
+                Click {
+                    chain: true,
+                    toggle,
+                },
+            ) => {
+                let chain = self.edge_chain(body, edge);
+                match toggle {
+                    true if self.selection.contains(chain[0]) => self.selection.remove(&chain),
+                    true => self.selection.extend(chain),
+                    false => self.selection.replace(chain),
+                }
+            }
+            (Some(item), Click { toggle: true, .. }) => {
+                self.selection.toggle(item);
+                true
+            }
+            (Some(item), Click { toggle: false, .. }) => self.selection.replace([item]),
+        };
+        if changed {
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+    }
+
+    /// The edge chain through `edge` of `body`, `edge` first.
+    fn edge_chain(&self, body: BodyId, edge: u32) -> Vec<Selected> {
+        let Some(shape) = self.doc.body(body).map(|b| b.shape) else {
+            return Vec::new();
+        };
+        let mesh = shape.mesh();
+        let chain = mesh.edge_chain(edge).into_iter();
+        chain
+            .map(|e| Selected::Element(body, Element::Edge(e)))
+            .collect()
+    }
+
+    /// Ends a box select: what is visible in the box becomes selected too,
+    /// or with Shift, no longer is.
+    fn finish_box_select(&mut self, event_loop: &ActiveEventLoop) {
+        let corners = self.selection_box();
+        self.end_modal(event_loop, false);
+        let (Some([a, b]), Some(renderer)) = (corners, &mut self.renderer) else {
+            return;
+        };
+        let area = vk::Rect2D {
+            offset: vk::Offset2D {
+                x: a.x.min(b.x) as i32,
+                y: a.y.min(b.y) as i32,
+            },
+            extent: vk::Extent2D {
+                width: (a.x - b.x).abs() as u32 + 1,
+                height: (a.y - b.y).abs() as u32 + 1,
+            },
+        };
+        let mode = self.selection.mode();
+        // The mixed mode boxes whole bodies.
+        let boxed = match mode {
+            PickMode::Mixed => PickMode::Bodies,
+            mode => mode,
+        };
+        let hits = match renderer.box_pick(area, boxed, self.ui.scale_factor) {
+            Ok(hits) => hits,
+            Err(Lost) => return self.renderer_lost(RedrawFlags::empty()),
+        };
+        let items: Vec<Selected> = hits
+            .into_iter()
+            .filter_map(|(body, element)| boxed.target(body, element))
+            .collect();
+        let changed = match self.modifiers.shift_key() {
+            true => self.selection.remove(&items),
+            false => self.selection.extend(items),
+        };
+        if changed {
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+    }
+
+    /// The corners of a running box select's box, once its drag started.
+    fn selection_box(&self) -> Option<[Vec2<f32>; 2]> {
+        let Some(Modal::BoxSelect { start: Some(start) }) = self.modal else {
+            return None;
+        };
+        let corner = |p: PhysicalPosition<f64>| Vec2::new(p.x as f32, p.y as f32);
+        Some([corner(start), corner(self.cursor)])
+    }
+
+    /// Hover tests the viewport again at the cursor, after the scene moved under it.
+    fn refresh_hover(&mut self) {
+        self.hover_stale = false;
+        let over_viewport = self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS);
+        self.hover_viewport(over_viewport.then_some(self.cursor));
     }
 
     /// Widget events from the UI's queue, drained completely.
@@ -205,18 +519,34 @@ impl App {
         while let Some(event) = self.ui.pop_event() {
             let mut display = self.display;
             match (event.message, event.event) {
-                (ui::CUBE_EDGE, UiEvent::Value(change)) => {
-                    self.value_changed("Cube edge", change, Command::SetCubeEdge);
+                (ui::FRAME_ALL, UiEvent::Release(MouseButton::Left)) => {
+                    self.run(event_loop, Action::FrameAll);
                 }
-                (ui::RESET_VIEW, UiEvent::Release(MouseButton::Left)) => {
-                    self.run(event_loop, Action::ResetView);
+                (ui::MINIMIZE, UiEvent::Release(MouseButton::Left)) => {
+                    if let Some(window) = &self.window {
+                        window.set_minimized(true);
+                    }
                 }
+                (ui::MAXIMIZE, UiEvent::Release(MouseButton::Left)) => {
+                    if let Some(window) = &self.window {
+                        window.set_maximized(!window.is_maximized());
+                    }
+                }
+                (ui::CLOSE, UiEvent::Release(MouseButton::Left)) => event_loop.exit(),
+                (ui::ANIMATE, UiEvent::Toggle(on)) => display.animate = on,
                 (ui::DIMENSIONS, UiEvent::Toggle(on)) => display.dimensions = on,
                 (ui::GIZMO, UiEvent::Toggle(on)) => display.gizmo = on,
                 (ui::UNITS, UiEvent::Choice(i)) => display.unit = Unit::ALL[i],
                 (ui::DECIMALS, UiEvent::Choice(i)) => display.decimals = i,
-                (ui::CONTEXT_MENU, UiEvent::Menu(id)) => {
+                (ui::MENU, UiEvent::Menu(id)) => {
                     self.menu_chosen(event_loop, id, &mut display);
+                }
+                (message, UiEvent::Value(change)) => {
+                    if let Some(field) = self.properties.field(message) {
+                        self.edit_property(field, change);
+                    } else if let Some(field) = self.adjust.field(message) {
+                        self.adjust_last_op(field, change);
+                    }
                 }
                 _ => {}
             }
@@ -226,7 +556,8 @@ impl App {
 
     fn menu_chosen(&mut self, event_loop: &ActiveEventLoop, id: u16, display: &mut Display) {
         let action = match id {
-            ui::menu::RESET_VIEW => Action::ResetView,
+            ui::menu::FRAME_ALL => Action::FrameAll,
+            ui::menu::ORTHOGRAPHIC => Action::ToggleOrthographic,
             ui::menu::VIEW_TOP => Action::View(ViewPreset::Top),
             ui::menu::VIEW_FRONT => Action::View(ViewPreset::Front),
             ui::menu::VIEW_RIGHT => Action::View(ViewPreset::Right),
@@ -234,14 +565,28 @@ impl App {
             ui::menu::UNDO => Action::Undo,
             ui::menu::REDO => Action::Redo,
             ui::menu::PANEL => Action::TogglePanel,
+            ui::menu::SELECT_ALL => Action::SelectAll,
+            ui::menu::SELECT_NONE => Action::SelectNone,
+            ui::menu::BOX_SELECT => Action::BoxSelect,
+            ui::menu::DELETE => Action::DeleteSelected,
+            ui::menu::FRAME_SELECTED => Action::FrameSelected,
             ui::menu::DIMENSIONS => {
                 display.dimensions = !display.dimensions;
                 return;
             }
+            id if (ui::menu::PICK_MODE..ui::menu::ADD).contains(&id) => {
+                match PickMode::ALL.get((id - ui::menu::PICK_MODE) as usize) {
+                    // The menu checks the current mode, and choosing it keeps it.
+                    Some(&mode) if mode != self.selection.mode() => Action::PickMode(mode),
+                    _ => return,
+                }
+            }
             id => {
-                if let Some(edge) = ui::EDGE_PRESETS.get(id.wrapping_sub(ui::menu::EDGE) as usize) {
-                    self.doc.commit(Command::SetCubeEdge(*edge));
-                    self.document_replaced();
+                if let Some(shape) = ui::ADD_SHAPES.get(id.wrapping_sub(ui::menu::ADD) as usize) {
+                    let body = self.doc.new_body(*shape, Transform::IDENTITY);
+                    if self.commit(Command::AddBodies(vec![body])) {
+                        self.set_last_op(Some(LastOp::Add(body)));
+                    }
                 }
                 return;
             }
@@ -256,48 +601,131 @@ impl App {
         }
         self.display = display;
         ui::show_display(&mut self.ui, &display);
-        ui::show_history(&mut self.ui, &self.doc, &display);
+        // The fields show the unit and the decimals.
+        self.properties_for = None;
+        self.show_properties();
+        let op = self.last_op.take();
+        self.set_last_op(op);
         if !display.gizmo {
-            self.hover_viewport(None);
+            self.refresh_hover();
         }
         self.redraw.mark(RedrawFlags::OVERLAY);
     }
 
-    /// Previews and commits a field's value as `command`. The field already
-    /// shows the value, so the UI is not synced back.
-    fn value_changed(
-        &mut self,
-        name: &'static str,
-        change: ValueChange,
-        command: fn(f64) -> Command,
-    ) {
-        self.editing = match change {
-            ValueChange::Begin(value) | ValueChange::Preview(value) => Some((name, value)),
-            ValueChange::Commit(_) | ValueChange::Cancel(_) => None,
+    /// Applies `command` as one undo step; returns whether it recorded one.
+    /// The last operation is no longer the last.
+    pub(crate) fn commit(&mut self, command: Command) -> bool {
+        self.set_last_op(None);
+        let recorded = self.doc.commit(command);
+        self.document_changed();
+        recorded
+    }
+
+    /// Makes `op` the operation the adjust panel changes, or with `None`
+    /// hides the panel.
+    fn set_last_op(&mut self, op: Option<LastOp>) {
+        if let Some(op) = &op {
+            self.adjust
+                .build(&mut self.ui, op.title(), &op.rows(), &self.display);
+            self.adjust
+                .show_values(&mut self.ui, &self.display, |field| op.value(field));
+        }
+        ui::show_adjust(&mut self.ui, op.is_some());
+        self.last_op = op;
+    }
+
+    /// An edit in the last operation's panel: previews and the commit
+    /// change the step in place, a cancel restores it.
+    fn adjust_last_op(&mut self, field: ui::Field, change: ValueChange) {
+        let Some(op) = &self.last_op else {
+            return;
         };
         let changed = match change {
-            ValueChange::Begin(_) => false,
-            ValueChange::Preview(value) => {
-                self.doc.preview(command(value));
-                true
+            ValueChange::Begin(_) => return,
+            ValueChange::Preview(shown) | ValueChange::Commit(shown) => {
+                op.with(field, field.model(shown, &self.display))
             }
-            ValueChange::Commit(value) => {
-                self.doc.commit(command(value));
-                ui::show_history(&mut self.ui, &self.doc, &self.display);
-                true
-            }
-            ValueChange::Cancel(_) => self.doc.cancel(),
+            ValueChange::Cancel(_) => op.clone(),
         };
-        if changed {
-            self.redraw.mark(RedrawFlags::DOCUMENT);
+        self.doc.amend(changed.command());
+        if let ValueChange::Commit(_) = change {
+            self.last_op = Some(changed);
+        }
+        self.document_previewed();
+    }
+
+    /// An edit in the active body's properties: previews, then one undo step.
+    fn edit_property(&mut self, field: ui::Field, change: ValueChange) {
+        let Some(body) = self.active_body().and_then(|id| self.doc.body(id)).copied() else {
+            return;
+        };
+        match change {
+            ValueChange::Begin(_) => {}
+            ValueChange::Preview(shown) | ValueChange::Commit(shown) => {
+                let edited = properties::body_with(&body, field, field.model(shown, &self.display));
+                let command = properties::body_command(&body, &edited);
+                match change {
+                    ValueChange::Commit(_) => {
+                        self.commit(command);
+                    }
+                    _ => {
+                        self.doc.preview(command);
+                        self.document_previewed();
+                    }
+                }
+            }
+            ValueChange::Cancel(_) => {
+                if self.doc.cancel() {
+                    self.document_previewed();
+                }
+            }
         }
     }
 
-    /// A document change that did not come from the UI: undo or redo.
-    fn document_replaced(&mut self) {
-        ui::show_document(&mut self.ui, &self.doc);
-        ui::show_history(&mut self.ui, &self.doc, &self.display);
-        self.redraw.mark(RedrawFlags::DOCUMENT);
+    /// The body selected last.
+    fn active_body(&self) -> Option<BodyId> {
+        self.selection.items().last().map(|item| item.body())
+    }
+
+    /// Shows the active body's properties, rebuilt when the body or its
+    /// kind of shape changed.
+    fn show_properties(&mut self) {
+        let body = self.active_body().and_then(|id| self.doc.body(id)).copied();
+        let built_for = body.map(|body| (body.id, body.shape.key().0));
+        if self.properties_for != Some(built_for) {
+            self.properties_for = Some(built_for);
+            match &body {
+                Some(body) => {
+                    let rows = properties::body_rows(body);
+                    self.properties
+                        .build(&mut self.ui, body.shape.name(), &rows, &self.display);
+                }
+                None => self.properties.note(&mut self.ui, "Nothing selected"),
+            }
+        }
+        if let Some(body) = body {
+            self.properties
+                .show_values(&mut self.ui, &self.display, |field| {
+                    properties::body_value(&body, field)
+                });
+        }
+    }
+
+    /// A preview or an amend changed the document: the scene shows it.
+    fn document_previewed(&mut self) {
+        self.redraw
+            .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+    }
+
+    /// The document changed: its history and the scene show it, and what
+    /// went drops out of the selection.
+    fn document_changed(&mut self) {
+        ui::show_history(&mut self.ui, &self.doc);
+        if self.selection.retain(&self.doc) {
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+        self.redraw
+            .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
     }
 
     /// Starts or ends the pointer grab a UI drag asks for.
@@ -326,16 +754,23 @@ impl App {
         let Some(code) = shortcut_key(key) else {
             return false;
         };
-        let chord = Chord {
+        let mut chord = Chord {
             key: code,
             modifiers: self.modifiers,
         };
-        let action = match &self.modal {
-            Some(modal) => self
-                .shortcuts
-                .lookup(&[modal.context(), Context::Global], chord),
-            None => self.shortcuts.lookup(&[Context::Global], chord),
+        let contexts = match &self.modal {
+            Some(modal) => modal.contexts(),
+            None => &[Context::Scene, Context::Global],
         };
+        // A transform reads Ctrl and Shift as held keys, snap and fine
+        // steps; only an axis key takes Shift, for a plane.
+        if contexts == [Context::Transform] {
+            chord.modifiers.remove(ModifiersState::CONTROL);
+            if !shortcuts::AXIS_KEYS.contains(&code) {
+                chord.modifiers.remove(ModifiersState::SHIFT);
+            }
+        }
+        let action = self.shortcuts.lookup(contexts, chord);
         let Some(action) = action else {
             return false;
         };
@@ -347,12 +782,21 @@ impl App {
 
     fn run(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
-            Action::ResetView => {
-                self.camera = OrbitCamera::default();
-                self.redraw.mark(RedrawFlags::CAMERA);
+            Action::FrameAll => {
+                if let Some((center, radius)) = self.doc.bounds() {
+                    let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
+                    to.frame(center, radius, self.viewport_aspect());
+                    self.set_view(to);
+                }
             }
             Action::View(view) => {
-                self.camera.look(view);
+                let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
+                to.look(view);
+                self.set_view(to);
+            }
+            Action::ToggleOrthographic => {
+                self.view_animation = None;
+                self.camera.orthographic = !self.camera.orthographic;
                 self.redraw.mark(RedrawFlags::CAMERA);
             }
             Action::ToggleFullscreen => {
@@ -368,27 +812,234 @@ impl App {
             Action::CancelModal => self.end_modal(event_loop, true),
             Action::Undo => {
                 if self.doc.undo() {
-                    self.document_replaced();
+                    self.set_last_op(None);
+                    self.document_changed();
                 }
             }
             Action::Redo => {
                 if self.doc.redo() {
-                    self.document_replaced();
+                    self.set_last_op(None);
+                    self.document_changed();
                 }
             }
+            Action::AddMenu => self.open_menu(ui::add_menu()),
+            Action::PickMode(mode) => {
+                let mode = if self.selection.mode() == mode {
+                    PickMode::Mixed
+                } else {
+                    mode
+                };
+                self.selection.set_mode(mode);
+                // The highlight and the pick both follow the mode.
+                self.redraw.mark(RedrawFlags::SELECTION);
+                self.refresh_hover();
+            }
+            Action::SelectAll => {
+                if self
+                    .selection
+                    .replace(select_all(&self.doc, self.selection.mode()))
+                {
+                    self.redraw.mark(RedrawFlags::SELECTION);
+                }
+            }
+            Action::SelectNone => {
+                if self.selection.clear() {
+                    self.redraw.mark(RedrawFlags::SELECTION);
+                }
+            }
+            Action::BoxSelect => {
+                self.ui.clear_hover();
+                self.hover_viewport(None);
+                self.modal = Some(Modal::BoxSelect { start: None });
+            }
+            Action::DeleteSelected => {
+                let bodies = self.selection.bodies();
+                if !bodies.is_empty() {
+                    self.commit(Command::RemoveBodies(bodies));
+                }
+            }
+            Action::FrameSelected => {
+                if let Some((center, radius)) = self.selection.bounds(&self.doc) {
+                    let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
+                    to.frame(center, radius, self.viewport_aspect());
+                    self.set_view(to);
+                }
+            }
+            Action::Transform(tool) => match &mut self.modal {
+                Some(Modal::Transform { tool: running, .. }) => {
+                    running.set_tool(tool);
+                    self.update_transform();
+                }
+                _ => self.start_transform(event_loop, tool, None),
+            },
+            Action::Constrain { axis, plane } => {
+                if let Some(Modal::Transform { tool, .. }) = &mut self.modal {
+                    tool.constrain(axis, plane);
+                    self.update_transform();
+                }
+            }
+            Action::ConfirmModal => self.end_modal(event_loop, false),
+            Action::Duplicate => self.duplicate(event_loop),
         }
     }
 
-    fn start_orbit(&mut self, event_loop: &ActiveEventLoop) {
+    /// Starts `tool` on the selected bodies at the cursor. A drag on a gizmo
+    /// `handle` starts it constrained to the handle's axis, and its release
+    /// confirms.
+    fn start_transform(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        tool: Tool,
+        handle: Option<Handle>,
+    ) {
+        let start: Vec<(BodyId, Transform)> = self
+            .selection
+            .bodies()
+            .into_iter()
+            .filter_map(|id| Some((id, self.doc.body(id)?.transform)))
+            .collect();
+        let (Some((pivot, _)), Some(viewport)) = (
+            self.selection.bounds(&self.doc),
+            self.renderer.as_ref().and_then(Renderer::viewport),
+        ) else {
+            return;
+        };
+        if start.is_empty() {
+            return;
+        }
+        // The active body is the one selected last.
+        let active = self.selection.items().last().map(|item| item.body());
+        let frame = active
+            .and_then(|id| self.doc.body(id))
+            .map_or(Quat::IDENTITY, |body| body.transform.rotation);
+        if let Some((_, to, _)) = self.view_animation.take() {
+            self.camera = to;
+            self.redraw.mark(RedrawFlags::CAMERA);
+        }
+        self.ui.clear_hover();
+        self.hover_viewport(None);
+        let cursor = [self.cursor.x, self.cursor.y];
+        let mut transform =
+            TransformTool::new(tool, start, pivot, frame, self.camera, viewport, cursor);
+        if let Some(handle) = handle {
+            transform.drag = true;
+            match handle {
+                Handle::X => transform.constrain(0, false),
+                Handle::Y => transform.constrain(1, false),
+                Handle::Z => transform.constrain(2, false),
+                Handle::Center => {}
+            }
+        }
+        let Some(window) = &self.window else {
+            return;
+        };
+        self.modal = Some(Modal::Transform {
+            tool: Box::new(transform),
+            grab: PointerGrab::start(window, event_loop, self.cursor),
+        });
+        self.update_transform();
+    }
+
+    /// Previews the running transform for the current input.
+    fn update_transform(&mut self) {
+        let keys = self.tool_keys();
+        let Some(Modal::Transform { tool, .. }) = &mut self.modal else {
+            return;
+        };
+        tool.update(keys, self.display.unit, self.ui.scale_factor);
+        self.doc.preview(tool.command());
+        self.redraw
+            .mark(RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+    }
+
+    /// Copies the selected bodies as one undo step, selects the copies, with
+    /// the same elements, and starts moving them.
+    fn duplicate(&mut self, event_loop: &ActiveEventLoop) {
+        let originals: Vec<_> = self
+            .selection
+            .bodies()
+            .into_iter()
+            .filter_map(|id| self.doc.body(id).copied())
+            .collect();
+        if originals.is_empty() {
+            return;
+        }
+        let copies: Vec<_> = originals
+            .iter()
+            .map(|body| self.doc.new_body(body.shape, body.transform))
+            .collect();
+        let copy_of = |id: BodyId| {
+            let i = originals.binary_search_by_key(&id, |body| body.id).ok()?;
+            Some(copies[i].id)
+        };
+        let items: Vec<Selected> = self
+            .selection
+            .items()
+            .iter()
+            .filter_map(|&item| match item {
+                Selected::Body(id) => Some(Selected::Body(copy_of(id)?)),
+                Selected::Element(id, element) => Some(Selected::Element(copy_of(id)?, element)),
+            })
+            .collect();
+        self.commit(Command::AddBodies(copies));
+        self.selection.replace(items);
+        self.redraw.mark(RedrawFlags::SELECTION);
+        self.start_transform(event_loop, Tool::Move, None);
+    }
+
+    /// Starts the camera drag the modifiers choose.
+    fn start_camera_drag(&mut self, event_loop: &ActiveEventLoop) {
+        let drag = if self.modifiers.shift_key() {
+            CameraDrag::Pan
+        } else if self.modifiers.control_key() {
+            CameraDrag::Zoom
+        } else {
+            let selected = self.selection.bounds(&self.doc);
+            CameraDrag::Orbit {
+                pivot: selected.map_or(self.camera.target, |(center, _)| center),
+            }
+        };
+        self.view_animation = None;
         self.ui.clear_hover();
         self.hover_viewport(None);
         let Some(window) = &self.window else {
             return;
         };
-        self.modal = Some(Modal::Orbit {
+        self.modal = Some(Modal::Camera {
+            drag,
             camera: self.camera,
             grab: PointerGrab::start(window, event_loop, self.cursor),
         });
+    }
+
+    /// Moves the view to `to`, animated unless the display says otherwise.
+    /// Input that moves the camera itself ends the animation where it is.
+    fn set_view(&mut self, to: OrbitCamera) {
+        self.view_animation = None;
+        match self.display.animate {
+            true => self.view_animation = Some((self.camera, to, Instant::now())),
+            false => self.camera = to,
+        }
+        self.redraw.mark(RedrawFlags::CAMERA);
+    }
+
+    /// Moves a running view animation to `now`.
+    fn animate_view(&mut self, now: Instant) {
+        let Some((from, to, start)) = self.view_animation else {
+            return;
+        };
+        let t = (now - start).as_secs_f64() / VIEW_ANIMATION.as_secs_f64();
+        self.camera = from.blend(&to, t);
+        if t >= 1.0 {
+            self.view_animation = None;
+        }
+        self.redraw.mark(RedrawFlags::CAMERA);
+    }
+
+    /// The viewport's aspect ratio as last drawn; 1 before the first frame.
+    fn viewport_aspect(&self) -> f64 {
+        let viewport = self.renderer.as_ref().and_then(Renderer::viewport);
+        viewport.map_or(1.0, |v| v.extent.width as f64 / v.extent.height as f64)
     }
 
     /// Ends the running modal; `cancel` undoes what it did.
@@ -396,34 +1047,133 @@ impl App {
         let Some(modal) = self.modal.take() else {
             return;
         };
-        if let Some(window) = &self.window {
-            modal.grab().end(window, event_loop);
+        if let (Some(window), Some(grab)) = (&self.window, modal.grab()) {
+            grab.end(window, event_loop);
+            self.cursor = grab.origin;
         }
         match modal {
-            Modal::Orbit { camera, .. } if cancel => {
+            Modal::Camera { camera, .. } if cancel => {
                 self.camera = camera;
                 self.redraw.mark(RedrawFlags::CAMERA);
             }
-            Modal::Orbit { .. } => {}
+            Modal::Camera { .. } => {}
+            Modal::BoxSelect { start } => {
+                if start.is_some() {
+                    self.redraw.mark(RedrawFlags::OVERLAY);
+                }
+            }
+            Modal::Transform { .. } if cancel => {
+                self.doc.cancel();
+                self.redraw
+                    .mark(RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+            }
+            Modal::Transform { tool, .. } => {
+                let op = LastOp::Transform {
+                    start: tool.start().to_vec(),
+                    pivot: tool.pivot,
+                    space: tool.space(),
+                    value: tool.value,
+                };
+                if self.commit(tool.command()) {
+                    self.set_last_op(Some(op));
+                }
+            }
         }
         // No hover test ran meanwhile.
-        self.cursor = modal.grab().origin;
         self.pointer_moved();
     }
 
     /// Input while a modal runs. The UI gets none of it.
     fn modal_event(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent) {
-        match event {
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Middle,
-                ..
-            } => self.end_modal(event_loop, false),
-            WindowEvent::KeyboardInput { event, .. } => {
+        if let WindowEvent::KeyboardInput { event, .. } = event {
+            if !self.type_into_tool(event) {
                 self.shortcut(event_loop, event);
             }
-            _ => {}
+            return;
         }
+        let pressed = |button, state| match event {
+            WindowEvent::MouseInput {
+                state: s,
+                button: b,
+                ..
+            } => *b == button && *s == state,
+            _ => false,
+        };
+        match &mut self.modal {
+            Some(Modal::Camera { .. }) => {
+                if pressed(MouseButton::Middle, ElementState::Released) {
+                    self.end_modal(event_loop, false);
+                }
+            }
+            Some(Modal::BoxSelect { start }) => {
+                if let WindowEvent::CursorMoved { position, .. } = event {
+                    self.cursor = *position;
+                    if start.is_some() {
+                        self.redraw.mark(RedrawFlags::OVERLAY);
+                    }
+                } else if pressed(MouseButton::Left, ElementState::Pressed) {
+                    *start = Some(self.cursor);
+                    self.redraw.mark(RedrawFlags::OVERLAY);
+                } else if pressed(MouseButton::Left, ElementState::Released) && start.is_some() {
+                    self.finish_box_select(event_loop);
+                } else if pressed(MouseButton::Right, ElementState::Pressed) {
+                    self.end_modal(event_loop, true);
+                }
+            }
+            Some(Modal::Transform { tool, .. }) => {
+                // A drag from a gizmo handle ends with its release.
+                let confirm = match tool.drag {
+                    true => ElementState::Released,
+                    false => ElementState::Pressed,
+                };
+                if pressed(MouseButton::Left, confirm) {
+                    self.end_modal(event_loop, false);
+                } else if pressed(MouseButton::Right, ElementState::Pressed) {
+                    self.end_modal(event_loop, true);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Types a key into a running transform's value: digits, a decimal
+    /// point or comma, a minus, and Backspace. Returns whether it was taken;
+    /// what is not goes to the shortcuts.
+    fn type_into_tool(&mut self, key: &KeyEvent) -> bool {
+        let Some(Modal::Transform { tool, .. }) = &mut self.modal else {
+            return false;
+        };
+        let typed = match &key.logical_key {
+            Key::Named(NamedKey::Backspace) => None,
+            Key::Character(text) => match text.chars().collect::<Vec<_>>()[..] {
+                [c] if transform::TYPED.contains(c) => Some(c),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if key.state == ElementState::Pressed {
+            match typed {
+                Some(c) => tool.type_char(c),
+                None => tool.backspace(),
+            }
+            self.update_transform();
+        }
+        true
+    }
+
+    /// The modifiers as a running transform reads them.
+    fn tool_keys(&self) -> Keys {
+        Keys {
+            snap: self.modifiers.control_key(),
+            fine: self.modifiers.shift_key(),
+        }
+    }
+}
+
+fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -447,18 +1197,48 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let attributes = Window::default_attributes()
+        let size = PhysicalSize::new(1600, 1000);
+        let mut attributes = Window::default_attributes()
             .with_title("cad")
-            .with_inner_size(PhysicalSize::new(1600, 1000))
+            .with_inner_size(size)
             .with_theme(Some(Theme::Dark))
-            // Shown after the renderer exists, so Windows never shows a white window.
-            .with_visible(false);
+            // Shown after the renderer exists, so Windows never shows a white
+            // window, and never on another monitor first.
+            .with_visible(false)
+            .with_active(!self.placement.background);
+        if let Some(index) = self.placement.monitor {
+            match event_loop.available_monitors().nth(index) {
+                Some(monitor) => {
+                    let (at, room) = (monitor.position(), monitor.size());
+                    let centre =
+                        |at: i32, room: u32, size: u32| at + (room as i32 - size as i32) / 2;
+                    attributes = attributes.with_position(PhysicalPosition::new(
+                        centre(at.x, room.width, size.width),
+                        centre(at.y, room.height, size.height),
+                    ));
+                }
+                None => {
+                    let names: Vec<String> = event_loop
+                        .available_monitors()
+                        .enumerate()
+                        .map(|(i, m)| format!("{i}: {}", m.name().unwrap_or_default()))
+                        .collect();
+                    eprintln!("cad: no monitor {index}; there are {}", names.join(", "));
+                    std::process::exit(2);
+                }
+            }
+        }
         let window = event_loop.create_window(attributes).unwrap();
+        self.caption = WindowCaption::install(&window);
+        if self.caption.is_some() {
+            ui::show_title_bar(&mut self.ui);
+        }
         // Raw motion is only read during a pointer grab; otherwise every mouse
         // move anywhere on the desktop would wake the loop.
         event_loop.listen_device_events(DeviceEvents::Never);
 
         self.renderer = Some(Renderer::create(&window, &self.font.images[0]));
+        self.redraw.mark(RedrawFlags::GEOMETRY);
         self.ui.set_scale_factor(window.scale_factor() as f32);
         self.size = window.inner_size();
         self.ui.resize(self.size.into());
@@ -468,10 +1248,118 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(bench) = &mut self.bench
+            && is_input(&event)
+        {
+            return bench.ignore_input();
+        }
+        self.window_input(event_loop, event);
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let Some(bench) = &mut self.bench {
+            return bench.ignore_input();
+        }
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            self.mouse_motion(dx, dy);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.stats.wakeup();
+        let now = Instant::now();
+        if let Some(mut bench) = self.bench.take() {
+            bench.step(self, event_loop, now);
+            self.bench = Some(bench);
+        }
+        self.flush_move();
+        self.handle_ui_events(event_loop);
+        self.animate_view(now);
+        self.sync_ui_grab(event_loop);
+        // Once the scene stopped moving under the cursor, not for every frame
+        // of a move.
+        if self.hover_stale && self.modal.is_none() && !self.redraw.pending(SCENE_MOVED) {
+            self.refresh_hover();
+        }
+        if !self.bench.as_ref().is_some_and(Bench::takes_picks) {
+            self.apply_pick();
+        }
+        // The document or the selection changed since the last frame.
+        let changed = RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::SELECTION;
+        if self.redraw.pending(changed) {
+            self.show_properties();
+        }
+        let handle = self.renderer.as_ref().and_then(Renderer::gizmo_hovered);
+        let hover = self
+            .hover_target()
+            .and_then(|item| Some((self.doc.body(item.body())?.shape, item)));
+        self.status.update(
+            &mut self.ui,
+            self.modal.as_ref(),
+            handle,
+            hover,
+            &self.selection,
+            &self.display,
+        );
+        // After input and after a frame's layout, both of which can move the
+        // hover. A hover alone dirties nothing, so this cannot wait for `draw`.
+        if let Some(window) = &self.window {
+            self.ui.apply_cursor(window);
+        }
+
+        self.collect_shown();
+        let bench_deadline = self.bench.as_ref().and_then(Bench::deadline);
+        let (needs_frame, mut deadline) = self.redraw.before_wait(&mut self.ui, now);
+        deadline = earliest(deadline, bench_deadline);
+        if let Some(renderer) = &mut self.renderer {
+            deadline = earliest(deadline, renderer.poll_deadline(now));
+            deadline = earliest(deadline, renderer.pick_deadline(now));
+        }
+
+        // A minimized window presents nothing, so asking would only spin.
+        let visible = self.size.width > 0 && self.size.height > 0;
+        if needs_frame
+            && visible
+            && let Some(window) = &self.window
+            && let Some(renderer) = &mut self.renderer
+        {
+            // The frame waits for its start; input keeps arriving meanwhile.
+            match renderer.next_frame_start(now) {
+                Some(start) if start <= now => window.request_redraw(),
+                start => deadline = earliest(deadline, start),
+            }
+        }
+        event_loop.set_control_flow(match deadline {
+            // winit looks at an exit only after its next wait.
+            _ if event_loop.exiting() => ControlFlow::Poll,
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        println!("{}", self.stats.summary());
+        if let Some(renderer) = &mut self.renderer {
+            renderer.destroy();
+        }
+    }
+}
+
+impl App {
+    /// The budget run, once the event loop has ended.
+    pub fn into_bench(self) -> Option<Bench> {
+        self.bench
+    }
+
+    /// A window event, real or from the budget run.
+    fn window_input(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         match &event {
             WindowEvent::RedrawRequested => return self.draw(),
             WindowEvent::Resized(size) => {
                 self.size = *size;
+                if let Some(window) = &self.window {
+                    ui::show_maximized(&mut self.ui, window.is_maximized());
+                }
                 self.redraw.mark(RedrawFlags::SURFACE);
                 return;
             }
@@ -482,9 +1370,13 @@ impl ApplicationHandler for App {
                 return;
             }
             WindowEvent::CloseRequested => return event_loop.exit(),
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                // Ctrl snaps at once, without waiting for motion.
+                self.update_transform();
+            }
             WindowEvent::Focused(false) => {
-                self.end_modal(event_loop, false);
+                self.end_modal(event_loop, true);
                 self.ui.cancel_capture();
             }
             _ => {}
@@ -519,7 +1411,42 @@ impl ApplicationHandler for App {
         } = event
             && self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS)
         {
-            self.start_orbit(event_loop);
+            self.start_camera_drag(event_loop);
+        }
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+            ..
+        } = event
+            && self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS)
+        {
+            match self.renderer.as_ref().and_then(Renderer::gizmo_hovered) {
+                Some(handle) => self.start_transform(event_loop, Tool::Move, Some(handle)),
+                None => self.click(Click {
+                    toggle: self.modifiers.shift_key(),
+                    chain: self.modifiers.alt_key(),
+                }),
+            }
+        }
+        if let WindowEvent::MouseWheel { delta, .. } = event
+            && !used
+            && self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS)
+        {
+            let notches = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y as f64,
+                MouseScrollDelta::PixelDelta(position) => position.y / PIXELS_PER_NOTCH,
+            };
+            // Toward what is under the cursor, else along its ray.
+            let pixel = [self.cursor.x, self.cursor.y];
+            let viewport = self.renderer.as_ref().and_then(Renderer::viewport);
+            let point = self
+                .hover
+                .map(|hit| hit.point)
+                .or_else(|| self.camera.point_at_target_depth(viewport?, pixel));
+            self.view_animation = None;
+            self.camera
+                .zoom_at(notches, point.unwrap_or(self.camera.target));
+            self.redraw.mark(RedrawFlags::CAMERA);
         }
         if let WindowEvent::MouseInput {
             state: ElementState::Pressed,
@@ -528,55 +1455,45 @@ impl ApplicationHandler for App {
         } = event
             && self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS)
         {
-            let at = Vec2::new(self.cursor.x as f32, self.cursor.y as f32);
-            let entries = ui::context_menu(&self.doc, &self.display, ui::panel_shown(&mut self.ui));
-            self.ui.open_menu(entries, at, ui::CONTEXT_MENU);
+            let panel = ui::panel_shown(&mut self.ui);
+            let entries = ui::context_menu(
+                &self.doc,
+                &self.selection,
+                &self.display,
+                &self.camera,
+                panel,
+            );
+            self.open_menu(entries);
         }
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
-        let DeviceEvent::MouseMotion { delta: (dx, dy) } = event else {
-            return;
-        };
-        if let Some(Modal::Orbit { .. }) = self.modal {
-            self.camera.orbit(dx, dy);
+    /// Opens one of the app's menus at the cursor; its items come back in `menu_chosen`.
+    fn open_menu(&mut self, entries: Vec<MenuEntry>) {
+        let at = Vec2::new(self.cursor.x as f32, self.cursor.y as f32);
+        self.ui.open_menu(entries, at, ui::MENU);
+    }
+
+    /// Raw pointer motion, real or from the budget run.
+    fn mouse_motion(&mut self, dx: f64, dy: f64) {
+        if let Some(Modal::Camera { drag, .. }) = self.modal {
+            match drag {
+                CameraDrag::Orbit { pivot } => self.camera.orbit_around(dx, dy, pivot),
+                CameraDrag::Pan => {
+                    let viewport = self.renderer.as_ref().and_then(Renderer::viewport);
+                    let height = viewport.map_or(1, |v| v.extent.height);
+                    self.camera.pan(dx, dy, height);
+                }
+                CameraDrag::Zoom => self.camera.zoom(-dy / PIXELS_PER_NOTCH),
+            }
             self.redraw.mark(RedrawFlags::CAMERA);
+        } else if let Some(Modal::Transform { .. }) = self.modal {
+            let keys = self.tool_keys();
+            if let Some(Modal::Transform { tool, .. }) = &mut self.modal {
+                tool.motion(dx, dy, keys);
+            }
+            self.update_transform();
         } else if self.ui_grab.is_some() {
             self.ui.pointer_motion(dx, dy);
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.stats.wakeup();
-        self.flush_move();
-        self.handle_ui_events(event_loop);
-        self.sync_ui_grab(event_loop);
-        let hovered = self.renderer.as_ref().and_then(Renderer::gizmo_hovered);
-        self.status
-            .update(&mut self.ui, self.modal.as_ref(), self.editing, hovered);
-        // After input and after a frame's layout, both of which can move the
-        // hover. A hover alone dirties nothing, so this cannot wait for `draw`.
-        if let Some(window) = &self.window {
-            self.ui.apply_cursor(window);
-        }
-
-        let (needs_frame, control_flow) = self.redraw.before_wait(&mut self.ui, Instant::now());
-        event_loop.set_control_flow(control_flow);
-
-        // A minimized window presents nothing, so asking would only spin.
-        let visible = self.size.width > 0 && self.size.height > 0;
-        if needs_frame
-            && visible
-            && let Some(window) = &self.window
-        {
-            window.request_redraw();
-        }
-    }
-
-    fn exiting(&mut self, _: &ActiveEventLoop) {
-        println!("{}", self.stats.summary());
-        if let Some(renderer) = &mut self.renderer {
-            renderer.destroy();
         }
     }
 }

@@ -5,27 +5,60 @@
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use crate::render::ViewPreset;
+use super::transform::Tool;
+use crate::{doc::PickMode, render::ViewPreset};
 
 /// Where a binding applies. Lookups go from the most specific active context
 /// to `Global`, so a context can shadow a global binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
     Global,
-    /// While the orbit drag runs.
-    Orbit,
+    /// The viewport while no modal runs: selection.
+    Scene,
+    /// While a camera drag runs: orbit, pan or zoom.
+    Camera,
+    BoxSelect,
+    /// While `G`, `R` or `S` runs. Digits are typed into its value before
+    /// any shortcut sees them.
+    Transform,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    ResetView,
+    /// Frames every body.
+    FrameAll,
     View(ViewPreset),
+    ToggleOrthographic,
     ToggleFullscreen,
     TogglePanel,
     CancelModal,
     Undo,
     Redo,
+    /// Opens the add menu at the cursor.
+    AddMenu,
+    /// Picks in this mode, or back in the mixed one if it is the current.
+    PickMode(PickMode),
+    SelectAll,
+    SelectNone,
+    BoxSelect,
+    /// Removes the selected bodies.
+    DeleteSelected,
+    FrameSelected,
+    /// Starts a tool on the selected bodies, or switches the running one.
+    Transform(Tool),
+    /// Copies the selected bodies and moves the copies.
+    Duplicate,
+    /// Constrains the running tool to an axis (0 to 2), or with `plane` to
+    /// the plane without it.
+    Constrain {
+        axis: usize,
+        plane: bool,
+    },
+    ConfirmModal,
 }
+
+/// The keys that constrain a transform to X, Y and Z.
+pub const AXIS_KEYS: [KeyCode; 3] = [KeyCode::KeyX, KeyCode::KeyY, KeyCode::KeyZ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chord {
@@ -60,7 +93,25 @@ impl Default for Shortcuts {
         shortcuts.bind(
             Context::Global,
             Chord::plain(KeyCode::Home),
-            Action::ResetView,
+            Action::FrameAll,
+        );
+        let views = [
+            (KeyCode::Numpad1, ViewPreset::Front, ViewPreset::Back),
+            (KeyCode::Numpad3, ViewPreset::Right, ViewPreset::Left),
+            (KeyCode::Numpad7, ViewPreset::Top, ViewPreset::Bottom),
+        ];
+        for (key, view, opposite) in views {
+            shortcuts.bind(Context::Global, Chord::plain(key), Action::View(view));
+            let ctrl = Chord {
+                key,
+                modifiers: ModifiersState::CONTROL,
+            };
+            shortcuts.bind(Context::Global, ctrl, Action::View(opposite));
+        }
+        shortcuts.bind(
+            Context::Global,
+            Chord::plain(KeyCode::Numpad5),
+            Action::ToggleOrthographic,
         );
         shortcuts.bind(
             Context::Global,
@@ -76,6 +127,14 @@ impl Default for Shortcuts {
             Chord::plain(KeyCode::KeyN),
             Action::TogglePanel,
         );
+        shortcuts.bind(
+            Context::Global,
+            Chord {
+                key: KeyCode::KeyA,
+                modifiers: ModifiersState::SHIFT,
+            },
+            Action::AddMenu,
+        );
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyZ), Action::Undo);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyY), Action::Redo);
         shortcuts.bind(
@@ -86,11 +145,69 @@ impl Default for Shortcuts {
             },
             Action::Redo,
         );
+        let modes = [
+            (KeyCode::Digit1, PickMode::Vertices),
+            (KeyCode::Digit2, PickMode::Edges),
+            (KeyCode::Digit3, PickMode::Faces),
+            (KeyCode::Digit4, PickMode::Bodies),
+        ];
+        for (key, mode) in modes {
+            shortcuts.bind(Context::Scene, Chord::plain(key), Action::PickMode(mode));
+        }
+        let scene = [
+            (Chord::plain(KeyCode::KeyA), Action::SelectAll),
+            (
+                Chord {
+                    key: KeyCode::KeyA,
+                    modifiers: ModifiersState::ALT,
+                },
+                Action::SelectNone,
+            ),
+            (Chord::plain(KeyCode::KeyB), Action::BoxSelect),
+            (Chord::plain(KeyCode::KeyX), Action::DeleteSelected),
+            (Chord::plain(KeyCode::Delete), Action::DeleteSelected),
+            (Chord::plain(KeyCode::NumpadDecimal), Action::FrameSelected),
+        ];
+        for (chord, action) in scene {
+            shortcuts.bind(Context::Scene, chord, action);
+        }
+        let tools = [
+            (KeyCode::KeyG, Tool::Move),
+            (KeyCode::KeyR, Tool::Rotate),
+            (KeyCode::KeyS, Tool::Scale),
+        ];
+        for (key, tool) in tools {
+            for context in [Context::Scene, Context::Transform] {
+                shortcuts.bind(context, Chord::plain(key), Action::Transform(tool));
+            }
+        }
         shortcuts.bind(
-            Context::Orbit,
-            Chord::plain(KeyCode::Escape),
-            Action::CancelModal,
+            Context::Scene,
+            Chord {
+                key: KeyCode::KeyD,
+                modifiers: ModifiersState::SHIFT,
+            },
+            Action::Duplicate,
         );
+        for (axis, key) in AXIS_KEYS.into_iter().enumerate() {
+            let shift = Chord {
+                key,
+                modifiers: ModifiersState::SHIFT,
+            };
+            let plain = Action::Constrain { axis, plane: false };
+            shortcuts.bind(Context::Transform, Chord::plain(key), plain);
+            shortcuts.bind(
+                Context::Transform,
+                shift,
+                Action::Constrain { axis, plane: true },
+            );
+        }
+        for key in [KeyCode::Enter, KeyCode::NumpadEnter] {
+            shortcuts.bind(Context::Transform, Chord::plain(key), Action::ConfirmModal);
+        }
+        for context in [Context::Camera, Context::BoxSelect, Context::Transform] {
+            shortcuts.bind(context, Chord::plain(KeyCode::Escape), Action::CancelModal);
+        }
         shortcuts
     }
 }

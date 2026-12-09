@@ -12,6 +12,9 @@ pub struct Vec3 {
 
 impl Vec3 {
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0);
+    pub const ONE: Self = Self::new(1.0, 1.0, 1.0);
+    pub const X: Self = Self::new(1.0, 0.0, 0.0);
+    pub const Y: Self = Self::new(0.0, 1.0, 0.0);
     pub const Z: Self = Self::new(0.0, 0.0, 1.0);
 
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
@@ -36,6 +39,30 @@ impl Vec3 {
 
     pub fn normalize(self) -> Self {
         self * (1.0 / self.length())
+    }
+
+    /// The product of each component with the one of `other`.
+    pub fn scale_by(self, other: Self) -> Self {
+        Self::new(self.x * other.x, self.y * other.y, self.z * other.z)
+    }
+
+    /// The unit vector along axis `i` (0 for X, 1 for Y, 2 for Z).
+    pub fn axis(i: usize) -> Self {
+        [Self::X, Self::Y, Self::Z][i]
+    }
+
+    pub fn to_array(self) -> [f64; 3] {
+        [self.x, self.y, self.z]
+    }
+
+    pub fn to_f32(self) -> [f32; 3] {
+        [self.x as f32, self.y as f32, self.z as f32]
+    }
+}
+
+impl From<[f64; 3]> for Vec3 {
+    fn from([x, y, z]: [f64; 3]) -> Self {
+        Self::new(x, y, z)
     }
 }
 
@@ -67,6 +94,202 @@ impl Neg for Vec3 {
     }
 }
 
+/// A unit quaternion: a rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quat {
+    pub w: f64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl Quat {
+    pub const IDENTITY: Self = Self {
+        w: 1.0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+
+    /// Rotation by `angle` radians around the unit vector `axis`, counter-
+    /// clockwise looking down the axis.
+    pub fn from_axis_angle(axis: Vec3, angle: f64) -> Self {
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        Self {
+            w: cos,
+            x: axis.x * sin,
+            y: axis.y * sin,
+            z: axis.z * sin,
+        }
+    }
+
+    pub fn rotate(self, v: Vec3) -> Vec3 {
+        let u = Vec3::new(self.x, self.y, self.z);
+        let t = u.cross(v) * 2.0;
+        v + t * self.w + u.cross(t)
+    }
+
+    /// The rotated unit axes: the columns of the rotation matrix.
+    pub fn axes(self) -> [Vec3; 3] {
+        [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| self.rotate(axis))
+    }
+
+    /// Turns by `angles.x` around X, then `angles.y` around Y, then
+    /// `angles.z` around Z, in radians, each around the fixed world axis.
+    pub fn from_euler(angles: Vec3) -> Self {
+        let turn = |axis, angle| Self::from_axis_angle(axis, angle);
+        turn(Vec3::Z, angles.z) * turn(Vec3::Y, angles.y) * turn(Vec3::X, angles.x)
+    }
+
+    /// The angles of [`Quat::from_euler`] that give this rotation, Y within
+    /// ±90°. Where Y is ±90° only X + Z or X − Z is defined, and X is taken as 0.
+    pub fn to_euler(self) -> Vec3 {
+        let [x, y, z] = self.axes();
+        let sin_y = (-x.z).clamp(-1.0, 1.0);
+        if sin_y.abs() > 1.0 - 1e-12 {
+            return Vec3::new(0.0, sin_y.asin(), (-y.x).atan2(y.y));
+        }
+        Vec3::new(y.z.atan2(z.z), sin_y.asin(), x.y.atan2(x.x))
+    }
+
+    /// The opposite rotation.
+    pub fn inverse(self) -> Self {
+        Self {
+            w: self.w,
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+        }
+    }
+
+    /// Back to unit length, which products lose bit by bit.
+    pub fn normalize(self) -> Self {
+        let n = (self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
+        Self {
+            w: self.w / n,
+            x: self.x / n,
+            y: self.y / n,
+            z: self.z / n,
+        }
+    }
+}
+
+impl Mul for Quat {
+    type Output = Self;
+    /// `self` after `o`.
+    fn mul(self, o: Self) -> Self {
+        Self {
+            w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
+            x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
+            y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
+            z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
+        }
+    }
+}
+
+/// Places a body: scale, then rotation, then translation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Transform {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    pub fn at(translation: Vec3) -> Self {
+        Self {
+            translation,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub fn matrix(&self) -> Mat4 {
+        let [x, y, z] = self.rotation.axes();
+        let s = self.scale;
+        let t = self.translation;
+        Mat4::from_columns(x * s.x, y * s.y, z * s.z, t)
+    }
+
+    /// The inverse transpose of the matrix's upper 3x3, as columns: it maps
+    /// normals. The scale must not be zero on any axis.
+    pub fn normal_axes(&self) -> [Vec3; 3] {
+        let [x, y, z] = self.rotation.axes();
+        let s = self.scale;
+        [x * (1.0 / s.x), y * (1.0 / s.y), z * (1.0 / s.z)]
+    }
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// A sphere around `spheres` (centre, radius): the centre of their box and the
+/// radius that holds them all. `None` for none.
+pub fn bounding_sphere(spheres: impl Iterator<Item = (Vec3, f64)> + Clone) -> Option<(Vec3, f64)> {
+    let mut min = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
+    let mut max = -min;
+    for (c, r) in spheres.clone() {
+        min = Vec3::new(min.x.min(c.x - r), min.y.min(c.y - r), min.z.min(c.z - r));
+        max = Vec3::new(max.x.max(c.x + r), max.y.max(c.y + r), max.z.max(c.z + r));
+    }
+    let center = (min + max) * 0.5;
+    let radius = spheres
+        .map(|(c, r)| (c - center).length() + r)
+        .reduce(f64::max)?;
+    Some((center, radius))
+}
+
+/// Where the ray from `origin` along `direction` meets the plane through
+/// `point` with `normal`, in either direction; `None` when it runs parallel.
+pub fn ray_plane(origin: Vec3, direction: Vec3, point: Vec3, normal: Vec3) -> Option<Vec3> {
+    let along = direction.dot(normal);
+    if along.abs() < 1e-12 * direction.length() * normal.length() {
+        return None;
+    }
+    Some(origin + direction * ((point - origin).dot(normal) / along))
+}
+
+/// The space a clip matrix sees, as planes `(n, d)` that hold the points
+/// with `n · p + d >= 0`: left, right, top, bottom and near.
+pub struct Frustum {
+    planes: [[f64; 4]; 5],
+}
+
+impl Frustum {
+    /// The planes of `clip`, a projection to Vulkan clip space with reversed,
+    /// infinite depth, in the space it projects from.
+    pub fn from_clip(clip: &Mat4) -> Self {
+        let row = |r: usize| [0, 1, 2, 3].map(|c| clip.cols[c][r]);
+        let (x, y, z, w) = (row(0), row(1), row(2), row(3));
+        let plus = |a: [f64; 4], b: [f64; 4], s: f64| std::array::from_fn(|i| a[i] + s * b[i]);
+        Self {
+            planes: [
+                plus(w, x, 1.0),
+                plus(w, x, -1.0),
+                plus(w, y, 1.0),
+                plus(w, y, -1.0),
+                plus(w, z, -1.0),
+            ],
+        }
+    }
+
+    /// Whether some of the sphere may be inside.
+    pub fn touches_sphere(&self, center: Vec3, radius: f64) -> bool {
+        self.planes.iter().all(|&[a, b, c, d]| {
+            let n = Vec3::new(a, b, c);
+            n.dot(center) + d >= -radius * n.length()
+        })
+    }
+}
+
 /// Column-major, `cols[c][r]`, multiplying column vectors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mat4 {
@@ -74,15 +297,27 @@ pub struct Mat4 {
 }
 
 impl Mat4 {
-    pub fn scale(s: f64) -> Self {
+    /// An affine matrix from its three axes and its translation.
+    pub fn from_columns(x: Vec3, y: Vec3, z: Vec3, t: Vec3) -> Self {
         Self {
             cols: [
-                [s, 0.0, 0.0, 0.0],
-                [0.0, s, 0.0, 0.0],
-                [0.0, 0.0, s, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
+                [x.x, x.y, x.z, 0.0],
+                [y.x, y.y, y.z, 0.0],
+                [z.x, z.y, z.z, 0.0],
+                [t.x, t.y, t.z, 1.0],
             ],
         }
+    }
+
+    /// The first three rows of column `c`: an axis for `c < 3`, the
+    /// translation for `c == 3`.
+    pub fn axis(&self, c: usize) -> Vec3 {
+        Vec3::new(self.cols[c][0], self.cols[c][1], self.cols[c][2])
+    }
+
+    /// `v` through the upper 3x3, without the translation.
+    pub fn transform_vector(&self, v: Vec3) -> Vec3 {
+        self.axis(0) * v.x + self.axis(1) * v.y + self.axis(2) * v.z
     }
 
     /// Right-handed view matrix: the camera looks down its -Z.
@@ -116,10 +351,114 @@ impl Mat4 {
         }
     }
 
+    /// Orthographic for Vulkan clip space (y down) with reversed depth, for a
+    /// view whose target lies `distance` ahead: `half_height` is half the
+    /// height shown, and depth runs linearly from 1 at `depth` before the
+    /// target to 0 at `depth` behind it.
+    pub fn orthographic_reverse_z(
+        half_height: f64,
+        aspect: f64,
+        distance: f64,
+        depth: f64,
+    ) -> Self {
+        Self {
+            cols: [
+                [1.0 / (half_height * aspect), 0.0, 0.0, 0.0],
+                [0.0, -1.0 / half_height, 0.0, 0.0],
+                [0.0, 0.0, 1.0 / (2.0 * depth), 0.0],
+                [0.0, 0.0, (distance + depth) / (2.0 * depth), 1.0],
+            ],
+        }
+    }
+
     /// `self * (p, 1)`, in homogeneous coordinates.
     pub fn transform(&self, p: Vec3) -> [f64; 4] {
         let v = [p.x, p.y, p.z, 1.0];
         std::array::from_fn(|r| (0..4).map(|k| self.cols[k][r] * v[k]).sum())
+    }
+
+    /// `p` through an affine matrix, whose last row is (0, 0, 0, 1).
+    pub fn transform_point(&self, p: Vec3) -> Vec3 {
+        let [x, y, z, _] = self.transform(p);
+        Vec3::new(x, y, z)
+    }
+
+    /// The inverse, by cofactors; `None` when the matrix is singular.
+    pub fn inverse(&self) -> Option<Self> {
+        // Flattened column-major; the cofactor formulas hold for either order.
+        let m: [f64; 16] = std::array::from_fn(|i| self.cols[i / 4][i % 4]);
+        let mut inv = [0.0; 16];
+        inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15]
+            + m[9] * m[7] * m[14]
+            + m[13] * m[6] * m[11]
+            - m[13] * m[7] * m[10];
+        inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15]
+            - m[8] * m[7] * m[14]
+            - m[12] * m[6] * m[11]
+            + m[12] * m[7] * m[10];
+        inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15]
+            + m[8] * m[7] * m[13]
+            + m[12] * m[5] * m[11]
+            - m[12] * m[7] * m[9];
+        inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14]
+            - m[8] * m[6] * m[13]
+            - m[12] * m[5] * m[10]
+            + m[12] * m[6] * m[9];
+        inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15]
+            - m[9] * m[3] * m[14]
+            - m[13] * m[2] * m[11]
+            + m[13] * m[3] * m[10];
+        inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15]
+            + m[8] * m[3] * m[14]
+            + m[12] * m[2] * m[11]
+            - m[12] * m[3] * m[10];
+        inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15]
+            - m[8] * m[3] * m[13]
+            - m[12] * m[1] * m[11]
+            + m[12] * m[3] * m[9];
+        inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14]
+            + m[8] * m[2] * m[13]
+            + m[12] * m[1] * m[10]
+            - m[12] * m[2] * m[9];
+        inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15]
+            + m[5] * m[3] * m[14]
+            + m[13] * m[2] * m[7]
+            - m[13] * m[3] * m[6];
+        inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15]
+            - m[4] * m[3] * m[14]
+            - m[12] * m[2] * m[7]
+            + m[12] * m[3] * m[6];
+        inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15]
+            + m[4] * m[3] * m[13]
+            + m[12] * m[1] * m[7]
+            - m[12] * m[3] * m[5];
+        inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14]
+            - m[4] * m[2] * m[13]
+            - m[12] * m[1] * m[6]
+            + m[12] * m[2] * m[5];
+        inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11]
+            - m[5] * m[3] * m[10]
+            - m[9] * m[2] * m[7]
+            + m[9] * m[3] * m[6];
+        inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11]
+            + m[4] * m[3] * m[10]
+            + m[8] * m[2] * m[7]
+            - m[8] * m[3] * m[6];
+        inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11]
+            - m[4] * m[3] * m[9]
+            - m[8] * m[1] * m[7]
+            + m[8] * m[3] * m[5];
+        inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10]
+            + m[4] * m[2] * m[9]
+            + m[8] * m[1] * m[6]
+            - m[8] * m[2] * m[5];
+
+        let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+        if det == 0.0 {
+            return None;
+        }
+        let cols = std::array::from_fn(|c| std::array::from_fn(|r| inv[c * 4 + r] / det));
+        Some(Self { cols })
     }
 
     pub fn to_f32(self) -> [[f32; 4]; 4] {

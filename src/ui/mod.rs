@@ -1,37 +1,52 @@
 //! The application's panels.
 
 use iron_oxide::{
-    node, rect,
+    node,
+    primitives::Vec2,
+    rect,
     ui::{
-        Align, Button, Canvas, Container, Dropdown, ElementFlags, FlexAxis, Layer, MenuEntry,
-        NumberField, ScrollAxes, ScrollPanel, Section, Segmented, Splitter, Text, TextInput,
-        Toggle, Ui, UiElement, UiUnit,
+        Absolute, Align, Button, Canvas, CaptionAction, CaptionButton, Container, Dropdown,
+        ElementFlags, FlexAlign, FlexAxis, Layer, MenuEntry, ScrollAxes, ScrollPanel, Section,
+        Segmented, Splitter, Text, TextInput, Toggle, Ui, UiElement, UiRef, UiUnit,
     },
 };
 
 use crate::{
-    doc::{Command, Document},
-    render::{Display, Unit, VIEWPORT_CANVAS},
+    doc::{Document, PickMode, Selection},
+    kernel::Shape,
+    math::Vec3,
+    render::{Display, OrbitCamera, Unit, VIEWPORT_CANVAS},
 };
 
 /// The messages of the widgets' events.
-pub const CUBE_EDGE: u16 = 1;
-pub const RESET_VIEW: u16 = 2;
+pub const FRAME_ALL: u16 = 2;
 pub const DIMENSIONS: u16 = 3;
 pub const GIZMO: u16 = 4;
+pub const ANIMATE: u16 = 8;
 pub const UNITS: u16 = 5;
 pub const DECIMALS: u16 = 6;
-pub const CONTEXT_MENU: u16 = 7;
+/// The app's menus: the context menu and the add menu.
+pub const MENU: u16 = 7;
+/// The title bar's buttons.
+pub const MINIMIZE: u16 = 9;
+pub const MAXIMIZE: u16 = 10;
+pub const CLOSE: u16 = 11;
+/// The base messages of the field panels (`FieldPanel`).
+const PROPERTY_FIELDS: u16 = 1000;
+const ADJUST_FIELDS: u16 = 2000;
 
+mod fields;
 pub mod icons;
 mod theme;
 
-pub use theme::theme;
-use theme::{BORDER, DIM, FIELD, PANEL};
+pub use fields::{Field, FieldPanel, Row};
 
-/// The ids of the context menu's items.
+pub use theme::theme;
+use theme::{BORDER, CORNER, DIM, FIELD, PANEL};
+
+/// The ids of the app's menu items.
 pub mod menu {
-    pub const RESET_VIEW: u16 = 1;
+    pub const FRAME_ALL: u16 = 1;
     pub const VIEW_TOP: u16 = 2;
     pub const VIEW_FRONT: u16 = 3;
     pub const VIEW_RIGHT: u16 = 4;
@@ -40,27 +55,63 @@ pub mod menu {
     pub const UNDO: u16 = 7;
     pub const REDO: u16 = 8;
     pub const PANEL: u16 = 9;
-    /// The cube edge presets, `EDGE + i` for `EDGE_PRESETS[i]`.
-    pub const EDGE: u16 = 100;
+    pub const ORTHOGRAPHIC: u16 = 10;
+    pub const SELECT_ALL: u16 = 11;
+    pub const SELECT_NONE: u16 = 12;
+    pub const BOX_SELECT: u16 = 13;
+    pub const DELETE: u16 = 14;
+    pub const FRAME_SELECTED: u16 = 15;
+    /// The pick modes, `PICK_MODE + i` for `PickMode::ALL[i]`.
+    pub const PICK_MODE: u16 = 20;
+    /// The add menu's shapes, `ADD + i` for `ADD_SHAPES[i]`.
+    pub const ADD: u16 = 100;
 }
 
-/// Cube edge lengths the context menu offers.
-pub const EDGE_PRESETS: [f64; 3] = [1.0, 2.0, 5.0];
-
-const CUBE_EDGE_FIELD: &str = "cube edge";
+/// What the add menu adds, at the origin.
+pub const ADD_SHAPES: [Shape; 3] = [
+    Shape::Box {
+        size: Vec3::new(2.0, 2.0, 2.0),
+    },
+    Shape::Cylinder {
+        radius: 1.0,
+        height: 2.0,
+    },
+    Shape::Sphere { radius: 1.0 },
+];
 const STATUS: &str = "status";
+const TITLE_BAR: &str = "title bar";
+const VIEWPORT: &str = "viewport";
+const MAXIMIZE_BUTTON: &str = "maximize";
 const DIMENSIONS_TOGGLE: &str = "dimensions";
 const GIZMO_TOGGLE: &str = "gizmo";
+const ANIMATE_TOGGLE: &str = "animate";
 const UNITS_CONTROL: &str = "units";
 const DECIMALS_CONTROL: &str = "decimals";
 const SPLIT: &str = "split";
 const HISTORY: &str = "history";
+const PROPERTIES: &str = "properties";
+const ADJUST: &str = "adjust";
+
+/// The active body's properties, in the side panel.
+pub fn properties() -> FieldPanel {
+    FieldPanel::new(PROPERTIES, PROPERTY_FIELDS)
+}
+
+/// The last operation's values, in a panel over the viewport's corner.
+pub fn adjust() -> FieldPanel {
+    FieldPanel::new(ADJUST, ADJUST_FIELDS)
+}
 
 /// Logical pixels.
 const GROUP_GAP: f32 = 14.0;
+const ADJUST_WIDTH: f32 = 250.0;
+/// Physical pixels: `Absolute` places by them.
+const ADJUST_MARGIN: f32 = 12.0;
 const PANEL_WIDTH: f32 = 280.0;
 const PANEL_MIN: f32 = 200.0;
 const HISTORY_HEIGHT: f32 = 140.0;
+const TITLE_BAR_HEIGHT: f32 = 36.0;
+const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
 fn field_frame() -> Container {
     Container {
@@ -109,25 +160,85 @@ fn gap(height: f32) -> UiElement {
 fn section(title: &str, body: Vec<UiElement>) -> UiElement {
     let mut body = body;
     body.push(gap(GROUP_GAP * 0.5));
-    Section::new(title, true).into_element("", body)
+    let mut header = Section::new(title, true);
+    header.rule = true;
+    header.into_element("", body)
+}
+
+/// The window's caption, hidden until `show_title_bar`: the name, then the
+/// window's buttons at the right.
+fn title_bar() -> UiElement {
+    let button = |action, message| {
+        CaptionButton::new(
+            action,
+            UiUnit::Px(CAPTION_BUTTON_WIDTH),
+            UiUnit::FILL,
+            message,
+        )
+    };
+    node!(
+        Container {
+            width: UiUnit::FILL,
+            height: UiUnit::Px(TITLE_BAR_HEIGHT),
+            color: PANEL,
+            border: [0, 0, 1, 0],
+            border_color: BORDER,
+            padding: rect!(0, 0, 0, 14),
+            flex_axis: FlexAxis::Horizontal,
+            ..Default::default()
+        },
+        name(TITLE_BAR),
+        flags(ElementFlags::Transparent | ElementFlags::Disabled),
+        node!(
+            Container {
+                width: UiUnit::Fit,
+                height: UiUnit::Fit,
+                align_self: FlexAlign::Center,
+                ..Default::default()
+            },
+            flags(ElementFlags::Transparent),
+            node!(label("CAD"), flags(ElementFlags::Transparent))
+        ),
+        node!(
+            Container {
+                width: UiUnit::Fill(1.0),
+                height: UiUnit::FILL,
+                ..Default::default()
+            },
+            flags(ElementFlags::Transparent)
+        ),
+        node!(button(CaptionAction::Minimize, MINIMIZE)),
+        node!(
+            button(CaptionAction::Maximize, MAXIMIZE),
+            name(MAXIMIZE_BUTTON)
+        ),
+        node!(button(CaptionAction::Close, CLOSE))
+    )
+}
+
+/// Shows the title bar, for a window whose system caption it replaces.
+pub fn show_title_bar(ui: &mut Ui) {
+    if let Some(bar) = ui.get_element_by_name(TITLE_BAR) {
+        ui.set_shown(bar, true);
+    }
+}
+
+/// The title bar, while it is shown.
+pub fn title_bar_element(ui: &mut Ui) -> Option<UiRef> {
+    ui.get_element_by_name(TITLE_BAR)
+        .filter(|bar| !bar.flags.contains(ElementFlags::Disabled))
+}
+
+/// Shows the maximize button as restore while the window is maximized.
+pub fn show_maximized(ui: &mut Ui, maximized: bool) {
+    if let Some(button) = ui.get_element_by_name(MAXIMIZE_BUTTON) {
+        CaptionButton::set_maximized(ui, button, maximized);
+    }
 }
 
 pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
     let mut input = TextInput::default();
     input.placeholder = "type here";
-
-    let edge_text = TextInput::default();
-    let edge = NumberField {
-        frame: field_frame(),
-        value: doc.cube_edge(),
-        min: 0.01,
-        speed: 0.01,
-        step: 0.5,
-        message: CUBE_EDGE,
-        ..Default::default()
-    }
-    .into_element(CUBE_EDGE_FIELD, edge_text)
-    .with_tooltip("Drag to change, double click to type", "");
 
     let mut dimensions = Toggle::checkbox("Dimensions", display.dimensions);
     dimensions.message = DIMENSIONS;
@@ -146,20 +257,22 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
             color: FIELD,
             border: [1; 4],
             border_color: BORDER,
-            corner: [UiUnit::Px(4.0); 4],
+            corner: [UiUnit::Px(CORNER); 4],
             padding: rect!(7, 10),
-            message: RESET_VIEW,
+            message: FRAME_ALL,
             ..Default::default()
         },
         node!(
             Text {
                 align: Align::Center,
-                ..label("Reset view")
+                ..label("Frame all")
             },
             flags(ElementFlags::Transparent)
         )
     )
-    .with_tooltip("Back to the starting view", "Home");
+    .with_tooltip("Show every body", "Home");
+    let mut animate = Toggle::switch("Animate views", display.animate);
+    animate.message = ANIMATE;
 
     let history = node!(
         Container {
@@ -195,6 +308,18 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
                 ..Default::default()
             },
             section(
+                "Body",
+                vec![node!(
+                    Container {
+                        width: UiUnit::FILL,
+                        height: UiUnit::Fit,
+                        ..Default::default()
+                    },
+                    name(PROPERTIES),
+                    flags(ElementFlags::Transparent)
+                )]
+            ),
+            section(
                 "Text",
                 vec![node!(
                     field_frame(),
@@ -202,7 +327,6 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
                     node!(input)
                 )]
             ),
-            section("Cube", vec![caption("Edge"), edge]),
             section(
                 "Display",
                 vec![
@@ -218,7 +342,14 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
                         .with_tooltip("Decimals of dimensions", ""),
                 ]
             ),
-            section("View", vec![reset]),
+            section(
+                "View",
+                vec![
+                    reset,
+                    node!(animate, name(ANIMATE_TOGGLE))
+                        .with_tooltip("Ease view changes over 150 ms", ""),
+                ]
+            ),
             section("History", vec![history])
         )
     );
@@ -232,10 +363,13 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
         },
         name(SPLIT),
         panel,
-        node!(Canvas {
-            id: VIEWPORT_CANVAS,
-            ..Default::default()
-        })
+        node!(
+            Canvas {
+                id: VIEWPORT_CANVAS,
+                ..Default::default()
+            },
+            name(VIEWPORT)
+        )
     );
     let status_bar = node!(
         Container {
@@ -264,12 +398,40 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
                 ..Default::default()
             },
             flags(ElementFlags::Transparent),
+            title_bar(),
             body,
             status_bar
         ),
         Layer::Base,
     );
-    show_history(ui, doc, display);
+    // Over the viewport's top right corner.
+    let adjust = node!(
+        Absolute {
+            align: Align::TopRight,
+            offset: Vec2::new(ADJUST_MARGIN, ADJUST_MARGIN),
+            width: UiUnit::Px(ADJUST_WIDTH),
+            height: UiUnit::Fit,
+            color: PANEL,
+            border: [1; 4],
+            border_color: BORDER,
+            corner: [UiUnit::Px(CORNER); 4],
+            padding: rect!(8, 10),
+            brackets: true,
+            ..Default::default()
+        },
+        name(ADJUST)
+    );
+    let adjust = ui.add_child_to_root(adjust, Layer::Overlay);
+    ui.place_over(adjust, VIEWPORT);
+    show_adjust(ui, false);
+    show_history(ui, doc);
+}
+
+/// Shows or hides the last operation's panel.
+pub fn show_adjust(ui: &mut Ui, shown: bool) {
+    if let Some(panel) = ui.get_element_by_name(ADJUST) {
+        ui.set_shown(panel, shown);
+    }
 }
 
 /// Shows or hides the side panel.
@@ -285,22 +447,14 @@ pub fn panel_shown(ui: &mut Ui) -> bool {
 }
 
 /// Lists the document's undo history, the newest step in view.
-pub fn show_history(ui: &mut Ui, doc: &Document, display: &Display) {
+pub fn show_history(ui: &mut Ui, doc: &Document) {
     let Some(mut list) = ui.get_element_by_name(HISTORY) else {
         return;
     };
     ui.remove_all_elements(list);
     let mut empty = true;
     for (i, (command, done)) in doc.history().enumerate() {
-        let text = match command {
-            Command::SetCubeEdge(edge) => format!(
-                "{}. Set cube edge to {:.*} {}",
-                i + 1,
-                display.decimals,
-                display.unit.length(edge),
-                display.unit.symbol()
-            ),
-        };
+        let text = format!("{}. {command}", i + 1);
         let mut row = label(&text);
         if !done {
             row.color = DIM;
@@ -321,19 +475,27 @@ fn unit_index(unit: Unit) -> usize {
 }
 
 /// The viewport's context menu.
-pub fn context_menu(doc: &Document, display: &Display, panel: bool) -> Vec<MenuEntry> {
-    let edges = EDGE_PRESETS
-        .iter()
-        .enumerate()
-        .map(|(i, edge)| {
-            MenuEntry::item(format!("{edge} mm"), menu::EDGE + i as u16)
-                .checked(*edge == doc.cube_edge())
-        })
-        .collect();
+pub fn context_menu(
+    doc: &Document,
+    selection: &Selection,
+    display: &Display,
+    camera: &OrbitCamera,
+    panel: bool,
+) -> Vec<MenuEntry> {
     vec![
-        MenuEntry::item("Reset view", menu::RESET_VIEW)
+        MenuEntry::submenu("Add", add_menu())
+            .shortcut("Shift+A")
+            .icon(icons::BOX),
+        MenuEntry::submenu("Select", select_menu(selection)),
+        MenuEntry::item("Delete", menu::DELETE)
+            .shortcut("X")
+            .enabled(!selection.is_empty()),
+        MenuEntry::item("Frame all", menu::FRAME_ALL)
             .shortcut("Home")
             .icon(icons::HOUSE),
+        MenuEntry::item("Frame selection", menu::FRAME_SELECTED)
+            .shortcut("Numpad .")
+            .enabled(!selection.is_empty()),
         MenuEntry::submenu(
             "View",
             vec![
@@ -342,10 +504,13 @@ pub fn context_menu(doc: &Document, display: &Display, panel: bool) -> Vec<MenuE
                 MenuEntry::item("Right", menu::VIEW_RIGHT),
                 MenuEntry::Separator,
                 MenuEntry::item("Isometric", menu::VIEW_ISO),
+                MenuEntry::Separator,
+                MenuEntry::item("Orthographic", menu::ORTHOGRAPHIC)
+                    .shortcut("Numpad 5")
+                    .checked(camera.orthographic),
             ],
         )
         .icon(icons::AXES),
-        MenuEntry::submenu("Cube edge", edges).icon(icons::BOX),
         MenuEntry::item("Dimensions", menu::DIMENSIONS).checked(display.dimensions),
         MenuEntry::item("Side panel", menu::PANEL)
             .shortcut("N")
@@ -362,20 +527,43 @@ pub fn context_menu(doc: &Document, display: &Display, panel: bool) -> Vec<MenuE
     ]
 }
 
+/// What and how to select: all, none, a box, and the pick modes.
+fn select_menu(selection: &Selection) -> Vec<MenuEntry> {
+    let mut entries = vec![
+        MenuEntry::item("All", menu::SELECT_ALL).shortcut("A"),
+        MenuEntry::item("None", menu::SELECT_NONE)
+            .shortcut("Alt+A")
+            .enabled(!selection.is_empty()),
+        MenuEntry::item("Box", menu::BOX_SELECT).shortcut("B"),
+        MenuEntry::Separator,
+    ];
+    let keys = ["", "1", "2", "3", "4"];
+    for ((mode, key), id) in PickMode::ALL.into_iter().zip(keys).zip(menu::PICK_MODE..) {
+        let entry = MenuEntry::item(mode.name(), id).checked(selection.mode() == mode);
+        entries.push(if key.is_empty() {
+            entry
+        } else {
+            entry.shortcut(key)
+        });
+    }
+    entries
+}
+
+/// The add menu: one item per shape of `ADD_SHAPES`.
+pub fn add_menu() -> Vec<MenuEntry> {
+    ADD_SHAPES
+        .iter()
+        .zip(menu::ADD..)
+        .map(|(shape, id)| MenuEntry::item(shape.name(), id))
+        .collect()
+}
+
 /// Shows `text` in the status line.
 pub fn show_status(ui: &mut Ui, text: &str) {
     if let Some(mut status) = ui.get_element_by_name(STATUS)
         && status.downcast_mut::<Text>(ui).set_text(text)
     {
         ui.layout_changed();
-    }
-}
-
-/// Shows the document's values in the fields, after a change that did not
-/// come from them, such as undo.
-pub fn show_document(ui: &mut Ui, doc: &Document) {
-    if let Some(field) = ui.get_element_by_name(CUBE_EDGE_FIELD) {
-        NumberField::set_value(ui, field, doc.cube_edge());
     }
 }
 
@@ -387,6 +575,9 @@ pub fn show_display(ui: &mut Ui, display: &Display) {
     }
     if let Some(toggle) = ui.get_element_by_name(GIZMO_TOGGLE) {
         Toggle::set_on(ui, toggle, display.gizmo);
+    }
+    if let Some(toggle) = ui.get_element_by_name(ANIMATE_TOGGLE) {
+        Toggle::set_on(ui, toggle, display.animate);
     }
     if let Some(units) = ui.get_element_by_name(UNITS_CONTROL) {
         Segmented::set_selected(ui, units, unit_index(display.unit));

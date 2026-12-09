@@ -13,7 +13,7 @@ use super::memory::DeviceImage;
 pub const SAMPLES: vk::SampleCountFlags = vk::SampleCountFlags::Type4;
 pub const DEPTH_FORMAT: vk::Format = vk::Format::D32Sfloat;
 /// The viewport's background. The swapchain is UNORM, so it shows as given.
-pub const BACKGROUND: RGBA = RGBA::rgb(0x29, 0x2b, 0x30);
+pub const BACKGROUND: RGBA = RGBA::rgb(0x3c, 0x3b, 0x39);
 /// Reverse Z: far is 0.
 const CLEAR_DEPTH: f32 = 0.0;
 

@@ -1,5 +1,5 @@
-//! Render targets sized by the window, each with its own memory allocation
-//! outside `iron_oxide`'s pools.
+//! Render targets, each with its own memory allocation outside
+//! `iron_oxide`'s pools.
 
 use iron_oxide::graphics::{VkBase, allocate, find_memory_type};
 use pyronyx::vk::{self, MemoryPropertyFlags};
@@ -21,6 +21,48 @@ impl DeviceImage {
         usage: vk::ImageUsageFlags,
         aspect: vk::ImageAspectFlags,
     ) -> Self {
+        let usage = usage | vk::ImageUsageFlags::TransientAttachment;
+        Self::create(
+            base,
+            extent,
+            format,
+            samples,
+            usage,
+            aspect,
+            MemoryPropertyFlags::LazilyAllocated,
+        )
+    }
+
+    /// A single-sampled image whose contents are kept, such as one read back.
+    pub fn kept(
+        base: &VkBase,
+        extent: vk::Extent2D,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+    ) -> Self {
+        let samples = vk::SampleCountFlags::Type1;
+        Self::create(
+            base,
+            extent,
+            format,
+            samples,
+            usage,
+            aspect,
+            MemoryPropertyFlags::empty(),
+        )
+    }
+
+    /// Prefers device-local memory with `preferred` too.
+    fn create(
+        base: &VkBase,
+        extent: vk::Extent2D,
+        format: vk::Format,
+        samples: vk::SampleCountFlags,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+        preferred: MemoryPropertyFlags,
+    ) -> Self {
         let device = &base.device;
         let info = vk::ImageCreateInfo {
             image_type: vk::ImageType::Type2D,
@@ -34,7 +76,7 @@ impl DeviceImage {
             array_layers: 1,
             samples,
             tiling: vk::ImageTiling::Optimal,
-            usage: usage | vk::ImageUsageFlags::TransientAttachment,
+            usage,
             sharing_mode: vk::SharingMode::Exclusive,
             initial_layout: vk::ImageLayout::Undefined,
             ..Default::default()
@@ -45,7 +87,7 @@ impl DeviceImage {
         let type_index = find_memory_type(
             base,
             requirements.memory_type_bits,
-            MemoryPropertyFlags::DeviceLocal | MemoryPropertyFlags::LazilyAllocated,
+            MemoryPropertyFlags::DeviceLocal | preferred,
         )
         .or_else(|| {
             find_memory_type(
@@ -54,7 +96,7 @@ impl DeviceImage {
                 MemoryPropertyFlags::DeviceLocal,
             )
         })
-        .expect("no device-local memory for an attachment");
+        .expect("no device-local memory for an image");
         let memory = allocate(base, requirements.size, type_index);
         device.bind_image_memory(image, memory, 0).unwrap();
 

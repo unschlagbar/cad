@@ -1,0 +1,144 @@
+//! Graphics pipelines of the scene and pick passes: reverse Z, viewport and
+//! scissor dynamic.
+
+use std::{ffi::CStr, slice};
+
+use iron_oxide::graphics::{VkBase, create_shader_modul};
+use pyronyx::vk;
+
+/// What sets one scene pipeline apart from another.
+pub struct PipelineDesc<'a> {
+    /// SPIR-V with the vertex entry point `vsmain`.
+    pub spv: &'a [u8],
+    pub fragment: &'a CStr,
+    pub samples: vk::SampleCountFlags,
+    pub bindings: &'a [vk::VertexInputBindingDescription],
+    pub attributes: &'a [vk::VertexInputAttributeDescription],
+    pub cull: vk::CullModeFlags,
+    pub depth_write: bool,
+}
+
+/// A vertex attribute of 32-bit floats.
+pub fn attribute(
+    location: u32,
+    binding: u32,
+    format: vk::Format,
+    offset: usize,
+) -> vk::VertexInputAttributeDescription {
+    vk::VertexInputAttributeDescription {
+        location,
+        binding,
+        format,
+        offset: offset as u32,
+    }
+}
+
+pub fn create(
+    base: &VkBase,
+    render_pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    desc: &PipelineDesc,
+) -> vk::Pipeline {
+    let device = &base.device;
+    let module = create_shader_modul(base, desc.spv);
+    let stages = [
+        vk::PipelineShaderStageCreateInfo {
+            stage: vk::ShaderStageFlags::Vertex,
+            module,
+            name: c"vsmain".as_ptr(),
+            ..Default::default()
+        },
+        vk::PipelineShaderStageCreateInfo {
+            stage: vk::ShaderStageFlags::Fragment,
+            module,
+            name: desc.fragment.as_ptr(),
+            ..Default::default()
+        },
+    ];
+
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo {
+        vertex_binding_description_count: desc.bindings.len() as u32,
+        vertex_binding_descriptions: desc.bindings.as_ptr(),
+        vertex_attribute_description_count: desc.attributes.len() as u32,
+        vertex_attribute_descriptions: desc.attributes.as_ptr(),
+        ..Default::default()
+    };
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo {
+        topology: vk::PrimitiveTopology::TriangleList,
+        ..Default::default()
+    };
+    // Viewport and scissor are dynamic; only the counts matter here.
+    let viewport_state = vk::PipelineViewportStateCreateInfo {
+        viewport_count: 1,
+        scissor_count: 1,
+        ..Default::default()
+    };
+    let rasterizer = vk::PipelineRasterizationStateCreateInfo {
+        polygon_mode: vk::PolygonMode::Fill,
+        cull_mode: desc.cull,
+        front_face: vk::FrontFace::CounterClockwise,
+        line_width: 1.0,
+        ..Default::default()
+    };
+    let multisample = vk::PipelineMultisampleStateCreateInfo {
+        rasterization_samples: desc.samples,
+        min_sample_shading: 1.0,
+        ..Default::default()
+    };
+    let depth_stencil = vk::PipelineDepthStencilStateCreateInfo {
+        depth_test_enable: vk::TRUE,
+        depth_write_enable: if desc.depth_write {
+            vk::TRUE
+        } else {
+            vk::FALSE
+        },
+        // Reverse Z: nearer is greater.
+        depth_compare_op: vk::CompareOp::Greater,
+        max_depth_bounds: 1.0,
+        ..Default::default()
+    };
+    let blend_attachment = vk::PipelineColorBlendAttachmentState {
+        color_write_mask: vk::ColorComponentFlags::RGBA,
+        ..Default::default()
+    };
+    let color_blend = vk::PipelineColorBlendStateCreateInfo {
+        attachment_count: 1,
+        attachments: &blend_attachment,
+        ..Default::default()
+    };
+    let dynamic_states = [vk::DynamicState::Viewport, vk::DynamicState::Scissor];
+    let dynamic_state = vk::PipelineDynamicStateCreateInfo {
+        dynamic_state_count: dynamic_states.len() as u32,
+        dynamic_states: dynamic_states.as_ptr(),
+        ..Default::default()
+    };
+
+    let info = vk::GraphicsPipelineCreateInfo {
+        stage_count: stages.len() as u32,
+        stages: stages.as_ptr(),
+        vertex_input_state: &vertex_input,
+        input_assembly_state: &input_assembly,
+        viewport_state: &viewport_state,
+        rasterization_state: &rasterizer,
+        multisample_state: &multisample,
+        depth_stencil_state: &depth_stencil,
+        color_blend_state: &color_blend,
+        dynamic_state: &dynamic_state,
+        layout,
+        render_pass,
+        subpass: 0,
+        base_pipeline_index: -1,
+        ..Default::default()
+    };
+    let mut pipeline = vk::Pipeline::null();
+    device
+        .create_graphics_pipelines(
+            vk::PipelineCache::null(),
+            &[info],
+            None,
+            slice::from_mut(&mut pipeline),
+        )
+        .unwrap();
+    device.destroy_shader_module(module, None);
+    pipeline
+}

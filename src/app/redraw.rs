@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use bitflags::bitflags;
 use iron_oxide::ui::Ui;
-use winit::event_loop::ControlFlow;
 
 bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -16,10 +15,14 @@ bitflags! {
         const SURFACE = 1 << 1;
         /// The viewport camera moved.
         const CAMERA = 1 << 2;
-        /// The document changed: the scene shows it.
-        const DOCUMENT = 1 << 3;
         /// Overlay content changed on its own, such as a handle's hover.
-        const OVERLAY = 1 << 4;
+        const OVERLAY = 1 << 3;
+        /// Bodies or their shapes changed: upload the meshes of new shapes.
+        const GEOMETRY = 1 << 4;
+        /// Body transforms changed: rewrite the instance data.
+        const TRANSFORMS = 1 << 5;
+        /// The selection or what a click would select changed: the highlights.
+        const SELECTION = 1 << 6;
     }
 }
 
@@ -33,18 +36,19 @@ impl Redraw {
         self.dirty |= flags;
     }
 
+    /// Whether any of `flags` waits for a frame.
+    pub fn pending(&self, flags: RedrawFlags) -> bool {
+        self.dirty.intersects(flags)
+    }
+
     /// Runs the UI's due deadlines and collects its dirty state. Returns
-    /// whether a frame is needed and how long the loop may sleep.
-    pub fn before_wait(&mut self, ui: &mut Ui, now: Instant) -> (bool, ControlFlow) {
+    /// whether a frame is needed and the UI's next deadline.
+    pub fn before_wait(&mut self, ui: &mut Ui, now: Instant) -> (bool, Option<Instant>) {
         ui.run_due(now);
         if ui.is_dirty() {
             self.dirty |= RedrawFlags::UI;
         }
-        let control_flow = match ui.next_deadline() {
-            Some(deadline) => ControlFlow::WaitUntil(deadline),
-            None => ControlFlow::Wait,
-        };
-        (!self.dirty.is_empty(), control_flow)
+        (!self.dirty.is_empty(), ui.next_deadline())
     }
 
     /// Takes the flags for the frame about to be drawn.

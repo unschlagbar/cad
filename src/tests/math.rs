@@ -1,4 +1,10 @@
-use crate::math::{Mat4, Vec3};
+use std::f64::consts::FRAC_PI_2;
+
+use crate::math::{Mat4, Quat, Transform, Vec3};
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    (a - b).length() < 1e-12
+}
 
 #[test]
 fn look_at_puts_target_on_negative_z() {
@@ -34,5 +40,96 @@ fn mul_composes_left_after_right() {
     let composed = (a * b).transform(p);
     for (d, c) in direct.iter().zip(composed) {
         assert!((d - c).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn quat_rotates_counter_clockwise_around_its_axis() {
+    let q = Quat::from_axis_angle(Vec3::Z, FRAC_PI_2);
+    assert!(close(q.rotate(Vec3::X), Vec3::Y));
+    assert!(close(q.rotate(Vec3::Z), Vec3::Z));
+}
+
+#[test]
+fn quat_product_applies_right_first() {
+    let a = Quat::from_axis_angle(Vec3::Z, FRAC_PI_2);
+    let b = Quat::from_axis_angle(Vec3::X, FRAC_PI_2);
+    let v = Vec3::new(0.3, -0.7, 1.1);
+    assert!(close((a * b).rotate(v), a.rotate(b.rotate(v))));
+}
+
+#[test]
+fn transform_matrix_scales_rotates_then_translates() {
+    let t = Transform {
+        translation: Vec3::new(1.0, 2.0, 3.0),
+        rotation: Quat::from_axis_angle(Vec3::Z, FRAC_PI_2),
+        scale: Vec3::new(2.0, 1.0, 1.0),
+    };
+    let [x, y, z, w] = t.matrix().transform(Vec3::X);
+    assert_eq!(w, 1.0);
+    assert!(close(Vec3::new(x, y, z), Vec3::new(1.0, 4.0, 3.0)));
+}
+
+#[test]
+fn normal_axes_keep_normals_perpendicular_under_uneven_scale() {
+    let t = Transform {
+        scale: Vec3::new(3.0, 1.0, 0.5),
+        rotation: Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0).normalize(), 0.7),
+        ..Transform::IDENTITY
+    };
+    let m = t.matrix();
+    let [nx, ny, nz] = t.normal_axes();
+    let tangent = Vec3::new(1.0, -1.0, 0.0);
+    let normal = Vec3::new(1.0, 1.0, 2.0);
+    let moved_normal = nx * normal.x + ny * normal.y + nz * normal.z;
+    assert!(m.transform_vector(tangent).dot(moved_normal).abs() < 1e-12);
+}
+
+#[test]
+fn inverse_undoes_the_matrix() {
+    let view = Mat4::look_at(Vec3::new(3.0, -4.0, 2.0), Vec3::new(0.5, 0.0, 0.0), Vec3::Z);
+    let m = Mat4::perspective_reverse_z(0.8, 1.6, 0.01) * view;
+    let p = Vec3::new(0.3, -0.2, 0.7);
+    let [x, y, z, w] = m.inverse().unwrap().transform({
+        let [x, y, z, w] = m.transform(p);
+        Vec3::new(x / w, y / w, z / w)
+    });
+    assert!(close(Vec3::new(x / w, y / w, z / w), p));
+    assert!(
+        Mat4::from_columns(Vec3::X, Vec3::X, Vec3::Z, Vec3::ZERO)
+            .inverse()
+            .is_none()
+    );
+}
+
+#[test]
+fn frustum_keeps_spheres_in_view_and_drops_others() {
+    use crate::math::Frustum;
+    let frustum = Frustum::from_clip(&Mat4::perspective_reverse_z(1.0, 1.0, 0.1));
+    // The view looks down -Z.
+    assert!(frustum.touches_sphere(Vec3::new(0.0, 0.0, -5.0), 0.1));
+    assert!(!frustum.touches_sphere(Vec3::new(0.0, 0.0, 5.0), 0.1));
+    assert!(!frustum.touches_sphere(Vec3::new(10.0, 0.0, -5.0), 1.0));
+    // Just outside the right side, but reaching in.
+    assert!(frustum.touches_sphere(Vec3::new(3.0, 0.0, -5.0), 1.0));
+    assert!(frustum.touches_sphere(Vec3::new(0.0, 0.0, -1e9), 1.0));
+}
+
+#[test]
+fn euler_angles_round_trip() {
+    let angles = Vec3::new(0.3, -0.7, 2.1);
+    let back = Quat::from_euler(angles).to_euler();
+    assert!((back - angles).length() < 1e-9, "{back:?}");
+    // X first, then Y, around the fixed axes: X turns to -Z.
+    let turned = Quat::from_euler(Vec3::new(0.0, FRAC_PI_2, 0.0)).rotate(Vec3::X);
+    assert!((turned - -Vec3::Z).length() < 1e-9);
+}
+
+#[test]
+fn euler_angles_at_the_pole_give_the_same_rotation() {
+    let q = Quat::from_euler(Vec3::new(0.4, FRAC_PI_2, 0.1));
+    let again = Quat::from_euler(q.to_euler());
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        assert!((q.rotate(axis) - again.rotate(axis)).length() < 1e-6);
     }
 }

@@ -1,0 +1,942 @@
+//! `cad --bench`: the budget run (`PLAN_EN.md` Section 2). The app runs
+//! scripted scenarios, feeding synthetic input through the same handlers as
+//! real input, measures every budget, prints them, appends them to
+//! `bench/history.csv` and exits non-zero when one is broken. Real input is
+//! ignored while it runs; keys are driven through their actions, because a
+//! `KeyEvent` cannot be built outside winit.
+//!
+//! The scenarios, in order: launch until the first frame is on screen, a
+//! second to settle, 5 s idle, a 2 s orbit with raw motion at 1000 Hz, UI
+//! frames (a hover sweep over the panel and panel toggles), then the scene:
+//! 1000 spheres of distinct radii added in one command (about 1M triangles,
+//! each sphere its own mesh), a second to settle, picks on a grid over the
+//! viewport, a box select over the whole viewport, and the same orbit over
+//! them. Times on screen
+//! come from the renderer's [`Shown`] reports, which arrive a frame or more
+//! after the frame was drawn.
+
+pub(crate) mod report;
+mod system;
+
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use winit::{
+    dpi::PhysicalPosition,
+    event::{DeviceId, ElementState, MouseButton, WindowEvent},
+    event_loop::ActiveEventLoop,
+};
+
+use super::{App, frame_stats::FrameSample, redraw::RedrawFlags, shortcuts::Action};
+use crate::{
+    doc::{Command, PickMode},
+    kernel::Shape,
+    math::{Transform, Vec3},
+    render::{GpuTime, Renderer, Shown},
+};
+use report::{Limit, Measure, Value};
+
+/// The run gives up when no frame was drawn by then.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
+const SETTLE: Duration = Duration::from_secs(1);
+const IDLE: Duration = Duration::from_secs(5);
+const ORBIT: Duration = Duration::from_secs(2);
+/// A 1000 Hz mouse.
+const MOTION_INTERVAL: Duration = Duration::from_millis(1);
+/// Raw motion per event, in mouse counts.
+const ORBIT_MOTION: (f64, f64) = (2.0, 0.0);
+const UI_INTERVAL: Duration = Duration::from_millis(50);
+const SWEEP_STEPS: u32 = 30;
+/// Even, so the panel ends as it started.
+const TOGGLES: u32 = 10;
+/// The scene: spheres on a cube grid of this many per side.
+const GRID: u32 = 10;
+const GRID_SPACING: f64 = 0.5;
+const SPHERE_RADIUS: f64 = 0.15;
+/// Added to the radius per sphere, so no two share a mesh.
+const RADIUS_STEP: f64 = 5e-5;
+/// Picks on a grid of this many columns and rows, one after the other.
+const PICK_GRID: (u32, u32) = (10, 5);
+const PICK_INTERVAL: Duration = Duration::from_millis(10);
+/// Task Manager's MB.
+const MB: f64 = 1024.0 * 1024.0;
+
+enum Phase {
+    /// Until the first frame is on screen.
+    Launch,
+    Settle {
+        until: Instant,
+    },
+    Idle {
+        until: Instant,
+        /// The frame and wakeup counts at the start.
+        frames: u64,
+        wakeups: u64,
+        real_input_wakeups: u64,
+    },
+    Orbit {
+        scene: bool,
+        until: Instant,
+        next_motion: Instant,
+    },
+    Ui {
+        step: u32,
+        next: Instant,
+    },
+    /// The scene was committed; until a frame drew it.
+    Load {
+        committed: Instant,
+    },
+    SceneSettle {
+        until: Instant,
+    },
+    Pick {
+        step: u32,
+        next: Instant,
+        /// The running pick: when it was asked for, and the main thread's
+        /// time spent on it so far.
+        asked: Option<(Instant, Duration)>,
+    },
+    Done,
+    /// Ended early, for the reason given.
+    Failed(&'static str),
+}
+
+struct OrbitFrame {
+    present_id: u64,
+    cpu: Duration,
+    gpu: Option<GpuTime>,
+    /// The oldest input the frame shows.
+    input: Option<Instant>,
+    shown: Option<Shown>,
+}
+
+pub struct Bench {
+    /// The start of `main`.
+    launch: Instant,
+    phase: Phase,
+    /// The first frame's present id, and when it reached the screen. The
+    /// GPU sometimes never reports a frame, so nothing waits for this.
+    first_frame: Option<u64>,
+    first_shown: Option<Instant>,
+    idle_frames: u64,
+    idle_wakeups: u64,
+    idle_real_input_wakeups: u64,
+    /// Real input arrived since the last wakeup. It is ignored, but it still
+    /// wakes the loop, and the window messages around it do too.
+    real_input: bool,
+    real_input_wakeups: u64,
+    private_working_set: Option<u64>,
+    /// From the commit of the scene to the end of the frame that drew it.
+    scene_load: Option<Duration>,
+    /// What the scene added to the private working set.
+    scene_working_set: Option<u64>,
+    /// GPU memory of the scene's meshes and instances.
+    scene_render_data: Option<u64>,
+    /// Per pick, in ms: the main thread's time on it, and the time from
+    /// asking to the answer. How many hit a body.
+    picks: Vec<f64>,
+    pick_answers: Vec<f64>,
+    pick_hits: u32,
+    /// A box select over the whole viewport: its time in ms, and the bodies
+    /// it found.
+    box_select: Option<(f64, usize)>,
+    refresh_hz: Option<f64>,
+    /// The device's name, which the history's baselines match on.
+    gpu: Option<String>,
+    /// The time of the oldest synthetic input no frame has shown yet.
+    unshown_input: Option<Instant>,
+    /// The orbit without and with the scene.
+    orbits: [Vec<OrbitFrame>; 2],
+    /// UI update times of the UI phase's frames, in ms.
+    ui_updates: Vec<f64>,
+    /// The GPU reports when frames are on screen. Without it, a frame
+    /// counts as shown when present returns.
+    on_screen_known: bool,
+}
+
+impl Bench {
+    pub fn new(launch: Instant) -> Self {
+        Self {
+            launch,
+            phase: Phase::Launch,
+            first_frame: None,
+            first_shown: None,
+            idle_frames: 0,
+            idle_wakeups: 0,
+            idle_real_input_wakeups: 0,
+            real_input: false,
+            real_input_wakeups: 0,
+            private_working_set: None,
+            scene_load: None,
+            scene_working_set: None,
+            scene_render_data: None,
+            picks: Vec::new(),
+            pick_answers: Vec::new(),
+            pick_hits: 0,
+            box_select: None,
+            refresh_hz: None,
+            gpu: None,
+            unshown_input: None,
+            orbits: [Vec::new(), Vec::new()],
+            ui_updates: Vec::new(),
+            on_screen_known: true,
+        }
+    }
+
+    /// Box selects the whole viewport in the body mode, as `B` and a drag
+    /// over it would. The main thread waits for it.
+    fn box_select(&mut self, app: &mut App) {
+        let Some(renderer) = &mut app.renderer else {
+            return;
+        };
+        let Some(viewport) = renderer.viewport() else {
+            return;
+        };
+        let start = Instant::now();
+        if let Ok(hits) = renderer.box_pick(viewport, PickMode::Bodies, app.ui.scale_factor) {
+            let mut bodies: Vec<_> = hits.into_iter().map(|(body, _)| body).collect();
+            bodies.dedup();
+            self.box_select = Some((ms(start.elapsed()), bodies.len()));
+        }
+    }
+
+    /// When the loop must wake for the next step.
+    pub fn deadline(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Launch => Some(self.launch + LAUNCH_TIMEOUT),
+            Phase::Done | Phase::Failed(_) | Phase::Load { .. } => None,
+            Phase::Settle { until } | Phase::Idle { until, .. } | Phase::SceneSettle { until } => {
+                Some(until)
+            }
+            Phase::Pick {
+                next, asked: None, ..
+            } => Some(next),
+            // The renderer's pick deadline wakes the loop for the answer.
+            Phase::Pick { asked: Some(_), .. } => None,
+            Phase::Orbit {
+                until, next_motion, ..
+            } => Some(next_motion.min(until)),
+            Phase::Ui { next, .. } => Some(next),
+        }
+    }
+
+    /// Runs the steps that are due. Called at the start of every wakeup.
+    pub fn step(&mut self, app: &mut App, event_loop: &ActiveEventLoop, now: Instant) {
+        if std::mem::take(&mut self.real_input) {
+            self.real_input_wakeups += 1;
+        }
+        match self.phase {
+            Phase::Launch if now >= self.launch + LAUNCH_TIMEOUT => {
+                self.phase = Phase::Failed("no frame drawn within 5 s");
+                event_loop.exit();
+            }
+            Phase::Settle { until } if now >= until => {
+                self.phase = Phase::Idle {
+                    until: now + IDLE,
+                    frames: app.stats.frames(),
+                    wakeups: app.stats.wakeups(),
+                    real_input_wakeups: self.real_input_wakeups,
+                };
+            }
+            Phase::Idle {
+                until,
+                frames,
+                wakeups,
+                real_input_wakeups,
+            } if now >= until => {
+                self.idle_frames = app.stats.frames() - frames;
+                self.idle_real_input_wakeups = self.real_input_wakeups - real_input_wakeups;
+                // The wakeup that ends the phase is the bench's own.
+                self.idle_wakeups = app.stats.wakeups() - wakeups - 1;
+                self.private_working_set = system::private_working_set();
+                self.start_orbit(app, event_loop, now, false);
+            }
+            Phase::SceneSettle { until } if now >= until => {
+                self.scene_working_set = system::private_working_set()
+                    .zip(self.private_working_set)
+                    .map(|(scene, idle)| scene.saturating_sub(idle));
+                self.scene_render_data = app.renderer.as_ref().map(Renderer::scene_memory);
+                self.phase = Phase::Pick {
+                    step: 0,
+                    next: now,
+                    asked: None,
+                };
+            }
+            Phase::Pick {
+                step,
+                asked: Some((asked, spent)),
+                ..
+            } => {
+                let Some(renderer) = &mut app.renderer else {
+                    return;
+                };
+                let start = Instant::now();
+                let answer = renderer.take_pick();
+                let spent = spent + start.elapsed();
+                self.phase = match answer {
+                    Ok(Some(hit)) => {
+                        self.picks.push(ms(spent));
+                        self.pick_answers.push(ms(start - asked));
+                        self.pick_hits += hit.is_some() as u32;
+                        Phase::Pick {
+                            step: step + 1,
+                            next: now + PICK_INTERVAL,
+                            asked: None,
+                        }
+                    }
+                    Ok(None) => Phase::Pick {
+                        step,
+                        next: now,
+                        asked: Some((asked, spent)),
+                    },
+                    Err(_) => Phase::Failed("GPU lost during a pick"),
+                };
+            }
+            Phase::Pick { step, next, .. } if now >= next => {
+                let (columns, rows) = PICK_GRID;
+                if step == columns * rows {
+                    self.box_select(app);
+                    return self.start_orbit(app, event_loop, now, true);
+                }
+                let Some(renderer) = &mut app.renderer else {
+                    return;
+                };
+                let Some(viewport) = renderer.viewport() else {
+                    self.phase = Phase::Failed("no viewport to pick in");
+                    return event_loop.exit();
+                };
+                let at = |i: u32, n: u32, offset: i32, len: u32| {
+                    offset as f64 + (i as f64 + 0.5) / n as f64 * len as f64
+                };
+                let cursor = PhysicalPosition::new(
+                    at(
+                        step % columns,
+                        columns,
+                        viewport.offset.x,
+                        viewport.extent.width,
+                    ),
+                    at(
+                        step / columns,
+                        rows,
+                        viewport.offset.y,
+                        viewport.extent.height,
+                    ),
+                );
+                let start = Instant::now();
+                let asked = renderer.request_pick(cursor, app.ui.scale_factor, PickMode::Mixed);
+                self.phase = match asked {
+                    Ok(()) => Phase::Pick {
+                        step,
+                        next,
+                        asked: Some((start, start.elapsed())),
+                    },
+                    Err(_) => Phase::Failed("GPU lost during a pick"),
+                };
+            }
+            Phase::Orbit {
+                scene,
+                until,
+                mut next_motion,
+            } => {
+                // Motion the loop slept through (during a frame) arrives late,
+                // as a real mouse's would, and counts from when it was due.
+                while next_motion <= now && next_motion < until {
+                    app.mouse_motion(ORBIT_MOTION.0, ORBIT_MOTION.1);
+                    self.unshown_input.get_or_insert(next_motion);
+                    next_motion += MOTION_INTERVAL;
+                }
+                self.phase = if now >= until && scene {
+                    app.window_input(event_loop, middle_button(ElementState::Released));
+                    event_loop.exit();
+                    Phase::Done
+                } else if now >= until {
+                    app.window_input(event_loop, middle_button(ElementState::Released));
+                    self.gpu = app.renderer.as_ref().map(Renderer::gpu_name);
+                    // The orbit's frames taught the renderer the refresh; the
+                    // monitor's own figure can belong to another monitor.
+                    self.refresh_hz = app
+                        .renderer
+                        .as_ref()
+                        .and_then(Renderer::refresh)
+                        .map(|refresh| 1.0 / refresh.as_secs_f64())
+                        .or_else(|| {
+                            let monitor = app.window.as_ref()?.current_monitor()?;
+                            Some(monitor.refresh_rate_millihertz()? as f64 / 1000.0)
+                        });
+                    Phase::Ui {
+                        step: 0,
+                        next: now + UI_INTERVAL,
+                    }
+                } else {
+                    Phase::Orbit {
+                        scene,
+                        until,
+                        next_motion,
+                    }
+                };
+            }
+            Phase::Ui { step, next } if now >= next => {
+                if step < SWEEP_STEPS {
+                    let panel_x = app
+                        .renderer
+                        .as_ref()
+                        .and_then(Renderer::viewport)
+                        .map_or(0.0, |viewport| viewport.offset.x as f64 / 2.0);
+                    let y = (step as f64 + 0.5) / SWEEP_STEPS as f64 * app.size.height as f64;
+                    app.window_input(event_loop, cursor_moved(PhysicalPosition::new(panel_x, y)));
+                } else if step < SWEEP_STEPS + TOGGLES {
+                    app.run(event_loop, Action::TogglePanel);
+                } else {
+                    add_scene(app);
+                    self.phase = Phase::Load { committed: now };
+                    return;
+                }
+                self.phase = Phase::Ui {
+                    step: step + 1,
+                    next: now + UI_INTERVAL,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the run asks for picks and takes their answers itself.
+    pub fn takes_picks(&self) -> bool {
+        matches!(self.phase, Phase::Pick { .. })
+    }
+
+    /// Real input arrived; the run ignores it.
+    pub fn ignore_input(&mut self) {
+        self.real_input = true;
+    }
+
+    /// A press over the viewport's centre, which starts the orbit modal.
+    fn start_orbit(
+        &mut self,
+        app: &mut App,
+        event_loop: &ActiveEventLoop,
+        now: Instant,
+        scene: bool,
+    ) {
+        if let Some(viewport) = app.renderer.as_ref().and_then(Renderer::viewport) {
+            let center = PhysicalPosition::new(
+                viewport.offset.x as f64 + viewport.extent.width as f64 / 2.0,
+                viewport.offset.y as f64 + viewport.extent.height as f64 / 2.0,
+            );
+            app.window_input(event_loop, cursor_moved(center));
+            app.window_input(event_loop, middle_button(ElementState::Pressed));
+        }
+        self.phase = Phase::Orbit {
+            scene,
+            until: now + ORBIT,
+            next_motion: now,
+        };
+    }
+
+    /// Called after every drawn frame, with the id of its present.
+    pub fn frame(&mut self, flags: RedrawFlags, sample: &FrameSample, present_id: u64) {
+        let input = self.unshown_input.take();
+        if let Some(gpu) = sample.previous_gpu
+            && let Some(previous) = self
+                .orbits
+                .iter_mut()
+                .filter_map(|frames| frames.last_mut())
+                .find(|frame| frame.present_id + 1 == present_id)
+        {
+            previous.gpu = Some(gpu);
+        }
+        match self.phase {
+            Phase::Launch => {
+                self.first_frame = Some(present_id);
+                self.phase = Phase::Settle {
+                    until: Instant::now() + SETTLE,
+                };
+            }
+            Phase::Orbit { scene, .. } if flags.contains(RedrawFlags::CAMERA) => {
+                self.orbits[scene as usize].push(OrbitFrame {
+                    present_id,
+                    cpu: sample.frame,
+                    gpu: None,
+                    input,
+                    shown: None,
+                });
+            }
+            Phase::Ui { .. } if flags.contains(RedrawFlags::UI) => {
+                self.ui_updates.push(ms(sample.ui_update));
+            }
+            Phase::Load { committed } if flags.contains(RedrawFlags::GEOMETRY) => {
+                let now = Instant::now();
+                self.scene_load = Some(now - committed);
+                self.phase = Phase::SceneSettle {
+                    until: now + SETTLE,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// A frame reached the screen.
+    pub fn shown(&mut self, shown: &Shown) {
+        self.on_screen_known &= shown.on_screen;
+        if self.first_frame == Some(shown.id) {
+            self.first_shown = Some(shown.at);
+        }
+        if let Some(frame) = self
+            .orbits
+            .iter_mut()
+            .flatten()
+            .rev()
+            .find(|frame| frame.present_id == shown.id)
+        {
+            frame.shown = Some(*shown);
+        }
+    }
+
+    /// Prints the results and appends them to the history. Returns the process exit code: 1 if a budget is broken.
+    pub fn finish(mut self) -> i32 {
+        match self.phase {
+            Phase::Done => {}
+            Phase::Failed(reason) => {
+                eprintln!("cad --bench: {reason}");
+                return 1;
+            }
+            _ => {
+                eprintln!("cad --bench: the window closed before the run ended");
+                return 1;
+            }
+        }
+        let measures = self.measures();
+
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        let refresh = self
+            .refresh_hz
+            .map_or(String::new(), |hz| format!(", {hz:.1} Hz"));
+        println!("\ncad --bench ({profile}{refresh})");
+        print!("{}", report::table(&measures));
+        if self.idle_real_input_wakeups > 0 {
+            println!("  real input woke the idle app: run again without touching its window");
+        }
+        if !self.on_screen_known {
+            println!("  the GPU does not report frames on screen: input to image ends at present");
+        }
+
+        let unix_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
+        // Commas would split the history's cell.
+        let gpu = self.gpu.as_deref().unwrap_or_default().replace(',', " ");
+        let context = [
+            ("unix_time", unix_time.to_string()),
+            ("commit", system::commit().unwrap_or_default()),
+            ("profile", profile.to_string()),
+            (
+                "refresh_hz",
+                self.refresh_hz
+                    .map_or(String::new(), |hz| format!("{hz:.3}")),
+            ),
+            ("gpu", gpu.clone()),
+        ];
+
+        let path = Path::new(system::MANIFEST_DIR)
+            .join("bench")
+            .join("history.csv");
+        let history = fs::read_to_string(&path).unwrap_or_default();
+        let worse = match self.refresh_hz {
+            Some(refresh_hz) => {
+                let machine = report::Machine {
+                    gpu: &gpu,
+                    profile,
+                    refresh_hz,
+                };
+                let (worse, runs) = report::regressions(&history, &machine, &measures);
+                if runs == 0 {
+                    println!("  no earlier runs on this GPU and refresh to compare with");
+                } else {
+                    println!("  against the median of the last {runs} runs on {gpu}:");
+                    print!("{}", report::regression_table(&worse));
+                }
+                worse.len()
+            }
+            None => 0,
+        };
+        write_history(
+            &path,
+            &report::append_history(&history, &report::history_cells(&context, &measures)),
+        );
+
+        let broken = measures.iter().filter(|m| m.broken()).count();
+        if broken > 0 || worse > 0 {
+            println!("cad --bench: {broken} budget(s) broken, {worse} value(s) worse than before");
+            return 1;
+        }
+        0
+    }
+
+    fn measures(&mut self) -> Vec<Measure> {
+        let period_ms = self.refresh_hz.map(|hz| 1000.0 / hz);
+        let [mut orbit, mut scene] =
+            [0, 1].map(|i| OrbitStats::new(&self.orbits[i], self.refresh_hz));
+        let latency_max = report::max(&orbit.latency);
+
+        let measure = |key, name, unit, value: Option<f64>, limit| Measure {
+            key,
+            name,
+            unit,
+            value: value.map_or(Value::Unmeasured, Value::Number),
+            limit,
+            watch: None,
+        };
+        vec![
+            measure(
+                "program_size_mb",
+                "program size",
+                "MB",
+                system::program_size().map(|bytes| bytes as f64 / MB),
+                Limit::AtMost(20.0),
+            )
+            .watched(0.5),
+            measure(
+                "launch_s",
+                "launch to first image",
+                "s",
+                self.first_shown
+                    .map(|shown| (shown - self.launch).as_secs_f64()),
+                Limit::AtMost(0.5),
+            )
+            .watched(0.05),
+            measure(
+                "idle_frames",
+                "idle frames in 5 s",
+                "",
+                Some(self.idle_frames as f64),
+                Limit::AtMost(0.0),
+            ),
+            measure(
+                "idle_wakeups",
+                "idle wakeups in 5 s",
+                "",
+                Some(self.idle_wakeups as f64),
+                Limit::AtMost(0.0),
+            ),
+            measure(
+                "idle_real_input_wakeups",
+                "idle wakeups by real input",
+                "",
+                Some(self.idle_real_input_wakeups as f64),
+                Limit::None,
+            ),
+            measure(
+                "private_working_set_mb",
+                "private working set, idle",
+                "MB",
+                self.private_working_set.map(|bytes| bytes as f64 / MB),
+                Limit::AtMost(100.0),
+            )
+            .watched(3.0),
+            measure(
+                "orbit_frames_per_vblank",
+                "orbit frames per refresh",
+                "",
+                orbit.frames_per_vblank,
+                Limit::AtLeast(0.95),
+            ),
+            measure(
+                "orbit_cpu_median_ms",
+                "orbit frame CPU, median",
+                "ms",
+                report::median(&mut orbit.cpu),
+                Limit::None,
+            )
+            .watched(0.3),
+            measure(
+                "orbit_cpu_max_ms",
+                "orbit frame CPU, max",
+                "ms",
+                report::max(&orbit.cpu),
+                Limit::None,
+            ),
+            measure(
+                "orbit_gpu_median_ms",
+                "orbit frame GPU, median",
+                "ms",
+                report::median(&mut orbit.gpu),
+                Limit::None,
+            )
+            .watched(0.1),
+            measure(
+                "orbit_gpu_max_ms",
+                "orbit frame GPU, max",
+                "ms",
+                report::max(&orbit.gpu),
+                Limit::None,
+            ),
+            measure(
+                "ui_update_median_ms",
+                "UI update, median",
+                "ms",
+                report::median(&mut self.ui_updates),
+                Limit::None,
+            )
+            .watched(0.02),
+            measure(
+                "ui_update_max_ms",
+                "UI update, max",
+                "ms",
+                report::max(&self.ui_updates),
+                Limit::AtMost(2.0),
+            ),
+            measure(
+                "orbit_shown_after_median_ms",
+                "orbit shown after, median",
+                "ms",
+                report::median(&mut orbit.shown_after),
+                Limit::None,
+            ),
+            measure(
+                "orbit_shown_after_max_ms",
+                "orbit shown after, max",
+                "ms",
+                report::max(&orbit.shown_after),
+                Limit::None,
+            ),
+            measure(
+                "input_to_image_median_ms",
+                "input to image, median",
+                "ms",
+                report::median(&mut orbit.latency),
+                Limit::None,
+            ),
+            measure(
+                "input_to_image_max_ms",
+                "input to image, max",
+                "ms",
+                latency_max,
+                Limit::None,
+            ),
+            measure(
+                "input_to_image_max_frames",
+                "input to image, max",
+                "frames",
+                latency_max.zip(period_ms).map(|(max, period)| max / period),
+                Limit::AtMost(2.0),
+            ),
+            measure(
+                "scene_load_s",
+                "scene: commit to drawn",
+                "s",
+                self.scene_load.map(|load| load.as_secs_f64()),
+                Limit::None,
+            ),
+            measure(
+                "scene_working_set_mb",
+                "scene: added working set",
+                "MB",
+                self.scene_working_set.map(|bytes| bytes as f64 / MB),
+                Limit::AtMost(100.0),
+            )
+            .watched(3.0),
+            measure(
+                "scene_render_data_mb",
+                "scene: render data",
+                "MB",
+                self.scene_render_data.map(|bytes| bytes as f64 / MB),
+                Limit::None,
+            )
+            .watched(0.5),
+            measure(
+                "pick_median_ms",
+                "scene: pick main thread, median",
+                "ms",
+                report::median(&mut self.picks),
+                Limit::None,
+            )
+            .watched(0.05),
+            measure(
+                "pick_max_ms",
+                "scene: pick main thread, max",
+                "ms",
+                report::max(&self.picks),
+                Limit::AtMost(0.5),
+            ),
+            measure(
+                "pick_answer_median_ms",
+                "scene: pick answer, median",
+                "ms",
+                report::median(&mut self.pick_answers),
+                Limit::None,
+            ),
+            measure(
+                "pick_answer_max_ms",
+                "scene: pick answer, max",
+                "ms",
+                report::max(&self.pick_answers),
+                Limit::None,
+            ),
+            measure(
+                "pick_hits",
+                "scene: picks that hit",
+                "",
+                Some(self.pick_hits as f64),
+                Limit::None,
+            ),
+            measure(
+                "box_select_ms",
+                "scene: box select, whole viewport",
+                "ms",
+                self.box_select.map(|(ms, _)| ms),
+                Limit::None,
+            )
+            .watched(3.0),
+            measure(
+                "box_select_bodies",
+                "scene: bodies box selected",
+                "",
+                self.box_select.map(|(_, bodies)| bodies as f64),
+                Limit::None,
+            ),
+            measure(
+                "scene_orbit_frames_per_vblank",
+                "scene: orbit frames per refresh",
+                "",
+                scene.frames_per_vblank,
+                Limit::AtLeast(0.95),
+            ),
+            measure(
+                "scene_orbit_cpu_median_ms",
+                "scene: orbit frame CPU, median",
+                "ms",
+                report::median(&mut scene.cpu),
+                Limit::None,
+            )
+            .watched(0.3),
+            measure(
+                "scene_orbit_cpu_max_ms",
+                "scene: orbit frame CPU, max",
+                "ms",
+                report::max(&scene.cpu),
+                Limit::None,
+            ),
+            measure(
+                "scene_orbit_gpu_median_ms",
+                "scene: orbit frame GPU, median",
+                "ms",
+                report::median(&mut scene.gpu),
+                Limit::None,
+            )
+            .watched(0.3),
+            measure(
+                "scene_orbit_gpu_max_ms",
+                "scene: orbit frame GPU, max",
+                "ms",
+                report::max(&scene.gpu),
+                Limit::None,
+            ),
+            measure(
+                "scene_orbit_scene_pass_median_ms",
+                "scene: orbit scene pass GPU, median",
+                "ms",
+                report::median(&mut scene.scene_pass),
+                Limit::None,
+            ),
+        ]
+    }
+}
+
+/// What an orbit's frames show, in ms.
+struct OrbitStats {
+    cpu: Vec<f64>,
+    /// The GPU's time on the whole frame and on its scene pass.
+    gpu: Vec<f64>,
+    scene_pass: Vec<f64>,
+    /// From the oldest input a frame shows to the frame on screen.
+    latency: Vec<f64>,
+    shown_after: Vec<f64>,
+    /// Frames shown per refresh between the first and the last frame on screen.
+    frames_per_vblank: Option<f64>,
+}
+
+impl OrbitStats {
+    fn new(frames: &[OrbitFrame], refresh_hz: Option<f64>) -> Self {
+        let shown: Vec<(&OrbitFrame, Shown)> = frames
+            .iter()
+            .filter_map(|f| f.shown.map(|shown| (f, shown)))
+            .collect();
+        let frames_per_vblank = refresh_hz.map(|hz| match (shown.first(), shown.last()) {
+            (Some((_, first)), Some((_, last))) if last.at > first.at => {
+                (shown.len() - 1) as f64 / ((last.at - first.at).as_secs_f64() * hz)
+            }
+            _ => 0.0,
+        });
+        Self {
+            cpu: frames.iter().map(|f| ms(f.cpu)).collect(),
+            gpu: frames
+                .iter()
+                .filter_map(|f| f.gpu)
+                .map(|gpu| ms(gpu.frame))
+                .collect(),
+            scene_pass: frames
+                .iter()
+                .filter_map(|f| f.gpu)
+                .map(|gpu| ms(gpu.scene))
+                .collect(),
+            latency: shown
+                .iter()
+                .filter_map(|(f, shown)| f.input.map(|input| ms(shown.at - input)))
+                .collect(),
+            shown_after: shown.iter().map(|(_, s)| ms(s.after)).collect(),
+            frames_per_vblank,
+        }
+    }
+}
+
+/// Commits the scene: spheres of distinct radii on a grid around the origin.
+fn add_scene(app: &mut App) {
+    let center = (GRID - 1) as f64 / 2.0;
+    let bodies = (0..GRID.pow(3))
+        .map(|i| {
+            let [x, y, z] = [i % GRID, i / GRID % GRID, i / GRID / GRID]
+                .map(|c| (c as f64 - center) * GRID_SPACING);
+            let radius = SPHERE_RADIUS + i as f64 * RADIUS_STEP;
+            app.doc
+                .new_body(Shape::Sphere { radius }, Transform::at(Vec3::new(x, y, z)))
+        })
+        .collect();
+    app.commit(Command::AddBodies(bodies));
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn cursor_moved(position: PhysicalPosition<f64>) -> WindowEvent {
+    WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position,
+    }
+}
+
+fn middle_button(state: ElementState) -> WindowEvent {
+    WindowEvent::MouseInput {
+        device_id: DeviceId::dummy(),
+        state,
+        button: MouseButton::Middle,
+    }
+}
+
+fn write_history(path: &Path, history: &str) {
+    let written = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(path, history));
+    if let Err(error) = written {
+        eprintln!("cad --bench: cannot write {}: {error}", path.display());
+    }
+}

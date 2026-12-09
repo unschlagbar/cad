@@ -1,0 +1,169 @@
+use pyronyx::vk::{Extent2D, Offset2D, Rect2D};
+
+use crate::math::Vec3;
+use crate::render::{OrbitCamera, ViewPreset};
+
+fn viewport() -> Rect2D {
+    Rect2D {
+        offset: Offset2D { x: 300, y: 20 },
+        extent: Extent2D {
+            width: 1200,
+            height: 800,
+        },
+    }
+}
+
+#[test]
+fn unproject_inverts_project() {
+    let camera = OrbitCamera::default();
+    let viewport = viewport();
+    let point = Vec3::new(0.4, -0.7, 0.9);
+    let pixel = camera.project(viewport, point).unwrap();
+    let [_, _, z, w] = (camera.projection(1.5) * camera.view()).transform(point);
+    let back = camera
+        .unproject(viewport, [pixel.x as f64, pixel.y as f64], z / w)
+        .unwrap();
+    // The pixel went through f32.
+    assert!((back - point).length() < 1e-4, "{back:?}");
+    assert!(camera.unproject(viewport, [700.0, 400.0], 0.0).is_none());
+}
+
+#[test]
+fn region_projection_centres_the_region() {
+    use crate::render::pick::region_projection;
+    let camera = OrbitCamera::default();
+    let viewport = viewport();
+    let point = Vec3::new(0.4, -0.7, 0.9);
+    let pixel = camera.project(viewport, point).unwrap();
+    let region = Rect2D {
+        offset: Offset2D {
+            x: pixel.x as i32 - 5,
+            y: pixel.y as i32 - 5,
+        },
+        extent: Extent2D {
+            width: 11,
+            height: 11,
+        },
+    };
+    let narrow = region_projection(camera.projection(1.5), viewport, region);
+    let [x, y, _, w] = (narrow * camera.view()).transform(point);
+    // The point's pixel is the region's middle one, ±1/11 of clip space.
+    let (x, y) = (x / w, y / w);
+    let expected = |p: f32| ((p.fract() as f64 + 5.0) / 11.0) * 2.0 - 1.0;
+    assert!((x - expected(pixel.x)).abs() < 1e-4 && (y - expected(pixel.y)).abs() < 1e-4);
+}
+
+#[test]
+fn zoom_scales_the_distance_and_stays_in_range() {
+    let mut camera = OrbitCamera::default();
+    let start = camera.distance;
+    camera.zoom(2.0);
+    let closer = camera.distance;
+    assert!(closer < start);
+    camera.zoom(-2.0);
+    assert!((camera.distance - start).abs() < 1e-12);
+    camera.zoom(1000.0);
+    assert!(camera.distance > 0.0 && camera.distance < closer);
+    camera.zoom(-1e6);
+    assert!(camera.distance.is_finite());
+}
+
+fn pixel_of(camera: &OrbitCamera, point: Vec3) -> [f64; 2] {
+    let pixel = camera.project(viewport(), point).unwrap();
+    [pixel.x as f64, pixel.y as f64]
+}
+
+fn assert_same_pixel(a: [f64; 2], b: [f64; 2]) {
+    assert!(
+        (a[0] - b[0]).abs() < 1e-2 && (a[1] - b[1]).abs() < 1e-2,
+        "{a:?} {b:?}"
+    );
+}
+
+#[test]
+fn orbit_keeps_the_pivot_on_screen() {
+    for orthographic in [false, true] {
+        let mut camera = OrbitCamera {
+            orthographic,
+            ..OrbitCamera::default()
+        };
+        let pivot = Vec3::new(0.8, -0.3, 0.5);
+        let before = pixel_of(&camera, pivot);
+        camera.orbit_around(40.0, -25.0, pivot);
+        assert_same_pixel(before, pixel_of(&camera, pivot));
+    }
+}
+
+#[test]
+fn zoom_at_keeps_the_point_on_screen() {
+    let mut camera = OrbitCamera::default();
+    let point = Vec3::new(0.6, 0.2, -0.4);
+    let before = pixel_of(&camera, point);
+    camera.zoom_at(3.0, point);
+    assert_same_pixel(before, pixel_of(&camera, point));
+}
+
+#[test]
+fn pan_moves_the_target_plane_with_the_pointer() {
+    for orthographic in [false, true] {
+        let mut camera = OrbitCamera {
+            orthographic,
+            ..OrbitCamera::default()
+        };
+        let point = camera.target;
+        let [x, y] = pixel_of(&camera, point);
+        camera.pan(30.0, -12.0, viewport().extent.height);
+        assert_same_pixel([x + 30.0, y - 12.0], pixel_of(&camera, point));
+    }
+}
+
+#[test]
+fn orthographic_unproject_inverts_project() {
+    let camera = OrbitCamera {
+        orthographic: true,
+        ..OrbitCamera::default()
+    };
+    let point = Vec3::new(0.4, -0.7, 0.9);
+    let pixel = pixel_of(&camera, point);
+    let [_, _, z, w] = (camera.projection(1.5) * camera.view()).transform(point);
+    let back = camera.unproject(viewport(), pixel, z / w).unwrap();
+    assert!((back - point).length() < 1e-4, "{back:?}");
+}
+
+#[test]
+fn frame_shows_the_whole_sphere() {
+    for orthographic in [false, true] {
+        let mut camera = OrbitCamera {
+            orthographic,
+            ..OrbitCamera::default()
+        };
+        camera.look(ViewPreset::Front);
+        let center = Vec3::new(5.0, 2.0, -1.0);
+        camera.frame(center, 3.0, 1.5);
+        // Front looks along +Y: the sphere's top and bottom are its extremes
+        // on screen, and they stay inside the viewport.
+        for point in [center + Vec3::Z * 3.0, center - Vec3::Z * 3.0] {
+            let [_, y] = pixel_of(&camera, point);
+            assert!(y > 20.0 && y < 820.0, "{y}");
+        }
+    }
+}
+
+#[test]
+fn blend_runs_from_start_to_end_the_short_way() {
+    let from = OrbitCamera {
+        yaw: 3.0,
+        ..OrbitCamera::default()
+    };
+    let to = OrbitCamera {
+        yaw: -3.0,
+        distance: from.distance * 4.0,
+        ..OrbitCamera::default()
+    };
+    assert_eq!(from.blend(&to, 0.0).yaw, from.yaw);
+    let end = from.blend(&to, 1.0);
+    assert!((end.distance - to.distance).abs() < 1e-9);
+    // The short way from 3 to -3 passes through pi, not 0.
+    assert!(from.blend(&to, 0.5).yaw > 3.0);
+    assert!((from.blend(&to, 0.5).distance - from.distance * 2.0).abs() < 1e-9);
+}

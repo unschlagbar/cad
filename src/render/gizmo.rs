@@ -1,6 +1,7 @@
 //! The axis gizmo: three axis handles and a centre handle at a point in the
-//! model, the same size on screen at every zoom, highlighted under the cursor.
-//! Drawn through the UI's overlay, on top of the model.
+//! model (the selection's pivot), the same size on screen at every zoom,
+//! highlighted under the cursor. Drawn through the UI's overlay, on top of
+//! the model.
 
 use iron_oxide::{
     graphics::formats::RGBA,
@@ -33,23 +34,29 @@ const AXES: [(Handle, Vec3, RGBA); 3] = [
     (
         Handle::X,
         Vec3::new(1.0, 0.0, 0.0),
-        RGBA::rgb(0xe0, 0x50, 0x50),
+        RGBA::rgb(0xe0, 0x45, 0x3f),
     ),
     (
         Handle::Y,
         Vec3::new(0.0, 1.0, 0.0),
-        RGBA::rgb(0x60, 0xc0, 0x60),
+        RGBA::rgb(0x6a, 0xc4, 0x8c),
     ),
     (
         Handle::Z,
         Vec3::new(0.0, 0.0, 1.0),
-        RGBA::rgb(0x50, 0x80, 0xe8),
+        RGBA::rgb(0x3f, 0xb0, 0xf7),
     ),
 ];
-const CENTER: RGBA = RGBA::grey(0xe8);
+const CENTER: RGBA = RGBA::rgb(0xee, 0xea, 0xe5);
 
+/// The colour of axis `i` (0 for X, 1 for Y, 2 for Z), shared by everything
+/// that shows an axis.
+pub fn axis_color(i: usize) -> RGBA {
+    AXES[i].2
+}
+
+#[derive(Default)]
 pub struct Gizmo {
-    origin: Vec3,
     hovered: Option<Handle>,
     /// Where the last frame drew the handles: the hover test runs against it.
     screen: Option<Screen>,
@@ -63,26 +70,21 @@ struct Screen {
 }
 
 impl Gizmo {
-    pub fn new(origin: Vec3) -> Self {
-        Self {
-            origin,
-            hovered: None,
-            screen: None,
-        }
-    }
-
     pub fn hovered(&self) -> Option<Handle> {
         self.hovered
     }
 
+    /// Draws the gizmo at `origin`, or with `None` hides it, so nothing
+    /// hovers it either.
     pub fn draw(
         &mut self,
         overlay: &mut Overlay,
+        origin: Option<Vec3>,
         camera: &OrbitCamera,
         viewport: Rect2D,
         scale_factor: f32,
     ) {
-        self.screen = self.place(camera, viewport, scale_factor);
+        self.screen = origin.and_then(|origin| place(origin, camera, viewport, scale_factor));
         let Some(screen) = self.screen else {
             return;
         };
@@ -107,21 +109,6 @@ impl Gizmo {
         overlay.arc(screen.origin, radius, 0.0, std::f32::consts::TAU, center);
     }
 
-    fn place(&self, camera: &OrbitCamera, viewport: Rect2D, scale_factor: f32) -> Option<Screen> {
-        let length = camera.world_per_pixel(viewport.extent.height, self.origin)
-            * (LENGTH * scale_factor) as f64;
-        let origin = camera.project(viewport, self.origin)?;
-        let mut tips = [origin; 3];
-        for (tip, (_, axis, _)) in tips.iter_mut().zip(AXES) {
-            *tip = camera.project(viewport, self.origin + axis * length)?;
-        }
-        Some(Screen {
-            origin,
-            tips,
-            scale_factor,
-        })
-    }
-
     /// Updates the hover for the cursor at `cursor`, or none over the
     /// viewport. Returns whether it changed.
     pub fn hover(&mut self, cursor: Option<Vec2<f32>>) -> bool {
@@ -143,6 +130,26 @@ impl Gizmo {
         self.hovered = hovered;
         changed
     }
+}
+
+fn place(
+    origin: Vec3,
+    camera: &OrbitCamera,
+    viewport: Rect2D,
+    scale_factor: f32,
+) -> Option<Screen> {
+    let length =
+        camera.world_per_pixel(viewport.extent.height, origin) * (LENGTH * scale_factor) as f64;
+    let on_screen = camera.project(viewport, origin)?;
+    let mut tips = [on_screen; 3];
+    for (tip, (_, axis, _)) in tips.iter_mut().zip(AXES) {
+        *tip = camera.project(viewport, origin + axis * length)?;
+    }
+    Some(Screen {
+        origin: on_screen,
+        tips,
+        scale_factor,
+    })
 }
 
 fn distance(a: Vec2<f32>, b: Vec2<f32>) -> f32 {

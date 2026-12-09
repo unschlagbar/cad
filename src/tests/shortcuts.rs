@@ -6,14 +6,14 @@ use crate::app::shortcuts::{Action, Chord, Context, Shortcuts};
 fn specific_context_comes_first() {
     let mut shortcuts = Shortcuts::default();
     let home = Chord::plain(KeyCode::Home);
-    shortcuts.bind(Context::Orbit, home, Action::CancelModal);
+    shortcuts.bind(Context::Camera, home, Action::CancelModal);
     assert_eq!(
-        shortcuts.lookup(&[Context::Orbit, Context::Global], home),
+        shortcuts.lookup(&[Context::Camera, Context::Global], home),
         Some(Action::CancelModal)
     );
     assert_eq!(
         shortcuts.lookup(&[Context::Global], home),
-        Some(Action::ResetView)
+        Some(Action::FrameAll)
     );
 }
 
@@ -25,4 +25,79 @@ fn modifiers_must_match() {
         modifiers: ModifiersState::CONTROL,
     };
     assert_eq!(shortcuts.lookup(&[Context::Global], ctrl_home), None);
+}
+
+#[test]
+fn ctrl_numpad_looks_from_the_opposite_side() {
+    use crate::render::ViewPreset;
+    let shortcuts = Shortcuts::default();
+    let ctrl_1 = Chord {
+        key: KeyCode::Numpad1,
+        modifiers: ModifiersState::CONTROL,
+    };
+    assert_eq!(
+        shortcuts.lookup(&[Context::Global], Chord::plain(KeyCode::Numpad1)),
+        Some(Action::View(ViewPreset::Front))
+    );
+    assert_eq!(
+        shortcuts.lookup(&[Context::Global], ctrl_1),
+        Some(Action::View(ViewPreset::Back))
+    );
+}
+
+#[test]
+fn selection_keys_apply_only_in_the_scene() {
+    use crate::doc::PickMode;
+    let shortcuts = Shortcuts::default();
+    let two = Chord::plain(KeyCode::Digit2);
+    assert_eq!(
+        shortcuts.lookup(&[Context::Scene, Context::Global], two),
+        Some(Action::PickMode(PickMode::Edges))
+    );
+    // A camera drag does not see them.
+    assert_eq!(
+        shortcuts.lookup(&[Context::Camera, Context::Global], two),
+        None
+    );
+    let alt_a = Chord {
+        key: KeyCode::KeyA,
+        modifiers: ModifiersState::ALT,
+    };
+    assert_eq!(
+        shortcuts.lookup(&[Context::Scene, Context::Global], alt_a),
+        Some(Action::SelectNone)
+    );
+}
+
+#[test]
+fn a_transform_shadows_the_global_keys() {
+    let shortcuts = Shortcuts::default();
+    let transform = [Context::Transform];
+    let undo = Chord {
+        key: KeyCode::KeyZ,
+        modifiers: ModifiersState::CONTROL,
+    };
+    assert_eq!(shortcuts.lookup(&transform, undo), None);
+    assert_eq!(
+        shortcuts.lookup(&transform, Chord::plain(KeyCode::KeyZ)),
+        Some(Action::Constrain {
+            axis: 2,
+            plane: false
+        })
+    );
+    let shift_z = Chord {
+        key: KeyCode::KeyZ,
+        modifiers: ModifiersState::SHIFT,
+    };
+    assert_eq!(
+        shortcuts.lookup(&transform, shift_z),
+        Some(Action::Constrain {
+            axis: 2,
+            plane: true
+        })
+    );
+    assert_eq!(
+        shortcuts.lookup(&transform, Chord::plain(KeyCode::Numpad1)),
+        None
+    );
 }

@@ -5,15 +5,18 @@
 use std::{fmt::Write, time::Duration};
 
 use super::redraw::RedrawFlags;
+use crate::render::{GpuTime, Shown};
 
+#[derive(Clone, Copy)]
 pub struct FrameSample {
     pub ui_update: Duration,
     /// From the start of the redraw to the end of present, including the wait
     /// for the previous frame and for a swapchain image.
     pub frame: Duration,
-    /// After present, until the frame was on screen; `None` where the GPU
-    /// cannot tell.
-    pub wait_shown: Option<Duration>,
+    /// How long before its refresh the frame started; `None` unpaced.
+    pub lead: Option<Duration>,
+    /// The GPU's time on the frame drawn before this one.
+    pub previous_gpu: Option<GpuTime>,
     pub allocations: Option<u64>,
 }
 
@@ -27,12 +30,29 @@ pub struct FrameStats {
     unrequested: u64,
     wakeups: u64,
     last: Option<FrameSample>,
+    /// From the end of present until on screen, for the last frame the GPU
+    /// reported; reports arrive a frame or more late.
+    last_shown_after: Option<Duration>,
+    /// The GPU's time on the last frame it finished.
+    last_gpu: Option<GpuTime>,
     summary: String,
 }
 
 impl FrameStats {
     pub fn wakeup(&mut self) {
         self.wakeups += 1;
+    }
+
+    pub fn shown(&mut self, shown: &Shown) {
+        self.last_shown_after = Some(shown.after);
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    pub fn wakeups(&self) -> u64 {
+        self.wakeups
     }
 
     pub fn record(&mut self, flags: RedrawFlags, sample: FrameSample) {
@@ -43,6 +63,7 @@ impl FrameStats {
         for flag in flags.iter() {
             self.per_flag[flag.bits().trailing_zeros() as usize] += 1;
         }
+        self.last_gpu = sample.previous_gpu.or(self.last_gpu);
         self.last = Some(sample);
     }
 
@@ -65,7 +86,18 @@ impl FrameStats {
                 last.ui_update.as_secs_f64() * 1e3,
                 last.frame.as_secs_f64() * 1e3,
             );
-            if let Some(wait) = last.wait_shown {
+            if let Some(gpu) = self.last_gpu {
+                let _ = write!(
+                    self.summary,
+                    ", gpu {:.2} ms (scene {:.2} ms)",
+                    gpu.frame.as_secs_f64() * 1e3,
+                    gpu.scene.as_secs_f64() * 1e3,
+                );
+            }
+            if let Some(lead) = last.lead {
+                let _ = write!(self.summary, ", lead {:.2} ms", lead.as_secs_f64() * 1e3);
+            }
+            if let Some(wait) = self.last_shown_after {
                 let _ = write!(
                     self.summary,
                     ", shown after {:.2} ms",
