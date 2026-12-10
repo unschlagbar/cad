@@ -508,7 +508,10 @@ impl Bodies {
                 self.pages.push(Page {
                     id: self.next_page,
                     buffer,
-                    free: vec![size..capacity],
+                    free: vec![Range {
+                        start: size,
+                        end: capacity,
+                    }],
                     meshes: 1,
                 });
                 self.next_page += 1;

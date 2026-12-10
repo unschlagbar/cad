@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use iron_oxide::{
     primitives::Vec2,
-    ui::{ArteryFont, MenuEntry, Ui, UiEvent, ValueChange, WindowCaption, shortcut_key},
+    ui::{
+        ArteryFont, FileRequest, MenuEntry, Ui, UiEvent, ValueChange, WindowCaption, shortcut_key,
+    },
 };
 use pyronyx::vk;
 use winit::{
@@ -41,6 +43,7 @@ use crate::{
         Body, BodyId, Command, Derived, Document, Op, PickMode, Recipe, Selected, Selection,
         op_name, select_all,
     },
+    io,
     kernel::{Element, Mesh},
     math::{Quat, Transform, Vec3},
     render::{
@@ -585,6 +588,11 @@ impl App {
                 (ui::MENU, UiEvent::Menu(id)) => {
                     self.menu_chosen(event_loop, id, &mut display);
                 }
+                (ui::IMPORT, UiEvent::FileChosen) => {
+                    if let Some(file) = self.ui.take_chosen_file() {
+                        self.importer.start(file);
+                    }
+                }
                 (message, UiEvent::Value(change)) => {
                     if let Some(field) = self.properties.field(message) {
                         self.edit_property(field, change);
@@ -614,6 +622,7 @@ impl App {
             ui::menu::BOX_SELECT => Action::BoxSelect,
             ui::menu::DELETE => Action::DeleteSelected,
             ui::menu::FRAME_SELECTED => Action::FrameSelected,
+            ui::menu::IMPORT => Action::Import,
             ui::menu::DIMENSIONS => {
                 display.dimensions = !display.dimensions;
                 return;
@@ -956,6 +965,14 @@ impl App {
                 }
             }
             Action::AddMenu => self.open_menu(ui::add_menu()),
+            Action::Import => {
+                let request = FileRequest {
+                    title: "Import a mesh".into(),
+                    directory: self.importer.folder().to_owned(),
+                    extensions: &io::EXTENSIONS,
+                };
+                self.ui.open_file_dialog(request, ui::IMPORT);
+            }
             Action::PickMode(mode) => {
                 let mode = if self.selection.mode() == mode {
                     PickMode::Mixed

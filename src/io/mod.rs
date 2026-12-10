@@ -51,15 +51,15 @@ pub enum Format {
     Ply,
 }
 
+/// The extensions of the formats, in lower case, in the order of `FORMATS`.
+pub const EXTENSIONS: [&str; 3] = ["stl", "obj", "ply"];
+const FORMATS: [Format; 3] = [Format::Stl, Format::Obj, Format::Ply];
+
 impl Format {
     pub fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        Some(match extension.as_str() {
-            "stl" => Format::Stl,
-            "obj" => Format::Obj,
-            "ply" => Format::Ply,
-            _ => return None,
-        })
+        let i = EXTENSIONS.iter().position(|&e| e == extension)?;
+        Some(FORMATS[i])
     }
 }
 

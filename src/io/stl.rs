@@ -25,7 +25,7 @@ fn binary(records: &[u8], count: usize) -> Triangles {
         points: Vec::with_capacity(3 * count),
         triangles: Vec::with_capacity(count),
     };
-    for record in records.chunks_exact(50) {
+    for record in records.as_chunks::<50>().0 {
         let float = |i: usize| f32::from_le_bytes(record[i..i + 4].try_into().unwrap()) as f64;
         let first = mesh.points.len() as u32;
         for corner in 0..3 {

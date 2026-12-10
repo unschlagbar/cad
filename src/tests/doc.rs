@@ -37,7 +37,7 @@ fn default_document_has_one_box_and_no_history() {
 #[test]
 fn add_undo_and_redo_keep_the_id() {
     let (mut doc, body) = with_sphere();
-    assert_eq!(doc.bodies(), [body.clone()]);
+    assert_eq!(doc.bodies(), std::slice::from_ref(&body));
     assert!(doc.undo());
     assert!(doc.bodies().is_empty());
     assert!(doc.redo());

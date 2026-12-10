@@ -39,6 +39,8 @@ pub enum Action {
     Redo,
     /// Opens the add menu at the cursor.
     AddMenu,
+    /// Opens the file dialog for a mesh to import.
+    Import,
     /// Picks in this mode, or back in the mixed one if it is the current.
     PickMode(PickMode),
     SelectAll,
@@ -140,6 +142,7 @@ impl Default for Shortcuts {
             },
             Action::AddMenu,
         );
+        shortcuts.bind(Context::Global, ctrl(KeyCode::KeyI), Action::Import);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyZ), Action::Undo);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyY), Action::Redo);
         shortcuts.bind(

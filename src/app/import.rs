@@ -2,7 +2,7 @@
 //! mesh takes seconds for a large one; the result comes back through the
 //! event loop.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
@@ -22,6 +22,8 @@ pub struct Imported {
 }
 
 pub struct Importer {
+    /// The folder of the last file imported, where the file dialog opens.
+    folder: PathBuf,
     sender: Sender<Imported>,
     done: Receiver<Imported>,
     /// The files being read, by name, with when each started.
@@ -34,6 +36,7 @@ impl Importer {
     pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Self {
         let (sender, done) = channel();
         Self {
+            folder: std::env::current_dir().unwrap_or_default(),
             sender,
             done,
             running: Vec::new(),
@@ -41,7 +44,14 @@ impl Importer {
         }
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn start(&mut self, path: PathBuf) {
+        if let Some(folder) = path.parent() {
+            self.folder = folder.to_owned();
+        }
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         self.running.push((name.clone(), Instant::now()));
         let sender = self.sender.clone();
