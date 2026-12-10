@@ -6,6 +6,8 @@ mod obj;
 mod ply;
 mod stl;
 
+pub use stl::write as write_stl;
+
 use std::fmt;
 use std::path::Path;
 

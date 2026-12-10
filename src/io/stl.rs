@@ -1,10 +1,28 @@
 //! STL: binary (an 80-byte header, a triangle count, then 50 bytes per
 //! triangle: a normal, three points, two attribute bytes), or ASCII
 //! (`facet ... outer loop vertex x y z ... endloop endfacet`). Normals are
-//! ignored; the points' order gives a triangle's facing.
+//! ignored when read; the points' order gives a triangle's facing.
 
 use super::{Error, Triangles, format_error, number, text};
 use crate::math::Vec3;
+
+/// A binary STL of the triangles, each with its unit normal (zero for one
+/// without area).
+pub fn write(triangles: impl ExactSizeIterator<Item = [Vec3; 3]>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(84 + 50 * triangles.len());
+    bytes.extend([0; 80]);
+    bytes.extend((triangles.len() as u32).to_le_bytes());
+    for [a, b, c] in triangles {
+        let normal = (b - a).cross(c - a);
+        let length = normal.length();
+        let normal = if length > 0.0 { normal * (1.0 / length) } else { Vec3::ZERO };
+        for p in [normal, a, b, c] {
+            bytes.extend(p.to_f32().iter().flat_map(|x| x.to_le_bytes()));
+        }
+        bytes.extend([0, 0]);
+    }
+    bytes
+}
 
 pub fn parse(bytes: &[u8]) -> Result<Triangles, Error> {
     // A binary file may start with "solid" too, so its size decides.

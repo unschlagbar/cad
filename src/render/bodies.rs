@@ -264,7 +264,7 @@ struct Drawn {
     first_face: u32,
 }
 
-/// A mesh as it goes to the GPU. Reused from mesh to mesh.
+/// A mesh as it goes to the GPU. Reused from mesh to mesh up to a page's size.
 #[derive(Default)]
 struct Encoded {
     vertices: Vec<MeshVertex>,
@@ -525,7 +525,7 @@ impl Bodies {
             at += part.len() as u64;
         }
         let [vertices, indices, edges, points] = offsets;
-        MeshEntry {
+        let entry = MeshEntry {
             mesh: GpuMesh {
                 page: page.id,
                 buffer: page.buffer.buffer,
@@ -540,7 +540,13 @@ impl Bodies {
             },
             faces: encoded.faces.clone(),
             edges: encoded.edge_ranges.clone(),
+        };
+        // Kept for the next mesh only at a page's size: a larger one gets
+        // its own page anyway, and would keep tens of MB.
+        if size > PAGE_SIZE {
+            *encoded = Encoded::default();
         }
+        entry
     }
 
     fn write_instances(

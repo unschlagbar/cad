@@ -11,7 +11,8 @@
 //! 1000 spheres of distinct radii added in one command (about 1M triangles,
 //! each sphere its own mesh), a second to settle, a search tree built over
 //! the scene's triangles, picks on a grid over the viewport, a box select over the whole viewport, and the same orbit over
-//! them. Times on screen
+//! them, and last an import: a binary STL of about 1M triangles dropped
+//! on the window, until a frame drew it, and a second to settle. Times on screen
 //! come from the renderer's [`Shown`] reports, which arrive a frame or more
 //! after the frame was drawn.
 
@@ -20,7 +21,7 @@ mod system;
 
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,6 +34,7 @@ use winit::{
 use super::{App, frame_stats::FrameSample, redraw::RedrawFlags, shortcuts::Action};
 use crate::{
     doc::{Command, Document, PickMode},
+    io::write_stl,
     kernel::{
         Shape,
         bvh::{Aabb, Bvh},
@@ -68,6 +70,9 @@ const SCENE_SCALE: f64 = 1.0 / 0.15;
 /// Picks on a grid of this many columns and rows, one after the other.
 const PICK_GRID: (u32, u32) = (10, 5);
 const PICK_INTERVAL: Duration = Duration::from_millis(10);
+/// The import: a sphere of this radius, at this tolerance, about 1M triangles.
+const IMPORT_RADIUS: f64 = 20.0;
+const IMPORT_TOLERANCE: f64 = 2e-4;
 /// Task Manager's MB.
 const MB: f64 = 1024.0 * 1024.0;
 
@@ -106,6 +111,13 @@ enum Phase {
         /// The running pick: when it was asked for, and the main thread's
         /// time spent on it so far.
         asked: Option<(Instant, Duration)>,
+    },
+    /// The file was dropped; until a frame drew its import.
+    Import {
+        dropped: Instant,
+    },
+    ImportSettle {
+        until: Instant,
     },
     Done,
     /// Ended early, for the reason given.
@@ -153,6 +165,14 @@ pub struct Bench {
     /// A box select over the whole viewport: its time in ms, and the bodies
     /// it found.
     box_select: Option<(f64, usize)>,
+    /// The file the import reads, written before it starts.
+    import_file: Option<PathBuf>,
+    /// The private working set before the drop, its triangles, from the
+    /// drop to the frame that drew it, and what it added to the working set.
+    import_before: Option<u64>,
+    import_triangles: Option<usize>,
+    import_load: Option<Duration>,
+    import_working_set: Option<u64>,
     refresh_hz: Option<f64>,
     /// The device's name, which the history's baselines match on.
     gpu: Option<String>,
@@ -188,6 +208,11 @@ impl Bench {
             pick_answers: Vec::new(),
             pick_hits: 0,
             box_select: None,
+            import_file: None,
+            import_before: None,
+            import_triangles: None,
+            import_load: None,
+            import_working_set: None,
             refresh_hz: None,
             gpu: None,
             unshown_input: None,
@@ -218,10 +243,11 @@ impl Bench {
     pub fn deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::Launch => Some(self.launch + LAUNCH_TIMEOUT),
-            Phase::Done | Phase::Failed(_) | Phase::Load { .. } => None,
-            Phase::Settle { until } | Phase::Idle { until, .. } | Phase::SceneSettle { until } => {
-                Some(until)
-            }
+            Phase::Done | Phase::Failed(_) | Phase::Load { .. } | Phase::Import { .. } => None,
+            Phase::Settle { until }
+            | Phase::Idle { until, .. }
+            | Phase::SceneSettle { until }
+            | Phase::ImportSettle { until } => Some(until),
             Phase::Pick {
                 next, asked: None, ..
             } => Some(next),
@@ -276,6 +302,16 @@ impl Bench {
                     next: now,
                     asked: None,
                 };
+            }
+            Phase::ImportSettle { until } if now >= until => {
+                self.import_working_set = system::private_working_set()
+                    .zip(self.import_before)
+                    .map(|(after, before)| after.saturating_sub(before));
+                if let Some(path) = self.import_file.take() {
+                    let _ = fs::remove_file(path);
+                }
+                self.phase = Phase::Done;
+                event_loop.exit();
             }
             Phase::Pick {
                 step,
@@ -362,8 +398,7 @@ impl Bench {
                 }
                 self.phase = if now >= until && scene {
                     app.window_input(event_loop, middle_button(ElementState::Released));
-                    event_loop.exit();
-                    Phase::Done
+                    self.start_import(app, event_loop)
                 } else if now >= until {
                     app.window_input(event_loop, middle_button(ElementState::Released));
                     self.gpu = app.renderer.as_ref().map(Renderer::gpu_name);
@@ -448,6 +483,24 @@ impl Bench {
         };
     }
 
+    /// Writes the file, then drops it on the window, as a real drop would.
+    fn start_import(&mut self, app: &mut App, event_loop: &ActiveEventLoop) -> Phase {
+        let path = std::env::temp_dir().join(format!("cad-bench-{}.stl", std::process::id()));
+        let sphere = Shape::Sphere { radius: IMPORT_RADIUS }.mesh(IMPORT_TOLERANCE);
+        let bytes = write_stl((0..sphere.triangles.len() as u32).map(|t| sphere.corners(t)));
+        if fs::write(&path, bytes).is_err() {
+            event_loop.exit();
+            return Phase::Failed("cannot write the file to import");
+        }
+        self.import_triangles = Some(sphere.triangles.len());
+        drop(sphere);
+        self.import_before = system::private_working_set();
+        self.import_file = Some(path.clone());
+        let dropped = Instant::now();
+        app.window_input(event_loop, WindowEvent::DroppedFile(path));
+        Phase::Import { dropped }
+    }
+
     /// Called after every drawn frame, with the id of its present.
     pub fn frame(&mut self, flags: RedrawFlags, sample: &FrameSample, present_id: u64) {
         let input = self.unshown_input.take();
@@ -483,6 +536,13 @@ impl Bench {
                 let now = Instant::now();
                 self.scene_load = Some(now - committed);
                 self.phase = Phase::SceneSettle {
+                    until: now + SETTLE,
+                };
+            }
+            Phase::Import { dropped } if flags.contains(RedrawFlags::GEOMETRY) => {
+                let now = Instant::now();
+                self.import_load = Some(now - dropped);
+                self.phase = Phase::ImportSettle {
                     until: now + SETTLE,
                 };
             }
@@ -873,6 +933,29 @@ impl Bench {
                 report::median(&mut scene.scene_pass),
                 Limit::None,
             ),
+            measure(
+                "import_triangles",
+                "import: triangles",
+                "",
+                self.import_triangles.map(|n| n as f64),
+                Limit::None,
+            ),
+            measure(
+                "import_s",
+                "import: drop to drawn",
+                "s",
+                self.import_load.map(|load| load.as_secs_f64()),
+                Limit::None,
+            )
+            .watched(0.1),
+            measure(
+                "import_working_set_mb",
+                "import: added working set",
+                "MB",
+                self.import_working_set.map(|bytes| bytes as f64 / MB),
+                Limit::AtMost(100.0),
+            )
+            .watched(3.0),
         ]
     }
 }

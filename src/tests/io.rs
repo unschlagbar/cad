@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use crate::io::{Error, Format, Triangles, parse};
+use crate::io::{Error, Format, Triangles, parse, write_stl};
 use crate::kernel::import::import;
 use crate::math::Vec3;
 use crate::tests::boolean::volume;
@@ -144,21 +144,29 @@ fn formats_go_by_extension() {
     assert_eq!(Format::of(Path::new("part.step")), None);
 }
 
+/// A written binary STL reads back as the triangles, normals and all.
+#[test]
+fn binary_stl_round_trips() {
+    let triangles = [
+        [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)],
+        [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 3.0), Vec3::new(1.0, 0.0, 0.0)],
+    ];
+    let bytes = write_stl(triangles.into_iter());
+    assert_eq!(bytes.len(), 84 + 2 * 50);
+    let normal = |t: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(bytes[84 + 50 * t + 4 * k..][..4].try_into().unwrap())) };
+    assert_eq!([normal(0), normal(1)], [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
+    let file = parse(Format::Stl, &bytes).unwrap();
+    let read: Vec<[Vec3; 3]> = file.triangles.iter().map(|t| t.map(|p| file.points[p as usize])).collect();
+    assert_eq!(read, triangles);
+}
+
 /// The budget's case: a binary STL of about a million triangles, parsed
 /// and imported.
 #[test]
 fn a_million_triangles_timing() {
     use crate::kernel::Shape;
     let sphere = Shape::Sphere { radius: 20.0 }.mesh(2e-4);
-    let mut bytes = vec![0; 80];
-    bytes.extend((sphere.triangles.len() as u32).to_le_bytes());
-    for t in &sphere.triangles {
-        bytes.extend([0; 12]);
-        for p in t.points {
-            bytes.extend(sphere.points[p as usize].to_f32().iter().flat_map(|x| x.to_le_bytes()));
-        }
-        bytes.extend([0, 0]);
-    }
+    let bytes = write_stl((0..sphere.triangles.len() as u32).map(|t| sphere.corners(t)));
     let start = std::time::Instant::now();
     let file = parse(Format::Stl, &bytes).unwrap();
     let parsed = start.elapsed();
