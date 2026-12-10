@@ -16,6 +16,7 @@ pub(crate) mod shortcuts;
 mod status;
 pub(crate) mod transform;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iron_oxide::{
@@ -29,14 +30,17 @@ use winit::{
     event::{
         DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
     },
-    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents},
+    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey},
     window::{Fullscreen, Theme, Window, WindowId},
 };
 
 use crate::{
-    doc::{BodyId, Command, Document, PickMode, Selected, Selection, select_all},
-    kernel::Element,
+    doc::{
+        Body, BodyId, Command, Derived, Document, Op, PickMode, Recipe, Selected, Selection, Solid,
+        op_name, select_all,
+    },
+    kernel::{Element, Mesh},
     math::{Quat, Transform, Vec3},
     render::{
         Display, Handle, Highlights, Hit, Lost, OrbitCamera, Renderer, Scene, SceneChanges,
@@ -50,7 +54,7 @@ use modal::{CameraDrag, Modal, PointerGrab};
 use properties::LastOp;
 use redraw::{Redraw, RedrawFlags};
 use shortcuts::{Action, Chord, Context, Shortcuts};
-use status::StatusLine;
+use status::{Hovered, StatusLine};
 use transform::{Keys, Tool, TransformTool};
 
 /// Built by `font/atlas.sh`.
@@ -59,8 +63,17 @@ pub(crate) const FONT_NAME: &str = "Inter Medium";
 /// Merged into the text font, so text can hold icons (`ui::icons`).
 pub(crate) const ICON_FONT: &str = "Icons";
 
+/// What wakes the event loop from other threads.
+#[derive(Debug)]
+pub enum AppEvent {
+    /// Derived geometry is ready (`Derived::receive`).
+    GeometryReady,
+}
+
 pub struct App {
     doc: Document,
+    /// The meshes of the document's booleans.
+    derived: Derived,
     selection: Selection,
     display: Display,
     font: ArteryFont<'static>,
@@ -140,7 +153,7 @@ const SCENE_MOVED: RedrawFlags = RedrawFlags::GEOMETRY
     .union(RedrawFlags::CAMERA);
 
 impl App {
-    pub fn new(bench: Option<Bench>, placement: WindowPlacement) -> Self {
+    pub fn new(bench: Option<Bench>, placement: WindowPlacement, proxy: EventLoopProxy<AppEvent>) -> Self {
         let font = ArteryFont::parse(FONT).expect("font/harness.arfont");
         let mut ui = Ui::create(
             true,
@@ -152,8 +165,14 @@ impl App {
         let display = Display::default();
         ui::build(&mut ui, &doc, &display);
 
+        let derived = Derived::new(move || {
+            // Fails only once the loop has ended, when nothing waits for it.
+            let _ = proxy.send_event(AppEvent::GeometryReady);
+        });
+
         Self {
             doc,
+            derived,
             selection: Selection::default(),
             display,
             font,
@@ -195,11 +214,11 @@ impl App {
         let flags = self.redraw.take(&self.ui);
         let hover = self.hover_target();
         let selection_box = self.selection_box();
-        let active = self.active_body();
+        let active = self.active_solid();
         let moved = RedrawFlags::SELECTION | RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS;
         // A transform hides the gizmo, and its end marks the document changed.
         if flags.intersects(moved) && self.modal.is_none() {
-            let selected = self.selection.bounds(&self.doc);
+            let selected = self.selection.bounds(&self.doc, &self.derived);
             self.gizmo_at = selected.map(|(center, _)| center);
         }
         let (gizmo, tool_guide) = match &self.modal {
@@ -240,6 +259,7 @@ impl App {
         let scene = Scene {
             camera: &self.camera,
             doc: &self.doc,
+            derived: &self.derived,
             display: &self.display,
             changes: SceneChanges {
                 geometry: flags.contains(RedrawFlags::GEOMETRY),
@@ -383,7 +403,8 @@ impl App {
             && std::mem::take(&mut self.picking)
         {
             // The pick saw the last frame; the body can be gone since.
-            self.set_hover(hit.filter(|hit| self.doc.body(hit.body).is_some()));
+            let shown = |hit: &Hit| self.doc.body(hit.body).is_some() && self.doc.top(hit.body) == hit.body;
+            self.set_hover(hit.filter(shown));
             if let Some(click) = self.pending_click.take() {
                 self.select(click);
             }
@@ -445,12 +466,19 @@ impl App {
         }
     }
 
+    /// The mesh a body shows: its shape's, or its boolean's shown mesh.
+    fn body_mesh(&self, id: BodyId) -> Option<Arc<Mesh>> {
+        match self.doc.body(id)?.recipe {
+            Recipe::Solid(solid) => Some(Arc::new(solid.shape.mesh())),
+            Recipe::Boolean { .. } => Some(self.derived.shown(id)?.mesh.clone()),
+        }
+    }
+
     /// The edge chain through `edge` of `body`, `edge` first.
     fn edge_chain(&self, body: BodyId, edge: u32) -> Vec<Selected> {
-        let Some(shape) = self.doc.body(body).map(|b| b.shape) else {
+        let Some(mesh) = self.body_mesh(body) else {
             return Vec::new();
         };
-        let mesh = shape.mesh();
         let chain = mesh.edge_chain(edge).into_iter();
         chain
             .map(|e| Selected::Element(body, Element::Edge(e)))
@@ -582,10 +610,14 @@ impl App {
                 }
             }
             id => {
-                if let Some(shape) = ui::ADD_SHAPES.get(id.wrapping_sub(ui::menu::ADD) as usize) {
-                    let body = self.doc.new_body(*shape, Transform::IDENTITY);
+                if let Some(&shape) = ui::ADD_SHAPES.get(id.wrapping_sub(ui::menu::ADD) as usize) {
+                    let body = self.doc.new_solid(shape, Transform::IDENTITY);
                     if self.commit(Command::AddBodies(vec![body])) {
-                        self.set_last_op(Some(LastOp::Add(body)));
+                        let solid = Solid {
+                            shape,
+                            transform: Transform::IDENTITY,
+                        };
+                        self.set_last_op(Some(LastOp::Add { id: body.id, solid }));
                     }
                 }
                 return;
@@ -654,16 +686,16 @@ impl App {
         self.document_previewed();
     }
 
-    /// An edit in the active body's properties: previews, then one undo step.
+    /// An edit in the active solid's properties: previews, then one undo step.
     fn edit_property(&mut self, field: ui::Field, change: ValueChange) {
-        let Some(body) = self.active_body().and_then(|id| self.doc.body(id)).copied() else {
+        let Some((id, solid)) = self.active_solid().and_then(|id| Some((id, *self.doc.solid(id)?))) else {
             return;
         };
         match change {
             ValueChange::Begin(_) => {}
             ValueChange::Preview(shown) | ValueChange::Commit(shown) => {
-                let edited = properties::body_with(&body, field, field.model(shown, &self.display));
-                let command = properties::body_command(&body, &edited);
+                let edited = properties::solid_with(&solid, field, field.model(shown, &self.display));
+                let command = properties::solid_command(id, &solid, &edited);
                 match change {
                     ValueChange::Commit(_) => {
                         self.commit(command);
@@ -687,32 +719,78 @@ impl App {
         self.selection.items().last().map(|item| item.body())
     }
 
-    /// Shows the active body's properties, rebuilt when the body or its
-    /// kind of shape changed.
+    /// The solid the last selected item belongs to: the body itself, or
+    /// for a boolean's face, the solid the face comes from. `None` for a
+    /// boolean as a whole, or its edges and vertices.
+    fn active_solid(&self) -> Option<BodyId> {
+        let item = *self.selection.items().last()?;
+        match (self.doc.body(item.body())?.recipe, item) {
+            (Recipe::Solid(_), _) => Some(item.body()),
+            (Recipe::Boolean { .. }, Selected::Element(id, Element::Face(face))) => {
+                Some(self.doc.face_source(id, face)?.0)
+            }
+            (Recipe::Boolean { .. }, _) => None,
+        }
+    }
+
+    /// The solids a transform of the selection moves: of each item, the
+    /// solid it belongs to, or all solids of a boolean as a whole.
+    fn selected_solids(&self) -> Vec<BodyId> {
+        let mut solids: Vec<BodyId> = self
+            .selection
+            .items()
+            .iter()
+            .flat_map(|&item| match (self.doc.body(item.body()).map(|b| b.recipe), item) {
+                (Some(Recipe::Boolean { .. }), Selected::Element(id, Element::Face(face))) => {
+                    self.doc.face_source(id, face).map(|(solid, _)| solid).into_iter().collect()
+                }
+                _ => self.doc.solids(item.body()),
+            })
+            .collect();
+        solids.sort_unstable();
+        solids.dedup();
+        solids
+    }
+
+    /// Shows the active solid's properties, rebuilt when the solid or its
+    /// kind of shape changed; for a boolean as a whole, its name.
     fn show_properties(&mut self) {
-        let body = self.active_body().and_then(|id| self.doc.body(id)).copied();
-        let built_for = body.map(|body| (body.id, body.shape.key().0));
+        let solid = self.active_solid().and_then(|id| Some((id, *self.doc.solid(id)?)));
+        let boolean = match self.active_body().and_then(|id| self.doc.body(id)) {
+            Some(Body {
+                id,
+                recipe: Recipe::Boolean { op, .. },
+            }) if solid.is_none() => Some((*id, *op)),
+            _ => None,
+        };
+        let built_for = match (solid, boolean) {
+            (Some((id, solid)), _) => Some((id, solid.shape.key().0)),
+            (None, Some((id, _))) => Some((id, u8::MAX)),
+            (None, None) => None,
+        };
         if self.properties_for != Some(built_for) {
             self.properties_for = Some(built_for);
-            match &body {
-                Some(body) => {
-                    let rows = properties::body_rows(body);
+            match (&solid, boolean) {
+                (Some((_, solid)), _) => {
+                    let rows = properties::solid_rows(solid);
                     self.properties
-                        .build(&mut self.ui, body.shape.name(), &rows, &self.display);
+                        .build(&mut self.ui, solid.shape.name(), &rows, &self.display);
                 }
-                None => self.properties.note(&mut self.ui, "Nothing selected"),
+                (None, Some((_, op))) => self.properties.note(&mut self.ui, op_name(op)),
+                (None, None) => self.properties.note(&mut self.ui, "Nothing selected"),
             }
         }
-        if let Some(body) = body {
+        if let Some((_, solid)) = solid {
             self.properties
                 .show_values(&mut self.ui, &self.display, |field| {
-                    properties::body_value(&body, field)
+                    properties::solid_value(&solid, field)
                 });
         }
     }
 
     /// A preview or an amend changed the document: the scene shows it.
     fn document_previewed(&mut self) {
+        self.derived.update(&self.doc);
         self.redraw
             .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
     }
@@ -721,11 +799,23 @@ impl App {
     /// went drops out of the selection.
     fn document_changed(&mut self) {
         ui::show_history(&mut self.ui, &self.doc);
-        if self.selection.retain(&self.doc) {
+        self.derived.update(&self.doc);
+        if self.selection.retain(&self.doc, &self.derived) {
             self.redraw.mark(RedrawFlags::SELECTION);
         }
         self.redraw
             .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+    }
+
+    /// Takes the derived meshes that are ready: the scene and the selection
+    /// follow them.
+    fn geometry_ready(&mut self) {
+        if !self.derived.receive() {
+            return;
+        }
+        self.selection.retain(&self.doc, &self.derived);
+        self.redraw
+            .mark(RedrawFlags::GEOMETRY | RedrawFlags::SELECTION | RedrawFlags::OVERLAY);
     }
 
     /// Starts or ends the pointer grab a UI drag asks for.
@@ -837,7 +927,7 @@ impl App {
             Action::SelectAll => {
                 if self
                     .selection
-                    .replace(select_all(&self.doc, self.selection.mode()))
+                    .replace(select_all(&self.doc, &self.derived, self.selection.mode()))
                 {
                     self.redraw.mark(RedrawFlags::SELECTION);
                 }
@@ -855,11 +945,12 @@ impl App {
             Action::DeleteSelected => {
                 let bodies = self.selection.bodies();
                 if !bodies.is_empty() {
-                    self.commit(Command::RemoveBodies(bodies));
+                    self.commit(self.doc.removal(&bodies));
                 }
             }
+            Action::Boolean(op) => self.combine(op),
             Action::FrameSelected => {
-                if let Some((center, radius)) = self.selection.bounds(&self.doc) {
+                if let Some((center, radius)) = self.selection.bounds(&self.doc, &self.derived) {
                     let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
                     to.frame(center, radius, self.viewport_aspect());
                     self.set_view(to);
@@ -893,13 +984,12 @@ impl App {
         handle: Option<Handle>,
     ) {
         let start: Vec<(BodyId, Transform)> = self
-            .selection
-            .bodies()
+            .selected_solids()
             .into_iter()
-            .filter_map(|id| Some((id, self.doc.body(id)?.transform)))
+            .filter_map(|id| Some((id, self.doc.solid(id)?.transform)))
             .collect();
         let (Some((pivot, _)), Some(viewport)) = (
-            self.selection.bounds(&self.doc),
+            self.selection.bounds(&self.doc, &self.derived),
             self.renderer.as_ref().and_then(Renderer::viewport),
         ) else {
             return;
@@ -907,11 +997,10 @@ impl App {
         if start.is_empty() {
             return;
         }
-        // The active body is the one selected last.
-        let active = self.selection.items().last().map(|item| item.body());
-        let frame = active
-            .and_then(|id| self.doc.body(id))
-            .map_or(Quat::IDENTITY, |body| body.transform.rotation);
+        let frame = self
+            .active_solid()
+            .and_then(|id| self.doc.solid(id))
+            .map_or(Quat::IDENTITY, |solid| solid.transform.rotation);
         if let Some((_, to, _)) = self.view_animation.take() {
             self.camera = to;
             self.redraw.mark(RedrawFlags::CAMERA);
@@ -948,6 +1037,9 @@ impl App {
         };
         tool.update(keys, self.display.unit, self.ui.scale_factor);
         self.doc.preview(tool.command());
+        if self.derived.update(&self.doc) {
+            self.redraw.mark(RedrawFlags::GEOMETRY);
+        }
         self.redraw
             .mark(RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
     }
@@ -955,23 +1047,11 @@ impl App {
     /// Copies the selected bodies as one undo step, selects the copies, with
     /// the same elements, and starts moving them.
     fn duplicate(&mut self, event_loop: &ActiveEventLoop) {
-        let originals: Vec<_> = self
-            .selection
-            .bodies()
-            .into_iter()
-            .filter_map(|id| self.doc.body(id).copied())
-            .collect();
-        if originals.is_empty() {
+        let (copies, of) = self.doc.copies(&self.selection.bodies());
+        if copies.is_empty() {
             return;
         }
-        let copies: Vec<_> = originals
-            .iter()
-            .map(|body| self.doc.new_body(body.shape, body.transform))
-            .collect();
-        let copy_of = |id: BodyId| {
-            let i = originals.binary_search_by_key(&id, |body| body.id).ok()?;
-            Some(copies[i].id)
-        };
+        let copy_of = |id: BodyId| of.get(&id).copied();
         let items: Vec<Selected> = self
             .selection
             .items()
@@ -987,6 +1067,40 @@ impl App {
         self.start_transform(event_loop, Tool::Move, None);
     }
 
+    /// What the status line names for `item`.
+    fn hovered(&self, item: Selected) -> Option<Hovered> {
+        let body = match self.doc.body(item.body())?.recipe {
+            Recipe::Solid(solid) => solid.shape.name(),
+            Recipe::Boolean { op, .. } => op_name(op),
+        };
+        let face = match item {
+            Selected::Element(id, Element::Face(face)) => {
+                let (solid, face) = self.doc.face_source(id, face)?;
+                Some(self.doc.solid(solid)?.shape.face_names()[face as usize])
+            }
+            _ => None,
+        };
+        Some(Hovered { body, item, face })
+    }
+
+    /// A boolean of the two selected bodies, the active one first: what
+    /// the other adds to it, takes from it, or shares with it. The result
+    /// becomes the selection.
+    fn combine(&mut self, op: Op) {
+        let bodies = self.selection.bodies();
+        let (Some(target), &[a, b]) = (self.active_body(), &bodies[..]) else {
+            return;
+        };
+        let tool = if a == target { b } else { a };
+        let Some(body) = self.doc.combine(op, [target, tool]) else {
+            return;
+        };
+        if self.commit(Command::AddBodies(vec![body])) {
+            self.selection.replace([Selected::Body(body.id)]);
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+    }
+
     /// Starts the camera drag the modifiers choose.
     fn start_camera_drag(&mut self, event_loop: &ActiveEventLoop) {
         let drag = if self.modifiers.shift_key() {
@@ -994,7 +1108,7 @@ impl App {
         } else if self.modifiers.control_key() {
             CameraDrag::Zoom
         } else {
-            let selected = self.selection.bounds(&self.doc);
+            let selected = self.selection.bounds(&self.doc, &self.derived);
             CameraDrag::Orbit {
                 pivot: selected.map_or(self.camera.target, |(center, _)| center),
             }
@@ -1191,7 +1305,7 @@ fn is_input(event: &WindowEvent) -> bool {
     )
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -1256,6 +1370,12 @@ impl ApplicationHandler for App {
         self.window_input(event_loop, event);
     }
 
+    fn user_event(&mut self, _: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::GeometryReady => self.geometry_ready(),
+        }
+    }
+
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let Some(bench) = &mut self.bench {
             return bench.ignore_input();
@@ -1290,9 +1410,7 @@ impl ApplicationHandler for App {
             self.show_properties();
         }
         let handle = self.renderer.as_ref().and_then(Renderer::gizmo_hovered);
-        let hover = self
-            .hover_target()
-            .and_then(|item| Some((self.doc.body(item.body())?.shape, item)));
+        let hover = self.hover_target().and_then(|item| self.hovered(item));
         self.status.update(
             &mut self.ui,
             self.modal.as_ref(),
@@ -1300,6 +1418,8 @@ impl ApplicationHandler for App {
             hover,
             &self.selection,
             &self.display,
+            &self.derived,
+            now,
         );
         // After input and after a frame's layout, both of which can move the
         // hover. A hover alone dirties nothing, so this cannot wait for `draw`.
@@ -1311,6 +1431,7 @@ impl ApplicationHandler for App {
         let bench_deadline = self.bench.as_ref().and_then(Bench::deadline);
         let (needs_frame, mut deadline) = self.redraw.before_wait(&mut self.ui, now);
         deadline = earliest(deadline, bench_deadline);
+        deadline = earliest(deadline, status::deadline(&self.derived, now));
         if let Some(renderer) = &mut self.renderer {
             deadline = earliest(deadline, renderer.poll_deadline(now));
             deadline = earliest(deadline, renderer.pick_deadline(now));

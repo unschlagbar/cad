@@ -111,8 +111,8 @@ impl Annotations {
 
     /// Dimensions the top front edge of a box: extension lines up from its
     /// ends, an arrowed line between them, and the length in the middle, as
-    /// the edge measures in the model. The box is the `active` body, or
-    /// without one the newest box.
+    /// the edge measures in the model. The box is the `active` solid, or
+    /// without one the newest box that is shown on its own.
     pub fn draw(
         &mut self,
         overlay: &mut Overlay,
@@ -125,18 +125,18 @@ impl Annotations {
         if !display.dimensions {
             return;
         }
-        let as_box = |body: &Body| match body.shape {
-            Shape::Box { size } => Some((*body, size)),
+        let as_box = |body: &Body| match body.solid()?.shape {
+            Shape::Box { size } => Some((body.solid()?.transform, size)),
             _ => None,
         };
         let dimensioned = match active {
             Some(id) => doc.body(id).and_then(as_box),
-            None => doc.bodies().iter().rev().find_map(as_box),
+            None => doc.bodies().iter().rev().filter(|b| doc.top(b.id) == b.id).find_map(as_box),
         };
-        let Some((body, size)) = dimensioned else {
+        let Some((transform, size)) = dimensioned else {
             return;
         };
-        let matrix = body.transform.matrix();
+        let matrix = transform.matrix();
         let half = size * 0.5;
         let ends = [
             Vec3::new(-half.x, -half.y, half.z),

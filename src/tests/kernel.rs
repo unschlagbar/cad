@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::f64::consts::PI;
 
 use crate::kernel::{Element, Face, Mesh, Shape, Surface, Triangle};
-use crate::math::Vec3;
+use crate::math::{Quat, Transform, Vec3};
 
 fn shapes() -> [Shape; 3] {
     [
@@ -222,4 +222,35 @@ fn dimensions_name_and_change_the_parameters() {
     );
     let size = Vec3::new(1.0, 2.0, 3.0);
     assert_eq!(Shape::Box { size }.dimensions(), [1.0, 2.0, 3.0]);
+}
+
+/// A placed mesh's normals are those of its placed surfaces, even under a
+/// scale that makes a sphere an ellipsoid and a cylinder elliptic: the
+/// normal at a point is the placed local normal, through the inverse
+/// transpose.
+#[test]
+fn placed_surfaces_keep_their_normals() {
+    let transform = Transform {
+        translation: Vec3::new(1.0, -2.0, 0.5),
+        rotation: Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0).normalize(), 0.8),
+        scale: Vec3::new(2.0, 0.5, 1.5),
+    };
+    let matrix = transform.matrix();
+    let [nx, ny, nz] = transform.normal_axes();
+    let to_world = |n: Vec3| (nx * n.x + ny * n.y + nz * n.z).normalize();
+    for shape in shapes() {
+        let mesh = shape.mesh();
+        let placed = mesh.placed(&transform);
+        for triangle in &mesh.triangles {
+            let surface = mesh.faces[triangle.face as usize].surface;
+            let moved = placed.faces[triangle.face as usize].surface;
+            for p in triangle.points {
+                let local = mesh.points[p as usize];
+                let world = placed.points[p as usize];
+                assert!((world - matrix.transform_point(local)).length() < 1e-12);
+                let expected = to_world(surface.normal_at(local));
+                assert!((moved.normal_at(world) - expected).length() < 1e-9);
+            }
+        }
+    }
 }

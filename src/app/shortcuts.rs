@@ -6,7 +6,10 @@
 use winit::keyboard::{KeyCode, ModifiersState};
 
 use super::transform::Tool;
-use crate::{doc::PickMode, render::ViewPreset};
+use crate::{
+    doc::{Op, PickMode},
+    render::ViewPreset,
+};
 
 /// Where a binding applies. Lookups go from the most specific active context
 /// to `Global`, so a context can shadow a global binding.
@@ -48,6 +51,8 @@ pub enum Action {
     Transform(Tool),
     /// Copies the selected bodies and moves the copies.
     Duplicate,
+    /// Combines the two selected bodies, the active one first.
+    Boolean(Op),
     /// Constrains the running tool to an axis (0 to 2), or with `plane` to
     /// the plane without it.
     Constrain {
@@ -189,6 +194,16 @@ impl Default for Shortcuts {
             },
             Action::Duplicate,
         );
+        let booleans = [
+            (KeyCode::NumpadSubtract, Op::Difference),
+            (KeyCode::Minus, Op::Difference),
+            (KeyCode::NumpadAdd, Op::Union),
+            (KeyCode::Equal, Op::Union),
+            (KeyCode::NumpadMultiply, Op::Intersection),
+        ];
+        for (key, op) in booleans {
+            shortcuts.bind(Context::Scene, ctrl(key), Action::Boolean(op));
+        }
         for (axis, key) in AXIS_KEYS.into_iter().enumerate() {
             let shift = Chord {
                 key,

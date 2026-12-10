@@ -198,7 +198,7 @@ fn cylinder(radius: f64, half_height: f64) -> Mesh {
         Face {
             surface: Surface::Cylinder {
                 origin: Vec3::ZERO,
-                axis: Vec3::Z,
+                normals: Surface::UNPLACED,
             },
         },
         Face {
@@ -242,7 +242,10 @@ fn sphere(radius: f64) -> Mesh {
         push([1, at(RINGS - 1, i), at(RINGS - 1, i + 1)]);
     }
     let faces = vec![Face {
-        surface: Surface::Sphere { center: Vec3::ZERO },
+        surface: Surface::Sphere {
+            center: Vec3::ZERO,
+            normals: Surface::UNPLACED,
+        },
     }];
     Mesh::new(points, triangles, faces)
 }

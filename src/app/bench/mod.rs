@@ -929,7 +929,7 @@ fn add_scene(app: &mut App) {
                 .map(|c| (c as f64 - center) * GRID_SPACING);
             let radius = SPHERE_RADIUS + i as f64 * RADIUS_STEP;
             app.doc
-                .new_body(Shape::Sphere { radius }, Transform::at(Vec3::new(x, y, z)))
+                .new_solid(Shape::Sphere { radius }, Transform::at(Vec3::new(x, y, z)))
         })
         .collect();
     app.commit(Command::AddBodies(bodies));
@@ -939,9 +939,9 @@ fn add_scene(app: &mut App) {
 /// build time in ms, without gathering the boxes, and its bytes.
 fn scene_tree(doc: &Document) -> (f64, usize) {
     let mut boxes = Vec::new();
-    for body in doc.bodies() {
-        let mesh = body.shape.mesh();
-        let matrix = body.transform.matrix();
+    for solid in doc.bodies().iter().filter_map(|body| body.solid()) {
+        let mesh = solid.shape.mesh();
+        let matrix = solid.transform.matrix();
         let points: Vec<Vec3> = mesh.points.iter().map(|&p| matrix.transform_point(p)).collect();
         boxes.extend(
             mesh.triangles

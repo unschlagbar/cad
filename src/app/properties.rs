@@ -3,7 +3,7 @@
 //! changed in place (`Document::amend`).
 
 use crate::{
-    doc::{Body, BodyId, Command, Space, TransformValue, transformed},
+    doc::{Body, BodyId, Command, Recipe, Solid, Space, TransformValue, transformed},
     math::{Quat, Transform, Vec3},
     ui::{Field, Row},
 };
@@ -19,7 +19,7 @@ pub enum LastOp {
         value: TransformValue,
     },
     /// A body from the add menu.
-    Add(Body),
+    Add { id: BodyId, solid: Solid },
 }
 
 impl LastOp {
@@ -30,7 +30,7 @@ impl LastOp {
                 TransformValue::Rotate { .. } => "Rotate",
                 TransformValue::Scale(_) => "Scale",
             },
-            LastOp::Add(body) => body.shape.name(),
+            LastOp::Add { solid, .. } => solid.shape.name(),
         }
     }
 
@@ -50,12 +50,12 @@ impl LastOp {
                     fields: &Field::FACTOR,
                 },
             }],
-            LastOp::Add(body) => {
+            LastOp::Add { solid, .. } => {
                 let mut rows = vec![Row {
                     caption: "Location",
                     fields: &Field::LOCATION,
                 }];
-                rows.extend(dimension_rows(body));
+                rows.extend(dimension_rows(solid));
                 rows
             }
         }
@@ -70,7 +70,7 @@ impl LastOp {
                 (TransformValue::Scale(factors), Field::Factor(i)) => factors.to_array()[i],
                 _ => 0.0,
             },
-            (LastOp::Add(body), field) => body_value(body, field),
+            (LastOp::Add { solid, .. }, field) => solid_value(solid, field),
         }
     }
 
@@ -86,7 +86,7 @@ impl LastOp {
                 }
                 _ => {}
             },
-            LastOp::Add(body) => *body = body_with(body, field, value),
+            LastOp::Add { solid, .. } => *solid = solid_with(solid, field, value),
         }
         op
     }
@@ -100,13 +100,16 @@ impl LastOp {
                 space,
                 value,
             } => transformed(start, *pivot, *value, *space),
-            LastOp::Add(body) => Command::AddBodies(vec![*body]),
+            LastOp::Add { id, solid } => Command::AddBodies(vec![Body {
+                id: *id,
+                recipe: Recipe::Solid(*solid),
+            }]),
         }
     }
 }
 
-/// The rows of a body's properties.
-pub fn body_rows(body: &Body) -> Vec<Row<'static>> {
+/// The rows of a solid's properties.
+pub fn solid_rows(solid: &Solid) -> Vec<Row<'static>> {
     let mut rows = vec![
         Row {
             caption: "Location",
@@ -121,12 +124,12 @@ pub fn body_rows(body: &Body) -> Vec<Row<'static>> {
             fields: &Field::SCALE,
         },
     ];
-    rows.extend(dimension_rows(body));
+    rows.extend(dimension_rows(solid));
     rows
 }
 
-fn dimension_rows(body: &Body) -> impl Iterator<Item = Row<'static>> {
-    let names = body.shape.dimension_names();
+fn dimension_rows(solid: &Solid) -> impl Iterator<Item = Row<'static>> {
+    let names = solid.shape.dimension_names();
     names
         .iter()
         .zip(&Field::DIMENSIONS)
@@ -136,37 +139,38 @@ fn dimension_rows(body: &Body) -> impl Iterator<Item = Row<'static>> {
         })
 }
 
-/// The value of `field` for `body`, in model units and radians.
-pub fn body_value(body: &Body, field: Field) -> f64 {
-    let t = &body.transform;
+/// The value of `field` for `solid`, in model units and radians.
+pub fn solid_value(solid: &Solid, field: Field) -> f64 {
+    let t = &solid.transform;
     match field {
         Field::Location(i) => t.translation.to_array()[i],
         Field::Rotation(i) => t.rotation.to_euler().to_array()[i],
         Field::Scale(i) => t.scale.to_array()[i],
-        Field::Dimension(i) => body.shape.dimensions()[i],
+        Field::Dimension(i) => solid.shape.dimensions()[i],
         Field::Move(_) | Field::Turn | Field::Factor(_) => 0.0,
     }
 }
 
-/// `body` with `field` set to `value`.
-pub fn body_with(body: &Body, field: Field, value: f64) -> Body {
-    let mut body = *body;
-    let t = &mut body.transform;
+/// `solid` with `field` set to `value`.
+pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
+    let mut solid = *solid;
+    let t = &mut solid.transform;
     match field {
         Field::Location(i) => t.translation = set(t.translation, i, value),
         Field::Rotation(i) => t.rotation = Quat::from_euler(set(t.rotation.to_euler(), i, value)),
         Field::Scale(i) => t.scale = set(t.scale, i, value),
-        Field::Dimension(i) => body.shape = body.shape.with_dimension(i, value),
+        Field::Dimension(i) => solid.shape = solid.shape.with_dimension(i, value),
         Field::Move(_) | Field::Turn | Field::Factor(_) => {}
     }
-    body
+    solid
 }
 
-/// The command that gives `body` the edited `edited`: its shape or its transform.
-pub fn body_command(body: &Body, edited: &Body) -> Command {
-    match edited.shape != body.shape {
-        true => Command::SetShape(body.id, edited.shape),
-        false => Command::SetTransforms(vec![(body.id, edited.transform)]),
+/// The command that gives solid `id`, now `solid`, the edited `edited`: its
+/// shape or its transform.
+pub fn solid_command(id: BodyId, solid: &Solid, edited: &Solid) -> Command {
+    match edited.shape != solid.shape {
+        true => Command::SetShape(id, edited.shape),
+        false => Command::SetTransforms(vec![(id, edited.transform)]),
     }
 }
 

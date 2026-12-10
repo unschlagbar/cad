@@ -14,6 +14,7 @@
 //! operands' faces in order, with their surfaces.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::bvh::Aabb;
 use super::cdt::Triangulation;
@@ -62,6 +63,8 @@ impl Csg {
 pub enum Error {
     /// A part of a surface could not be found inside or outside another mesh.
     Unclassified,
+    /// The caller set the stop flag.
+    Stopped,
 }
 
 /// Where a piece of one operand's surface lies against another operand.
@@ -86,18 +89,26 @@ pub struct Operand<'a> {
 
 /// The result of `csg` over `operands`. Only the triangles that meet
 /// another operand are split; the others are labelled by the connected
-/// stretch of surface they lie in, and copied.
-pub fn evaluate(operands: &[Operand], csg: &Csg) -> Result<Mesh, Error> {
+/// stretch of surface they lie in, and copied. Gives up with
+/// `Error::Stopped` soon after `stop` is set.
+pub fn evaluate(operands: &[Operand], csg: &Csg, stop: &AtomicBool) -> Result<Mesh, Error> {
+    let check = || match stop.load(Ordering::Relaxed) {
+        true => Err(Error::Stopped),
+        false => Ok(()),
+    };
     let mut arrangement = Arrangement::new(operands);
     arrangement.find_contacts();
+    check()?;
     arrangement.add_crossings();
     arrangement.merge_equal_points();
     arrangement.spread_border_points();
+    check()?;
     let n = operands.len();
     let mut kept = Vec::new();
     for m in 0..n {
-        let mut parts = arrangement.split(m);
+        let mut parts = arrangement.split(m, stop)?;
         arrangement.label(m, &mut parts)?;
+        check()?;
         let mut keep = |ids: [u32; 3], face: u32, relations: &[Relation]| {
             // A stretch of surface shared by several operands comes from the first.
             if relations[..m].iter().any(|r| matches!(r, Relation::Same | Relation::Opposite)) {
@@ -133,7 +144,7 @@ pub fn evaluate(operands: &[Operand], csg: &Csg) -> Result<Mesh, Error> {
     Ok(arrangement.assemble(kept))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Union,
     /// The first operand without the second.
@@ -149,7 +160,7 @@ pub fn boolean(a: Operand, b: Operand, op: Op) -> Result<Mesh, Error> {
         Op::Difference => Csg::difference(x, y),
         Op::Intersection => Csg::intersection(x, y),
     };
-    evaluate(&[a, b], &csg)
+    evaluate(&[a, b], &csg, &AtomicBool::new(false))
 }
 
 /// A triangle of an operand, by the operand's index and its own.
@@ -537,7 +548,7 @@ impl<'a> Arrangement<'a> {
 
     /// Operand `m`'s surface: each triangle with work split by it, the
     /// others whole. Records the curves along the way.
-    fn split(&mut self, m: usize) -> Parts {
+    fn split(&mut self, m: usize, stop: &AtomicBool) -> Result<Parts, Error> {
         let mesh = self.mesh(m);
         let n = self.operands.len();
         let face_offset: u32 = self.operands[..m].iter().map(|o| o.mesh.faces.len() as u32).sum();
@@ -546,6 +557,9 @@ impl<'a> Arrangement<'a> {
         let mut pieces = Vec::new();
         let mut curves: HashMap<[u32; 2], Vec<TriId>> = HashMap::new();
         for (&t, work) in &self.works[m] {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Error::Stopped);
+            }
             split[t as usize] = true;
             let face = mesh.triangles[t as usize].face + face_offset;
             let corners = self.corner_roots(m, t);
@@ -586,13 +600,13 @@ impl<'a> Arrangement<'a> {
                 edges.insert(edge, i);
             }
         }
-        Parts {
+        Ok(Parts {
             whole: vec![Relation::Unknown; mesh.triangles.len() * n],
             split,
             pieces,
             edges,
             face_offset,
-        }
+        })
     }
 
     /// `Same` or `Opposite` when the piece `ids` lies within `other`, a

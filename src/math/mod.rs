@@ -6,7 +6,6 @@
 pub mod expansion;
 #[cfg_attr(not(test), expect(dead_code))]
 pub mod interval;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod predicates;
 
 use std::ops::{Add, Mul, Neg, Sub};

@@ -2,11 +2,11 @@
 //! beside the document, not in its history: undo and redo change the
 //! document only, and what they remove drops out of the selection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use super::{BodyId, Document};
+use super::{BodyId, Derived, Document, Recipe};
 use crate::{
-    kernel::{Element, Mesh},
+    kernel::Element,
     math::{Vec3, bounding_sphere},
 };
 
@@ -177,14 +177,16 @@ impl Selection {
         bodies
     }
 
-    /// Drops what `doc` no longer has: items of a body that went, and
-    /// elements its shape lacks. Returns whether anything dropped.
-    pub fn retain(&mut self, doc: &Document) -> bool {
+    /// Drops what `doc` no longer shows: items of a body that went or
+    /// became an operand, and elements it lacks. Returns whether anything
+    /// dropped.
+    pub fn retain(&mut self, doc: &Document, derived: &Derived) -> bool {
         let before = self.items.len();
         let set = &mut self.set;
         self.items.retain(|&item| {
-            let keep = doc.body(item.body()).is_some_and(|body| {
-                let [faces, edges, vertices] = body.shape.element_counts();
+            let id = item.body();
+            let shown = doc.top(id) == id;
+            let keep = shown && derived.element_counts(doc, id).is_some_and(|[faces, edges, vertices]| {
                 match item {
                     Selected::Body(_) => true,
                     Selected::Element(_, Element::Face(i)) => i < faces,
@@ -202,20 +204,25 @@ impl Selection {
 
     /// A sphere around everything selected, in model space; `None` when
     /// nothing is.
-    pub fn bounds(&self, doc: &Document) -> Option<(Vec3, f64)> {
-        let mut meshes: HashMap<BodyId, Mesh> = HashMap::new();
+    pub fn bounds(&self, doc: &Document, derived: &Derived) -> Option<(Vec3, f64)> {
         let mut spheres = Vec::new();
         for &item in &self.items {
-            let Some(body) = doc.body(item.body()) else {
-                continue;
-            };
             match item {
-                Selected::Body(_) => spheres.push(body.bounding_sphere()),
+                Selected::Body(id) => spheres.extend(doc.bounding_sphere(id)),
                 Selected::Element(id, element) => {
-                    let mesh = meshes.entry(id).or_insert_with(|| body.shape.mesh());
-                    let matrix = body.transform.matrix();
-                    let points = mesh.element_points(element);
-                    spheres.extend(points.into_iter().map(|p| (matrix.transform_point(p), 0.0)));
+                    let points = match doc.body(id).map(|body| body.recipe) {
+                        Some(Recipe::Solid(solid)) => {
+                            let matrix = solid.transform.matrix();
+                            let local = solid.shape.mesh().element_points(element);
+                            local.into_iter().map(|p| matrix.transform_point(p)).collect()
+                        }
+                        Some(Recipe::Boolean { .. }) => match derived.shown(id) {
+                            Some(shown) => shown.mesh.element_points(element),
+                            None => Vec::new(),
+                        },
+                        None => Vec::new(),
+                    };
+                    spheres.extend(points.into_iter().map(|p| (p, 0.0)));
                 }
             }
         }
@@ -223,12 +230,12 @@ impl Selection {
     }
 }
 
-/// Everything `mode` can select in `doc`: every body in the mixed and body
-/// modes, else every element of the mode's kind.
-pub fn select_all(doc: &Document, mode: PickMode) -> Vec<Selected> {
+/// Everything `mode` can select in `doc`: every shown body in the mixed and
+/// body modes, else every element of the mode's kind.
+pub fn select_all(doc: &Document, derived: &Derived, mode: PickMode) -> Vec<Selected> {
     let mut items = Vec::new();
-    for body in doc.bodies() {
-        let [faces, edges, vertices] = body.shape.element_counts();
+    for body in doc.tops() {
+        let [faces, edges, vertices] = derived.element_counts(doc, body.id).unwrap_or_default();
         let (count, element): (u32, fn(u32) -> Element) = match mode {
             PickMode::Mixed | PickMode::Bodies => {
                 items.push(Selected::Body(body.id));

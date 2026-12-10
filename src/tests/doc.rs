@@ -1,4 +1,4 @@
-use crate::doc::{Body, BodyId, Command, Document};
+use crate::doc::{Body, BodyId, Command, Document, Op, Recipe, Solid};
 use crate::kernel::Shape;
 use crate::math::{Transform, Vec3};
 
@@ -9,7 +9,7 @@ fn sphere(radius: f64) -> Shape {
 /// A document with one sphere, added as an undo step.
 fn with_sphere() -> (Document, Body) {
     let mut doc = Document::empty();
-    let body = doc.new_body(sphere(1.0), Transform::IDENTITY);
+    let body = doc.new_solid(sphere(1.0), Transform::IDENTITY);
     doc.commit(Command::AddBodies(vec![body]));
     (doc, body)
 }
@@ -19,14 +19,18 @@ fn moved(id: BodyId, x: f64) -> Command {
 }
 
 fn x_of(doc: &Document, id: BodyId) -> f64 {
-    doc.body(id).unwrap().transform.translation.x
+    doc.solid(id).unwrap().transform.translation.x
+}
+
+fn solid(body: &Body) -> Solid {
+    *body.solid().unwrap()
 }
 
 #[test]
 fn default_document_has_one_box_and_no_history() {
     let doc = Document::default();
     assert_eq!(doc.bodies().len(), 1);
-    assert!(matches!(doc.bodies()[0].shape, Shape::Box { .. }));
+    assert!(matches!(solid(&doc.bodies()[0]).shape, Shape::Box { .. }));
     assert!(!doc.can_undo());
 }
 
@@ -44,13 +48,13 @@ fn add_undo_and_redo_keep_the_id() {
 fn ids_are_never_reused() {
     let (mut doc, first) = with_sphere();
     doc.undo();
-    let second = doc.new_body(sphere(2.0), Transform::IDENTITY);
+    let second = doc.new_solid(sphere(2.0), Transform::IDENTITY);
     assert_ne!(first.id, second.id);
 
     doc.commit(Command::AddBodies(vec![second]));
     doc.commit(Command::RemoveBodies(vec![second.id]));
     doc.undo();
-    let third = doc.new_body(sphere(3.0), Transform::IDENTITY);
+    let third = doc.new_solid(sphere(3.0), Transform::IDENTITY);
     assert!(third.id > second.id);
 }
 
@@ -58,7 +62,7 @@ fn ids_are_never_reused() {
 fn bodies_stay_sorted_by_id() {
     let mut doc = Document::empty();
     let bodies: Vec<_> = (0..3)
-        .map(|i| doc.new_body(sphere(1.0 + i as f64), Transform::IDENTITY))
+        .map(|i| doc.new_solid(sphere(1.0 + i as f64), Transform::IDENTITY))
         .collect();
     doc.commit(Command::AddBodies(bodies.clone()));
     doc.commit(Command::RemoveBodies(vec![bodies[1].id, bodies[0].id]));
@@ -108,11 +112,11 @@ fn set_shape_keeps_id_and_transform() {
     let (mut doc, body) = with_sphere();
     doc.commit(moved(body.id, 2.0));
     doc.commit(Command::SetShape(body.id, sphere(5.0)));
-    let changed = doc.body(body.id).unwrap();
+    let changed = doc.solid(body.id).unwrap();
     assert_eq!(changed.shape, sphere(5.0));
     assert_eq!(changed.transform.translation.x, 2.0);
     doc.undo();
-    assert_eq!(doc.body(body.id).unwrap().shape, sphere(1.0));
+    assert_eq!(doc.solid(body.id).unwrap().shape, sphere(1.0));
 }
 
 #[test]
@@ -148,7 +152,7 @@ fn a_new_step_clears_redo() {
 fn can_undo_and_redo_follow_the_history() {
     let mut doc = Document::empty();
     assert!(!doc.can_undo() && !doc.can_redo());
-    let body = doc.new_body(sphere(1.0), Transform::IDENTITY);
+    let body = doc.new_solid(sphere(1.0), Transform::IDENTITY);
     doc.commit(Command::AddBodies(vec![body]));
     assert!(doc.can_undo() && !doc.can_redo());
     doc.undo();
@@ -159,12 +163,12 @@ fn can_undo_and_redo_follow_the_history() {
 fn bounds_hold_every_body() {
     let mut doc = Document::empty();
     assert!(doc.bounds().is_none());
-    let a = doc.new_body(sphere(1.0), Transform::at(Vec3::new(-4.0, 0.0, 0.0)));
-    let b = doc.new_body(sphere(2.0), Transform::at(Vec3::new(3.0, 1.0, 0.0)));
+    let a = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(-4.0, 0.0, 0.0)));
+    let b = doc.new_solid(sphere(2.0), Transform::at(Vec3::new(3.0, 1.0, 0.0)));
     doc.commit(Command::AddBodies(vec![a, b]));
     let (center, radius) = doc.bounds().unwrap();
     for (body, r) in [(a, 1.0), (b, 2.0)] {
-        assert!((body.transform.translation - center).length() + r <= radius + 1e-12);
+        assert!((solid(&body).transform.translation - center).length() + r <= radius + 1e-12);
     }
     assert!(radius < 6.0);
 }
@@ -174,25 +178,28 @@ fn amend_changes_the_last_step_in_place() {
     let (mut doc, body) = with_sphere();
     doc.commit(moved(body.id, 1.0));
     assert!(doc.amend(moved(body.id, 5.0)));
-    assert_eq!(doc.body(body.id).unwrap().transform.translation.x, 5.0);
+    assert_eq!(x_of(&doc, body.id), 5.0);
     assert_eq!(doc.history().count(), 2);
     doc.undo();
-    assert_eq!(doc.body(body.id).unwrap().transform.translation.x, 0.0);
+    assert_eq!(x_of(&doc, body.id), 0.0);
     doc.redo();
-    assert_eq!(doc.body(body.id).unwrap().transform.translation.x, 5.0);
+    assert_eq!(x_of(&doc, body.id), 5.0);
 }
 
 #[test]
 fn an_amended_add_undoes_as_a_removal() {
     let mut doc = Document::empty();
-    let body = doc.new_body(sphere(1.0), Transform::IDENTITY);
+    let body = doc.new_solid(sphere(1.0), Transform::IDENTITY);
     doc.commit(Command::AddBodies(vec![body]));
     let bigger = Body {
-        shape: sphere(3.0),
+        recipe: Recipe::Solid(Solid {
+            shape: sphere(3.0),
+            ..solid(&body)
+        }),
         ..body
     };
     doc.amend(Command::AddBodies(vec![bigger]));
-    assert_eq!(doc.body(body.id).unwrap().shape, sphere(3.0));
+    assert_eq!(doc.solid(body.id).unwrap().shape, sphere(3.0));
     doc.undo();
     assert!(doc.bodies().is_empty());
 }
@@ -202,4 +209,87 @@ fn a_commit_that_changes_nothing_says_so() {
     let (mut doc, body) = with_sphere();
     assert!(!doc.commit(moved(body.id, 0.0)));
     assert!(doc.commit(moved(body.id, 1.0)));
+}
+
+/// Two spheres and their difference, the boolean added as its own step.
+fn with_difference() -> (Document, [BodyId; 3]) {
+    let mut doc = Document::empty();
+    let a = doc.new_solid(sphere(2.0), Transform::IDENTITY);
+    let b = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(2.0, 0.0, 0.0)));
+    doc.commit(Command::AddBodies(vec![a, b]));
+    let boolean = doc.combine(Op::Difference, [a.id, b.id]).unwrap();
+    doc.commit(Command::AddBodies(vec![boolean]));
+    (doc, [a.id, b.id, boolean.id])
+}
+
+#[test]
+fn a_boolean_hides_its_operands_until_undone() {
+    let (mut doc, [a, b, boolean]) = with_difference();
+    let tops = |doc: &Document| doc.tops().map(|body| body.id).collect::<Vec<_>>();
+    assert_eq!(tops(&doc), [boolean]);
+    assert_eq!((doc.top(a), doc.top(b)), (boolean, boolean));
+    assert_eq!(doc.history().last().unwrap().0.to_string(), "Difference");
+    doc.undo();
+    assert_eq!(tops(&doc), [a, b]);
+    doc.redo();
+    assert_eq!(tops(&doc), [boolean]);
+}
+
+#[test]
+fn only_two_different_top_bodies_combine() {
+    let (mut doc, [a, b, boolean]) = with_difference();
+    assert!(doc.combine(Op::Union, [a, b]).is_none());
+    assert!(doc.combine(Op::Union, [boolean, boolean]).is_none());
+    assert!(doc.combine(Op::Union, [boolean, BodyId(99)]).is_none());
+    let c = doc.new_solid(sphere(1.0), Transform::IDENTITY);
+    doc.commit(Command::AddBodies(vec![c]));
+    let outer = doc.combine(Op::Union, [boolean, c.id]).unwrap();
+    doc.commit(Command::AddBodies(vec![outer]));
+    assert_eq!(doc.top(a), outer.id);
+    assert_eq!(doc.solids(outer.id), [a, b, c.id]);
+}
+
+#[test]
+fn faces_of_a_boolean_are_its_solids_faces_in_order() {
+    let (doc, [a, b, boolean]) = with_difference();
+    let count = Shape::Sphere { radius: 1.0 }.element_counts()[0];
+    assert_eq!(doc.face_count(boolean), 2 * count);
+    assert_eq!(doc.face_source(boolean, 0), Some((a, 0)));
+    assert_eq!(doc.face_source(boolean, count), Some((b, 0)));
+    assert_eq!(doc.face_source(boolean, 2 * count), None);
+}
+
+#[test]
+fn removing_a_part_removes_the_whole_body_as_one_step() {
+    let (mut doc, [a, b, boolean]) = with_difference();
+    let removal = doc.removal(&[b]);
+    assert_eq!(removal, Command::RemoveBodies(vec![a, b, boolean]));
+    doc.commit(removal);
+    assert!(doc.bodies().is_empty());
+    doc.undo();
+    assert_eq!(doc.tops().map(|body| body.id).collect::<Vec<_>>(), [boolean]);
+    assert_eq!(doc.top(a), boolean);
+}
+
+#[test]
+fn copies_of_a_boolean_copy_its_operands() {
+    let (mut doc, [a, _, boolean]) = with_difference();
+    let (copies, of) = doc.copies(&[a]);
+    assert_eq!(copies.len(), 3);
+    let copy = of[&boolean];
+    doc.commit(Command::AddBodies(copies));
+    assert_eq!(doc.tops().count(), 2);
+    let solids = doc.solids(copy);
+    assert_eq!(solids.len(), 2);
+    assert!(solids.iter().all(|&id| id > boolean && doc.top(id) == copy));
+    assert_eq!(doc.solid(solids[0]), doc.solid(a));
+}
+
+#[test]
+fn moving_a_solid_of_a_boolean_moves_the_boolean() {
+    let (mut doc, [_, b, boolean]) = with_difference();
+    let (before, _) = doc.bounding_sphere(boolean).unwrap();
+    doc.commit(moved(b, 4.0));
+    let (after, _) = doc.bounding_sphere(boolean).unwrap();
+    assert!(after.x > before.x);
 }

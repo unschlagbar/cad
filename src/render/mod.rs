@@ -44,7 +44,7 @@ use pyronyx::vk::{
 use winit::{dpi::PhysicalPosition, window::Window};
 
 use crate::{
-    doc::{BodyId, Document, PickMode},
+    doc::{BodyId, Derived, Document, PickMode},
     kernel::Element,
     math::{Frustum, Vec3},
 };
@@ -125,6 +125,8 @@ fn check<T>(result: Result<T, vk::Error>, call: &str) -> Result<T, Lost> {
 pub struct Scene<'a> {
     pub camera: &'a OrbitCamera,
     pub doc: &'a Document,
+    /// The meshes of top booleans.
+    pub derived: &'a Derived,
     pub display: &'a Display,
     pub changes: SceneChanges,
     pub highlights: Highlights<'a>,
@@ -464,6 +466,7 @@ impl Renderer {
         self.bodies.update(
             &self.base,
             doc,
+            scene.derived,
             &camera.view(),
             scene.changes,
             scene.highlights,
@@ -681,9 +684,10 @@ impl Renderer {
         } = request;
         self.pick_answer = Some(picked.and_then(|picked| {
             let center = [pixel[0] as f64 + 0.5, pixel[1] as f64 + 0.5];
+            let (body, element) = self.bodies.instance_hit(picked.instance, picked.element)?;
             Some(Hit {
-                body: self.bodies.instance_body(picked.instance)?,
-                element: picked.element,
+                body,
+                element,
                 point: camera.unproject(viewport, center, picked.depth as f64)?,
             })
         }));
@@ -756,7 +760,7 @@ impl Renderer {
         }
         let mut hits: Vec<(BodyId, Element)> = found
             .into_iter()
-            .filter_map(|(instance, element)| Some((self.bodies.instance_body(instance)?, element)))
+            .filter_map(|(instance, element)| self.bodies.instance_hit(instance, element))
             .collect();
         hits.sort_unstable_by_key(|&(body, element)| (body, element_order(element)));
         Ok(hits)

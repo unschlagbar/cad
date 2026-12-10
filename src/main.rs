@@ -30,8 +30,8 @@ fn main() {
         }
     }
 
-    let event_loop = EventLoop::new().unwrap();
-    let mut app = app::App::new(bench, window);
+    let event_loop = EventLoop::with_user_event().build().unwrap();
+    let mut app = app::App::new(bench, window, event_loop.create_proxy());
     event_loop.run_app(&mut app).unwrap();
     if let Some(bench) = app.into_bench() {
         std::process::exit(bench.finish());

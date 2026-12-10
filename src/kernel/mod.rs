@@ -5,15 +5,10 @@
 // The kernel's booleans are their first callers outside the tests and the bench.
 #[cfg_attr(not(test), expect(dead_code))]
 pub mod boolean;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod bvh;
-#[cfg_attr(not(test), expect(dead_code))]
 mod cdt;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod inside;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod intersect;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod mesh_index;
 mod primitives;
 
@@ -21,7 +16,7 @@ pub use primitives::Shape;
 
 use std::collections::HashMap;
 
-use crate::math::Vec3;
+use crate::math::{Transform, Vec3};
 
 /// A closed triangle mesh. Points are shared between the triangles of all
 /// faces, so faces meet exactly.
@@ -51,31 +46,61 @@ pub struct Face {
 pub enum Surface {
     /// Through `origin`: a plane face can carry a sketch.
     Plane {
-        // Sketches on faces are its first readers outside the tests.
-        #[cfg_attr(not(test), expect(dead_code))]
         origin: Vec3,
         normal: Vec3,
     },
-    /// Around `axis` through `origin`.
+    /// A round cylinder around the local Z axis, placed by a transform
+    /// with `origin` its translation and `normals` the inverse transpose of
+    /// the rest (`Transform::normal_axes`): a scaled cylinder is elliptic.
     Cylinder {
         origin: Vec3,
-        axis: Vec3,
+        normals: [Vec3; 3],
     },
+    /// A sphere around the local origin, placed like a cylinder: a scaled
+    /// sphere is an ellipsoid.
     Sphere {
         center: Vec3,
+        normals: [Vec3; 3],
     },
 }
 
 impl Surface {
+    /// A cylinder or sphere in its own frame.
+    pub const UNPLACED: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+
     /// The outward unit normal at `p`, a point on the surface.
     pub fn normal_at(&self, p: Vec3) -> Vec3 {
+        // A point's local coordinates are its offset along each of `normals`,
+        // and the local normal maps to the world through them.
+        let local = |origin: Vec3, normals: [Vec3; 3], axes: usize| {
+            let d = p - origin;
+            normals[..axes].iter().fold(Vec3::ZERO, |n, &axis| n + axis * axis.dot(d))
+        };
         match *self {
             Surface::Plane { normal, .. } => normal,
-            Surface::Cylinder { origin, axis } => {
-                let d = p - origin;
-                (d - axis * d.dot(axis)).normalize()
-            }
-            Surface::Sphere { center } => (p - center).normalize(),
+            Surface::Cylinder { origin, normals } => local(origin, normals, 2).normalize(),
+            Surface::Sphere { center, normals } => local(center, normals, 3).normalize(),
+        }
+    }
+
+    /// The surface moved by `transform`.
+    pub fn placed(&self, transform: &Transform) -> Surface {
+        let matrix = transform.matrix();
+        let n = transform.normal_axes();
+        let normal = |v: Vec3| n[0] * v.x + n[1] * v.y + n[2] * v.z;
+        match *self {
+            Surface::Plane { origin, normal: v } => Surface::Plane {
+                origin: matrix.transform_point(origin),
+                normal: normal(v).normalize(),
+            },
+            Surface::Cylinder { origin, normals } => Surface::Cylinder {
+                origin: matrix.transform_point(origin),
+                normals: normals.map(normal),
+            },
+            Surface::Sphere { center, normals } => Surface::Sphere {
+                center: matrix.transform_point(center),
+                normals: normals.map(normal),
+            },
         }
     }
 }
@@ -187,6 +212,18 @@ impl Mesh {
 }
 
 impl Mesh {
+    /// The mesh moved by `transform`, its surfaces with it.
+    pub fn placed(&self, transform: &Transform) -> Mesh {
+        let matrix = transform.matrix();
+        Mesh {
+            points: self.points.iter().map(|&p| matrix.transform_point(p)).collect(),
+            triangles: self.triangles.clone(),
+            faces: self.faces.iter().map(|f| Face { surface: f.surface.placed(transform) }).collect(),
+            edges: self.edges.clone(),
+            vertices: self.vertices.clone(),
+        }
+    }
+
     /// The points of triangle `t`.
     pub fn corners(&self, t: u32) -> [Vec3; 3] {
         self.triangles[t as usize].points.map(|p| self.points[p as usize])

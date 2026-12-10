@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+use std::sync::atomic::AtomicBool;
 
 use super::Random;
 use crate::kernel::boolean::{Csg, Error, Op, Operand, boolean, evaluate};
@@ -9,42 +10,15 @@ use crate::kernel::mesh_index::MeshIndex;
 use crate::kernel::{Face, Mesh, Shape, Surface, Triangle};
 use crate::math::{Quat, Transform, Vec3};
 
-/// A mesh moved and turned, surfaces with it.
-fn place(mesh: &Mesh, transform: Transform) -> Mesh {
-    let m = transform.matrix();
-    let turn = |v: Vec3| m.transform_vector(v);
-    let points = mesh.points.iter().map(|&p| m.transform_point(p)).collect();
-    let faces = mesh
-        .faces
-        .iter()
-        .map(|f| Face {
-            surface: match f.surface {
-                Surface::Plane { origin, normal } => Surface::Plane {
-                    origin: m.transform_point(origin),
-                    normal: turn(normal),
-                },
-                Surface::Cylinder { origin, axis } => Surface::Cylinder {
-                    origin: m.transform_point(origin),
-                    axis: turn(axis),
-                },
-                Surface::Sphere { center } => Surface::Sphere {
-                    center: m.transform_point(center),
-                },
-            },
-        })
-        .collect();
-    Mesh::new(points, mesh.triangles.clone(), faces)
-}
-
 fn at(shape: Shape, x: f64, y: f64, z: f64) -> Mesh {
-    place(&shape.mesh(), Transform::at(Vec3::new(x, y, z)))
+    shape.mesh().placed(&Transform::at(Vec3::new(x, y, z)))
 }
 
 fn cube(edge: f64) -> Shape {
     Shape::Box { size: Vec3::ONE * edge }
 }
 
-fn volume(mesh: &Mesh) -> f64 {
+pub fn volume(mesh: &Mesh) -> f64 {
     mesh.triangles
         .iter()
         .map(|t| {
@@ -121,7 +95,7 @@ fn assert_planes_kept(mesh: &Mesh) {
 fn evaluate_meshes(meshes: &[&Mesh], csg: &Csg) -> Result<Mesh, Error> {
     let indices: Vec<MeshIndex> = meshes.iter().map(|mesh| MeshIndex::new(mesh)).collect();
     let operands: Vec<Operand> = meshes.iter().zip(&indices).map(|(&mesh, index)| Operand { mesh, index }).collect();
-    evaluate(&operands, csg)
+    evaluate(&operands, csg, &AtomicBool::new(false))
 }
 
 /// `boolean`, with the meshes' indices built here.
@@ -275,7 +249,7 @@ fn random_body(random: &mut Random) -> Mesh {
         rotation,
         scale: Vec3::ONE,
     };
-    place(&shape.mesh(), transform)
+    shape.mesh().placed(&transform)
 }
 
 /// Over random placements of boxes, cylinders and spheres: the volume of A
@@ -298,14 +272,11 @@ fn random_bodies_keep_volumes() {
 #[test]
 fn results_are_deterministic() {
     let a = at(Shape::Sphere { radius: 1.0 }, 0.0, 0.0, 0.0);
-    let b = place(
-        &Shape::Cylinder { radius: 0.4, height: 3.0 }.mesh(),
-        Transform {
-            translation: Vec3::new(0.3, 0.1, 0.0),
-            rotation: Quat::from_axis_angle(Vec3::X, 0.7),
-            scale: Vec3::ONE,
-        },
-    );
+    let b = Shape::Cylinder { radius: 0.4, height: 3.0 }.mesh().placed(&Transform {
+        translation: Vec3::new(0.3, 0.1, 0.0),
+        rotation: Quat::from_axis_angle(Vec3::X, 0.7),
+        scale: Vec3::ONE,
+    });
     let first = run(&a, &b, Op::Difference);
     let second = run(&a, &b, Op::Difference);
     assert_eq!(first.points, second.points);
@@ -337,7 +308,10 @@ fn fine_sphere(radius: f64, segments: u32) -> Mesh {
         }
     }
     let faces = vec![Face {
-        surface: Surface::Sphere { center: Vec3::ZERO },
+        surface: Surface::Sphere {
+            center: Vec3::ZERO,
+            normals: Surface::UNPLACED,
+        },
     }];
     Mesh::new(points, triangles, faces)
 }
@@ -367,4 +341,13 @@ fn hole_in_a_fine_mesh_timing() {
         result.triangles.len()
     );
     assert_closed(&result);
+}
+
+#[test]
+fn a_set_stop_flag_gives_up() {
+    let (a, b) = (at(cube(2.0), 0.0, 0.0, 0.0), at(cube(2.0), 1.0, 0.5, 0.25));
+    let (ia, ib) = (MeshIndex::new(&a), MeshIndex::new(&b));
+    let operands = [Operand { mesh: &a, index: &ia }, Operand { mesh: &b, index: &ib }];
+    let csg = Csg::union(Csg::Operand(0), Csg::Operand(1));
+    assert_eq!(evaluate(&operands, &csg, &AtomicBool::new(true)).err(), Some(Error::Stopped));
 }

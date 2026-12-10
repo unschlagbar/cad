@@ -1,10 +1,11 @@
-//! The document's bodies on the GPU. Each distinct shape has one mesh in a
-//! geometry page: shaded triangles, edge quads and vertex dots, each tagged
-//! with its face, edge or vertex. Each body has an instance, its model-view
-//! transform relative to the eye, computed in f64 and only then made f32, so
-//! large coordinates do not jitter. Bodies of one shape are drawn with one
-//! instanced draw per pipeline; the pick pass draws only the bodies near the
-//! cursor, one at a time.
+//! The document's top bodies on the GPU. Each distinct shape and each
+//! boolean's shown mesh has one mesh in a geometry page: shaded triangles,
+//! edge quads and vertex dots, each tagged with its face, edge or vertex.
+//! Each drawn body has an instance, its model-view transform relative to the
+//! eye, computed in f64 and only then made f32, so large coordinates do not
+//! jitter. A boolean without a shown mesh yet is drawn as its solids. Bodies
+//! of one mesh are drawn with one instanced draw per pipeline; the pick pass
+//! draws only the bodies near the cursor, one at a time.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,9 +21,9 @@ use super::{
     scene_pass,
 };
 use crate::{
-    doc::{BodyId, Document, Selected, Selection},
-    kernel::{Element, Mesh, Shape},
-    math::{Frustum, Mat4, Vec3},
+    doc::{BodyId, Derived, Document, Recipe, Selected, Selection},
+    kernel::{Element, Mesh},
+    math::{Frustum, Mat4, Transform, Vec3},
 };
 
 /// Bytes of a geometry page; a larger shape gets a page of its own.
@@ -190,13 +191,21 @@ impl Part {
     }
 }
 
-type ShapeKey = (u8, [u64; 3]);
+/// What a mesh on the GPU was made from: a shape's parameters, or a
+/// boolean's shown mesh by its generation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum MeshKey {
+    Shape((u8, [u64; 3])),
+    Derived(u64),
+}
 
-/// Where a shape's mesh lies in its page: byte offsets into the buffer.
+/// Where a mesh lies in its page: byte offsets into the buffer.
 #[derive(Clone, Copy)]
-struct ShapeMesh {
+struct GpuMesh {
     page: u64,
     buffer: vk::Buffer,
+    /// Bytes from `vertices` on.
+    size: u64,
     vertices: u64,
     indices: u64,
     edges: u64,
@@ -206,31 +215,45 @@ struct ShapeMesh {
     point_vertices: u32,
 }
 
-struct ShapeEntry {
-    mesh: ShapeMesh,
+struct MeshEntry {
+    mesh: GpuMesh,
     /// Per face, its indices; per edge, its edge vertices.
     faces: Vec<Range<u32>>,
     edges: Vec<Range<u32>>,
 }
 
-/// Holds shape meshes one after the other. It is freed once none is left;
-/// space of a single shape that went is not reused.
+/// Holds meshes in spans of its buffer, freed once none is left. The space
+/// a mesh frees is reused first fit: a boolean's mesh changes at every step
+/// of a drag.
 struct Page {
     id: u64,
     buffer: HostBuffer,
-    used: u64,
-    shapes: u32,
+    /// Free spans of bytes, sorted and never touching each other.
+    free: Vec<Range<u64>>,
+    meshes: u32,
 }
 
-/// The bodies of one shape: instances `first..first + count`.
+/// The bodies of one mesh: instances `first..first + count`.
 struct Group {
-    key: ShapeKey,
-    mesh: ShapeMesh,
+    key: MeshKey,
+    mesh: GpuMesh,
     first: u32,
     count: u32,
 }
 
-/// A shape's mesh as it goes to the GPU. Reused from shape to shape.
+/// What an instance draws.
+#[derive(Clone, Copy)]
+struct Drawn {
+    key: MeshKey,
+    /// A solid, drawn with its transform; else a boolean's mesh, which lies
+    /// in the world.
+    body: BodyId,
+    /// The top body it shows, and the index its first face has there.
+    top: BodyId,
+    first_face: u32,
+}
+
+/// A mesh as it goes to the GPU. Reused from mesh to mesh.
 #[derive(Default)]
 struct Encoded {
     vertices: Vec<MeshVertex>,
@@ -241,6 +264,8 @@ struct Encoded {
     edge_ranges: Vec<Range<u32>>,
     /// (point, face) to vertex: a point gets one vertex per face around it.
     vertex_of: HashMap<(u32, u32), u32>,
+    /// Triangle indices sorted by face.
+    by_face: Vec<u32>,
 }
 
 /// One pipeline per part of a mesh, for one pass.
@@ -256,16 +281,16 @@ pub struct Bodies {
     pick: Pipelines,
     pages: Vec<Page>,
     next_page: u64,
-    shapes: HashMap<ShapeKey, ShapeEntry>,
+    meshes: HashMap<MeshKey, MeshEntry>,
     encoded: Encoded,
     instances: HostBuffer,
     instance_data: Vec<Instance>,
-    /// Per instance: its body, and its bounding sphere in view space.
-    instance_bodies: Vec<BodyId>,
-    instance_of: HashMap<BodyId, u32>,
+    /// Per instance, grouped by mesh: what it draws, and its bounding sphere
+    /// in view space.
+    drawn: Vec<Drawn>,
     bounds: Vec<(Vec3, f64)>,
-    /// Indices into the document's bodies in instance order: grouped by shape.
-    order: Vec<u32>,
+    /// Per top body, its instances: one, or a boolean's solids in face order.
+    instances_of: HashMap<BodyId, Vec<u32>>,
     groups: Vec<Group>,
 }
 
@@ -296,30 +321,31 @@ impl Bodies {
             pick,
             pages: Vec::new(),
             next_page: 0,
-            shapes: HashMap::new(),
+            meshes: HashMap::new(),
             encoded: Encoded::default(),
             instances: HostBuffer::empty(BufferUsageFlags::VertexBuffer),
             instance_data: Vec::new(),
-            instance_bodies: Vec::new(),
-            instance_of: HashMap::new(),
+            drawn: Vec::new(),
             bounds: Vec::new(),
-            order: Vec::new(),
+            instances_of: HashMap::new(),
             groups: Vec::new(),
         }
     }
 
-    /// Brings the GPU data up to `doc` as seen from `view`. Runs after the
-    /// frame fence: the GPU is done with every buffer.
+    /// Brings the GPU data up to `doc` and the meshes `derived` shows, as
+    /// seen from `view`. Runs after the frame fence: the GPU is done with
+    /// every buffer.
     pub fn update(
         &mut self,
         base: &VkBase,
         doc: &Document,
+        derived: &Derived,
         view: &Mat4,
         changes: SceneChanges,
         highlights: Highlights,
     ) {
         if changes.geometry {
-            self.update_geometry(base, doc);
+            self.update_geometry(base, doc, derived);
         }
         if changes.geometry || changes.placement || changes.highlights {
             self.write_instances(base, doc, view, highlights);
@@ -332,56 +358,106 @@ impl Bodies {
         pages + self.instances.capacity()
     }
 
-    /// The body an instance of the last update draws.
-    pub fn instance_body(&self, instance: u32) -> Option<BodyId> {
-        self.instance_bodies.get(instance as usize).copied()
+    /// What a pick of `element` on `instance` of the last update hit: the
+    /// top body and its element. A solid drawn for its boolean answers only
+    /// for its faces, because its edges and vertices are not the boolean's.
+    pub fn instance_hit(&self, instance: u32, element: Element) -> Option<(BodyId, Element)> {
+        let drawn = self.drawn.get(instance as usize)?;
+        match element {
+            _ if drawn.body == drawn.top => Some((drawn.top, element)),
+            Element::Face(face) => Some((drawn.top, Element::Face(drawn.first_face + face))),
+            _ => None,
+        }
     }
 
-    fn update_geometry(&mut self, base: &VkBase, doc: &Document) {
-        let bodies = doc.bodies();
-        let live: HashSet<ShapeKey> = bodies.iter().map(|body| body.shape.key()).collect();
+    fn update_geometry(&mut self, base: &VkBase, doc: &Document, derived: &Derived) {
+        self.drawn.clear();
+        for top in doc.tops() {
+            match (&top.recipe, derived.shown(top.id)) {
+                (Recipe::Solid(solid), _) => self.drawn.push(Drawn {
+                    key: MeshKey::Shape(solid.shape.key()),
+                    body: top.id,
+                    top: top.id,
+                    first_face: 0,
+                }),
+                (Recipe::Boolean { .. }, Some(shown)) => self.drawn.push(Drawn {
+                    key: MeshKey::Derived(shown.generation),
+                    body: top.id,
+                    top: top.id,
+                    first_face: 0,
+                }),
+                (Recipe::Boolean { .. }, None) => {
+                    let mut first_face = 0;
+                    for id in doc.solids(top.id) {
+                        let shape = doc.solid(id).expect("a solid").shape;
+                        self.drawn.push(Drawn {
+                            key: MeshKey::Shape(shape.key()),
+                            body: id,
+                            top: top.id,
+                            first_face,
+                        });
+                        first_face += shape.element_counts()[0];
+                    }
+                }
+            }
+        }
+
+        let live: HashSet<MeshKey> = self.drawn.iter().map(|drawn| drawn.key).collect();
         let pages = &mut self.pages;
-        self.shapes.retain(|key, entry| {
+        self.meshes.retain(|key, entry| {
             let keep = live.contains(key);
             if !keep {
                 let page = pages.iter_mut().find(|page| page.id == entry.mesh.page);
-                page.unwrap().shapes -= 1;
+                let mesh = &entry.mesh;
+                page.unwrap().release(mesh.vertices..mesh.vertices + mesh.size);
             }
             keep
         });
         pages.retain_mut(|page| {
-            let keep = page.shapes > 0;
+            let keep = page.meshes > 0;
             if !keep {
                 page.buffer.destroy(&base.device);
             }
             keep
         });
-        for body in bodies {
-            let key = body.shape.key();
-            if !self.shapes.contains_key(&key) {
-                let entry = self.upload(base, &body.shape);
-                self.shapes.insert(key, entry);
+        for i in 0..self.drawn.len() {
+            let Drawn { key, body, .. } = self.drawn[i];
+            if self.meshes.contains_key(&key) {
+                continue;
             }
+            let entry = match key {
+                MeshKey::Shape(_) => {
+                    let shape = doc.solid(body).expect("a solid").shape;
+                    self.upload(base, &shape.mesh())
+                }
+                MeshKey::Derived(_) => {
+                    let shown = derived.shown(body).expect("a shown mesh");
+                    self.upload(base, &shown.mesh)
+                }
+            };
+            self.meshes.insert(key, entry);
         }
 
-        self.order.clear();
-        self.order.extend(0..bodies.len() as u32);
-        let key = |i: &u32| bodies[*i as usize].shape.key();
-        self.order.sort_unstable_by_key(key);
-        self.instance_bodies.clear();
-        self.instance_bodies
-            .extend(self.order.iter().map(|&i| bodies[i as usize].id));
-        self.instance_of.clear();
-        let instances = self.instance_bodies.iter().enumerate();
-        self.instance_of
-            .extend(instances.map(|(instance, &body)| (body, instance as u32)));
+        // Stable, so a boolean's solids keep their face order within a mesh.
+        self.drawn.sort_by_key(|drawn| drawn.key);
+        self.instances_of.clear();
+        for (instance, drawn) in self.drawn.iter().enumerate() {
+            self.instances_of
+                .entry(drawn.top)
+                .or_default()
+                .push(instance as u32);
+        }
+        let drawn = &self.drawn;
+        for instances in self.instances_of.values_mut() {
+            instances.sort_by_key(|&i| drawn[i as usize].first_face);
+        }
         self.groups.clear();
         let mut first = 0;
-        for run in self.order.chunk_by(|a, b| key(a) == key(b)) {
-            let key = key(&run[0]);
+        for run in self.drawn.chunk_by(|a, b| a.key == b.key) {
+            let key = run[0].key;
             self.groups.push(Group {
                 key,
-                mesh: self.shapes[&key].mesh,
+                mesh: self.meshes[&key].mesh,
                 first,
                 count: run.len() as u32,
             });
@@ -389,9 +465,9 @@ impl Bodies {
         }
     }
 
-    fn upload(&mut self, base: &VkBase, shape: &Shape) -> ShapeEntry {
+    fn upload(&mut self, base: &VkBase, mesh: &Mesh) -> MeshEntry {
         let encoded = &mut self.encoded;
-        encoded.encode(&shape.mesh());
+        encoded.encode(mesh);
         // `repr(C)` f32 and u32 data without padding.
         let parts = unsafe {
             [
@@ -403,38 +479,39 @@ impl Bodies {
         };
         let size: u64 = parts.iter().map(|part| part.len() as u64).sum();
 
-        let page = match self
+        let found = self
             .pages
             .iter_mut()
-            .position(|page| page.buffer.capacity() - page.used >= size)
-        {
-            Some(i) => &mut self.pages[i],
+            .find_map(|page| Some((page.take(size)?, page)));
+        let (mut at, page) = match found {
+            Some(found) => found,
             None => {
                 let usage = BufferUsageFlags::VertexBuffer | BufferUsageFlags::IndexBuffer;
                 let mut buffer = HostBuffer::empty(usage);
-                buffer.reserve(base, size.max(PAGE_SIZE));
+                let capacity = size.max(PAGE_SIZE);
+                buffer.reserve(base, capacity);
                 self.pages.push(Page {
                     id: self.next_page,
                     buffer,
-                    used: 0,
-                    shapes: 0,
+                    free: vec![size..capacity],
+                    meshes: 1,
                 });
                 self.next_page += 1;
-                self.pages.last_mut().unwrap()
+                (0, self.pages.last_mut().unwrap())
             }
         };
         let mut offsets = [0; 4];
         for (offset, part) in offsets.iter_mut().zip(parts) {
-            *offset = page.used;
-            page.buffer.write(page.used, part);
-            page.used += part.len() as u64;
+            *offset = at;
+            page.buffer.write(at, part);
+            at += part.len() as u64;
         }
-        page.shapes += 1;
         let [vertices, indices, edges, points] = offsets;
-        ShapeEntry {
-            mesh: ShapeMesh {
+        MeshEntry {
+            mesh: GpuMesh {
                 page: page.id,
                 buffer: page.buffer.buffer,
+                size,
                 vertices,
                 indices,
                 edges,
@@ -455,27 +532,28 @@ impl Bodies {
         view: &Mat4,
         highlights: Highlights,
     ) {
-        let bodies = doc.bodies();
-        assert_eq!(
-            self.order.len(),
-            bodies.len(),
-            "bodies changed without geometry"
-        );
         self.instance_data.clear();
         self.bounds.clear();
-        for &i in &self.order {
-            let body = &bodies[i as usize];
-            let transform = &body.transform;
+        for drawn in &self.drawn {
+            let (transform, sphere) = match drawn.key {
+                MeshKey::Shape(_) => {
+                    let solid = doc.solid(drawn.body).expect("bodies changed without geometry");
+                    (solid.transform, solid.bounding_sphere())
+                }
+                MeshKey::Derived(_) => {
+                    let sphere = doc.bounding_sphere(drawn.body);
+                    (Transform::IDENTITY, sphere.expect("bodies changed without geometry"))
+                }
+            };
             let model_view = *view * transform.matrix();
             self.instance_data.push(Instance {
                 axes: [0, 1, 2, 3].map(|c| model_view.axis(c).to_f32()),
                 normal: transform
                     .normal_axes()
                     .map(|n| view.transform_vector(n).to_f32()),
-                state: body_state(body.id, highlights),
+                state: body_state(drawn.top, highlights),
             });
-            self.bounds
-                .push((model_view.axis(3), body.bounding_sphere().1));
+            self.bounds.push((view.transform_point(sphere.0), sphere.1));
         }
         // `Instance` is f32 data without padding.
         let bytes = unsafe { as_bytes(&self.instance_data) };
@@ -571,7 +649,7 @@ impl Bodies {
         &self,
         cmd: vk::CommandBuffer,
         part: Part,
-        mesh: &ShapeMesh,
+        mesh: &GpuMesh,
         instances: Range<u32>,
     ) {
         match part {
@@ -581,27 +659,46 @@ impl Bodies {
         }
     }
 
-    /// Draws one element of a body, with the pipeline of its part bound.
+    /// Draws one element of a top body, with the pipeline of its part bound.
+    /// A face of a boolean drawn as its solids is drawn on its solid.
     fn draw_element(&self, cmd: vk::CommandBuffer, body: BodyId, element: Element) {
-        let Some(&instance) = self.instance_of.get(&body) else {
+        let Some(instances) = self.instances_of.get(&body) else {
             return;
         };
+        let (instance, element) = match element {
+            Element::Face(face) => {
+                let after = instances
+                    .partition_point(|&i| self.drawn[i as usize].first_face <= face);
+                let Some(&instance) = instances.get(after.wrapping_sub(1)) else {
+                    return;
+                };
+                let local = face - self.drawn[instance as usize].first_face;
+                (instance, Element::Face(local))
+            }
+            _ => match instances[..] {
+                [instance] => (instance, element),
+                _ => return,
+            },
+        };
         let group = self.group_of(instance);
-        let shape = &self.shapes[&group.key];
+        let entry = &self.meshes[&group.key];
         let one = instance..instance + 1;
         match element {
             Element::Face(face) => {
-                let range = shape.faces[face as usize].clone();
+                let Some(range) = entry.faces.get(face as usize) else {
+                    return;
+                };
                 bind_mesh(cmd, &group.mesh);
                 cmd.draw_indexed(range.len() as u32, 1, range.start, 0, instance);
             }
             Element::Edge(edge) => {
-                let range = shape.edges[edge as usize].clone();
-                self.draw_edges(cmd, &group.mesh, range, one);
+                if let Some(range) = entry.edges.get(edge as usize) {
+                    self.draw_edges(cmd, &group.mesh, range.clone(), one);
+                }
             }
             Element::Vertex(vertex) => {
                 let first = vertex * CORNERS.len() as u32;
-                let range = first..first + CORNERS.len() as u32;
+                let range = first..(first + CORNERS.len() as u32).min(group.mesh.point_vertices);
                 self.draw_points(cmd, &group.mesh, range, one);
             }
         }
@@ -617,7 +714,7 @@ impl Bodies {
         &self.groups[after - 1]
     }
 
-    fn draw_faces(&self, cmd: vk::CommandBuffer, mesh: &ShapeMesh, instances: Range<u32>) {
+    fn draw_faces(&self, cmd: vk::CommandBuffer, mesh: &GpuMesh, instances: Range<u32>) {
         bind_mesh(cmd, mesh);
         cmd.draw_indexed(
             mesh.index_count,
@@ -631,7 +728,7 @@ impl Bodies {
     fn draw_edges(
         &self,
         cmd: vk::CommandBuffer,
-        mesh: &ShapeMesh,
+        mesh: &GpuMesh,
         vertices: Range<u32>,
         instances: Range<u32>,
     ) {
@@ -650,7 +747,7 @@ impl Bodies {
     fn draw_points(
         &self,
         cmd: vk::CommandBuffer,
-        mesh: &ShapeMesh,
+        mesh: &GpuMesh,
         vertices: Range<u32>,
         instances: Range<u32>,
     ) {
@@ -693,7 +790,41 @@ fn body_state(body: BodyId, highlights: Highlights) -> u32 {
     selected | hovered
 }
 
-fn bind_mesh(cmd: vk::CommandBuffer, mesh: &ShapeMesh) {
+impl Page {
+    /// The start of `size` free bytes, now taken, if a span has them.
+    fn take(&mut self, size: u64) -> Option<u64> {
+        let i = self.free.iter().position(|span| span.end - span.start >= size)?;
+        let start = self.free[i].start;
+        self.free[i].start += size;
+        if self.free[i].is_empty() {
+            self.free.remove(i);
+        }
+        self.meshes += 1;
+        Some(start)
+    }
+
+    /// Gives a mesh's span back, joined with the free spans it touches.
+    fn release(&mut self, span: Range<u64>) {
+        self.meshes -= 1;
+        if span.is_empty() {
+            return;
+        }
+        let i = self.free.partition_point(|free| free.start < span.start);
+        let joins_before = i > 0 && self.free[i - 1].end == span.start;
+        let joins_after = self.free.get(i).is_some_and(|free| free.start == span.end);
+        match (joins_before, joins_after) {
+            (true, true) => {
+                self.free[i - 1].end = self.free[i].end;
+                self.free.remove(i);
+            }
+            (true, false) => self.free[i - 1].end = span.end,
+            (false, true) => self.free[i].start = span.start,
+            (false, false) => self.free.insert(i, span),
+        }
+    }
+}
+
+fn bind_mesh(cmd: vk::CommandBuffer, mesh: &GpuMesh) {
     cmd.bind_vertex_buffers(0, &[mesh.buffer], &[mesh.vertices]);
     cmd.bind_index_buffer(mesh.buffer, mesh.indices, vk::IndexType::Uint32);
 }
@@ -816,12 +947,16 @@ impl Encoded {
         self.faces.clear();
         self.edge_ranges.clear();
         self.vertex_of.clear();
+        self.by_face.clear();
+        self.by_face.extend(0..mesh.triangles.len() as u32);
+        self.by_face.sort_by_key(|&t| mesh.triangles[t as usize].face);
 
         // Triangles by face, so each face's indices are one range.
+        let mut triangles = self.by_face.iter().map(|&t| &mesh.triangles[t as usize]).peekable();
         for face in 0..mesh.faces.len() as u32 {
             let start = self.indices.len() as u32;
             let surface = mesh.faces[face as usize].surface;
-            for triangle in mesh.triangles.iter().filter(|t| t.face == face) {
+            while let Some(triangle) = triangles.next_if(|t| t.face == face) {
                 for point in triangle.points {
                     let next = self.vertices.len() as u32;
                     let vertex = *self.vertex_of.entry((point, face)).or_insert(next);
