@@ -17,10 +17,6 @@ fn shapes() -> [Shape; 3] {
     ]
 }
 
-fn corners(mesh: &Mesh, i: usize) -> [Vec3; 3] {
-    mesh.triangles[i].points.map(|p| mesh.points[p as usize])
-}
-
 /// Every side is used once in each direction, so the mesh is closed and
 /// consistently oriented.
 #[test]
@@ -46,7 +42,7 @@ fn primitives_face_outward() {
         let mesh = shape.mesh();
         let mut volume = 0.0;
         for (i, triangle) in mesh.triangles.iter().enumerate() {
-            let [a, b, c] = corners(&mesh, i);
+            let [a, b, c] = mesh.corners(i as u32);
             let normal = (b - a).cross(c - a);
             let center = (a + b + c) * (1.0 / 3.0);
             let surface = mesh.faces[triangle.face as usize].surface;
@@ -195,7 +191,10 @@ fn edge_chain_continues_through_two_edge_vertices() {
         t([1, 6, 2], 2),
     ];
     let plane = Face {
-        surface: Surface::Plane { normal: Vec3::Z },
+        surface: Surface::Plane {
+            origin: Vec3::ZERO,
+            normal: Vec3::Z,
+        },
     };
     let mesh = Mesh::new(points, triangles, vec![plane; 3]);
     assert_eq!(mesh.edges.len(), 2);

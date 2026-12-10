@@ -9,8 +9,8 @@
 //! second to settle, 5 s idle, a 2 s orbit with raw motion at 1000 Hz, UI
 //! frames (a hover sweep over the panel and panel toggles), then the scene:
 //! 1000 spheres of distinct radii added in one command (about 1M triangles,
-//! each sphere its own mesh), a second to settle, picks on a grid over the
-//! viewport, a box select over the whole viewport, and the same orbit over
+//! each sphere its own mesh), a second to settle, a search tree built over
+//! the scene's triangles, picks on a grid over the viewport, a box select over the whole viewport, and the same orbit over
 //! them. Times on screen
 //! come from the renderer's [`Shown`] reports, which arrive a frame or more
 //! after the frame was drawn.
@@ -32,8 +32,11 @@ use winit::{
 
 use super::{App, frame_stats::FrameSample, redraw::RedrawFlags, shortcuts::Action};
 use crate::{
-    doc::{Command, PickMode},
-    kernel::Shape,
+    doc::{Command, Document, PickMode},
+    kernel::{
+        Shape,
+        bvh::{Aabb, Bvh},
+    },
     math::{Transform, Vec3},
     render::{GpuTime, Renderer, Shown},
 };
@@ -136,6 +139,8 @@ pub struct Bench {
     scene_working_set: Option<u64>,
     /// GPU memory of the scene's meshes and instances.
     scene_render_data: Option<u64>,
+    /// A search tree over the scene's triangles: its build time in ms and its bytes.
+    scene_tree: Option<(f64, usize)>,
     /// Per pick, in ms: the main thread's time on it, and the time from
     /// asking to the answer. How many hit a body.
     picks: Vec<f64>,
@@ -174,6 +179,7 @@ impl Bench {
             scene_load: None,
             scene_working_set: None,
             scene_render_data: None,
+            scene_tree: None,
             picks: Vec::new(),
             pick_answers: Vec::new(),
             pick_hits: 0,
@@ -260,6 +266,7 @@ impl Bench {
                     .zip(self.private_working_set)
                     .map(|(scene, idle)| scene.saturating_sub(idle));
                 self.scene_render_data = app.renderer.as_ref().map(Renderer::scene_memory);
+                self.scene_tree = Some(scene_tree(&app.doc));
                 self.phase = Phase::Pick {
                     step: 0,
                     next: now,
@@ -752,6 +759,22 @@ impl Bench {
             )
             .watched(0.5),
             measure(
+                "scene_tree_ms",
+                "scene: search tree, build",
+                "ms",
+                self.scene_tree.map(|(ms, _)| ms),
+                Limit::None,
+            )
+            .watched(20.0),
+            measure(
+                "scene_tree_mb",
+                "scene: search tree, memory",
+                "MB",
+                self.scene_tree.map(|(_, bytes)| bytes as f64 / MB),
+                Limit::None,
+            )
+            .watched(0.5),
+            measure(
                 "pick_median_ms",
                 "scene: pick main thread, median",
                 "ms",
@@ -910,6 +933,25 @@ fn add_scene(app: &mut App) {
         })
         .collect();
     app.commit(Command::AddBodies(bodies));
+}
+
+/// Builds a search tree over every triangle of the document, placed: its
+/// build time in ms, without gathering the boxes, and its bytes.
+fn scene_tree(doc: &Document) -> (f64, usize) {
+    let mut boxes = Vec::new();
+    for body in doc.bodies() {
+        let mesh = body.shape.mesh();
+        let matrix = body.transform.matrix();
+        let points: Vec<Vec3> = mesh.points.iter().map(|&p| matrix.transform_point(p)).collect();
+        boxes.extend(
+            mesh.triangles
+                .iter()
+                .map(|t| Aabb::around(t.points.map(|i| points[i as usize]))),
+        );
+    }
+    let start = Instant::now();
+    let tree = Bvh::new(&boxes);
+    (ms(start.elapsed()), tree.memory())
 }
 
 fn ms(duration: Duration) -> f64 {

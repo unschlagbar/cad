@@ -148,7 +148,10 @@ fn cuboid(half: Vec3) -> Mesh {
             face,
         });
         faces.push(Face {
-            surface: Surface::Plane { normal },
+            surface: Surface::Plane {
+                origin: normal.scale_by(half),
+                normal,
+            },
         });
     }
     Mesh::new(points, triangles, faces)
@@ -199,10 +202,16 @@ fn cylinder(radius: f64, half_height: f64) -> Mesh {
             },
         },
         Face {
-            surface: Surface::Plane { normal: -Vec3::Z },
+            surface: Surface::Plane {
+                origin: Vec3::new(0.0, 0.0, -half_height),
+                normal: -Vec3::Z,
+            },
         },
         Face {
-            surface: Surface::Plane { normal: Vec3::Z },
+            surface: Surface::Plane {
+                origin: Vec3::new(0.0, 0.0, half_height),
+                normal: Vec3::Z,
+            },
         },
     ];
     Mesh::new(points, triangles, faces)

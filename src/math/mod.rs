@@ -1,6 +1,14 @@
 //! f64 vectors and matrices. Geometry is f64 everywhere; only what goes to the
 //! GPU is converted to f32.
 
+// The kernel's booleans are their first callers outside the tests.
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod expansion;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod interval;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod predicates;
+
 use std::ops::{Add, Mul, Neg, Sub};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

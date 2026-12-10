@@ -2,6 +2,19 @@
 //! surface, and the edges and vertices where faces meet. Knows nothing about
 //! the GPU or the UI.
 
+// The kernel's booleans are their first callers outside the tests and the bench.
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod boolean;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod bvh;
+#[cfg_attr(not(test), expect(dead_code))]
+mod cdt;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod inside;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod intersect;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod mesh_index;
 mod primitives;
 
 pub use primitives::Shape;
@@ -36,7 +49,11 @@ pub struct Face {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Surface {
+    /// Through `origin`: a plane face can carry a sketch.
     Plane {
+        // Sketches on faces are its first readers outside the tests.
+        #[cfg_attr(not(test), expect(dead_code))]
+        origin: Vec3,
         normal: Vec3,
     },
     /// Around `axis` through `origin`.
@@ -53,7 +70,7 @@ impl Surface {
     /// The outward unit normal at `p`, a point on the surface.
     pub fn normal_at(&self, p: Vec3) -> Vec3 {
         match *self {
-            Surface::Plane { normal } => normal,
+            Surface::Plane { normal, .. } => normal,
             Surface::Cylinder { origin, axis } => {
                 let d = p - origin;
                 (d - axis * d.dot(axis)).normalize()
@@ -93,22 +110,21 @@ impl Mesh {
     /// vertices: an edge runs where triangles of two faces meet, and a vertex
     /// sits where such a line ends, branches or changes to another face pair.
     pub fn new(points: Vec<Vec3>, triangles: Vec<Triangle>, faces: Vec<Face>) -> Self {
-        let mut sides: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        // Each triangle side by its points (the smaller in the high half), with its face.
+        let mut sides: Vec<(u64, u32)> = Vec::with_capacity(triangles.len() * 3);
         for triangle in &triangles {
             let [a, b, c] = triangle.points;
             for (p, q) in [(a, b), (b, c), (c, a)] {
-                sides
-                    .entry((p.min(q), p.max(q)))
-                    .or_default()
-                    .push(triangle.face);
+                sides.push(((u64::from(p.min(q)) << 32) | u64::from(p.max(q)), triangle.face));
             }
         }
+        sides.sort_unstable();
 
         // Segments where two faces meet, sorted by face pair, then points.
         let mut segments: Vec<([u32; 2], u32, u32)> = sides
-            .into_iter()
-            .filter_map(|((p, q), faces)| match faces[..] {
-                [f, g] if f != g => Some(([f.min(g), f.max(g)], p, q)),
+            .chunk_by(|x, y| x.0 == y.0)
+            .filter_map(|run| match *run {
+                [(key, f), (_, g)] if f != g => Some(([f.min(g), f.max(g)], (key >> 32) as u32, key as u32)),
                 _ => None,
             })
             .collect();
@@ -171,6 +187,11 @@ impl Mesh {
 }
 
 impl Mesh {
+    /// The points of triangle `t`.
+    pub fn corners(&self, t: u32) -> [Vec3; 3] {
+        self.triangles[t as usize].points.map(|p| self.points[p as usize])
+    }
+
     /// The points an element covers: a face's triangles' points, an edge's
     /// points, a vertex's point. Points shared by triangles come once per use.
     pub fn element_points(&self, element: Element) -> Vec<Vec3> {

@@ -2,12 +2,45 @@
 
 mod app;
 mod bench;
+mod boolean;
+mod bvh;
 mod doc;
+mod expansion;
+mod intersect;
 mod kernel;
 mod math;
+mod mesh_index;
 mod pacing;
+mod predicates;
 mod properties;
 mod render;
 mod selection;
 mod shortcuts;
 mod transform;
+
+use iron_oxide::rand::hash;
+
+use crate::math::Vec3;
+
+/// Deterministic values in `[-range, range)`.
+pub struct Random(pub u32);
+
+impl Random {
+    pub fn next(&mut self, range: f64) -> f64 {
+        self.0 += 1;
+        let high = hash(self.0) as u64;
+        self.0 += 1;
+        let low = hash(self.0) as u64;
+        let unit = ((high << 21) ^ low) as f64 / (1u64 << 53) as f64;
+        (unit * 2.0 - 1.0) * range
+    }
+
+    pub fn point(&mut self, range: f64) -> Vec3 {
+        Vec3::new(self.next(range), self.next(range), self.next(range))
+    }
+
+    pub fn integer(&mut self, range: i64) -> i64 {
+        self.next(range as f64).floor() as i64
+    }
+}
+
