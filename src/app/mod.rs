@@ -469,7 +469,7 @@ impl App {
     /// The mesh a body shows: its shape's, or its boolean's shown mesh.
     fn body_mesh(&self, id: BodyId) -> Option<Arc<Mesh>> {
         match self.doc.body(id)?.recipe {
-            Recipe::Solid(solid) => Some(Arc::new(solid.shape.mesh())),
+            Recipe::Solid(solid) => Some(Arc::new(solid.shape.mesh(self.doc.tolerance()))),
             Recipe::Boolean { .. } => Some(self.derived.shown(id)?.mesh.clone()),
         }
     }

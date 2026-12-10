@@ -213,7 +213,7 @@ impl Selection {
                     let points = match doc.body(id).map(|body| body.recipe) {
                         Some(Recipe::Solid(solid)) => {
                             let matrix = solid.transform.matrix();
-                            let local = solid.shape.mesh().element_points(element);
+                            let local = solid.shape.mesh(doc.tolerance()).element_points(element);
                             local.into_iter().map(|p| matrix.transform_point(p)).collect()
                         }
                         Some(Recipe::Boolean { .. }) => match derived.shown(id) {

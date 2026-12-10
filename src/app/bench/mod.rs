@@ -57,10 +57,14 @@ const SWEEP_STEPS: u32 = 30;
 const TOGGLES: u32 = 10;
 /// The scene: spheres on a cube grid of this many per side.
 const GRID: u32 = 10;
-const GRID_SPACING: f64 = 0.5;
-const SPHERE_RADIUS: f64 = 0.15;
-/// Added to the radius per sphere, so no two share a mesh.
-const RADIUS_STEP: f64 = 5e-5;
+const GRID_SPACING: f64 = 0.5 * SCENE_SCALE;
+const SPHERE_RADIUS: f64 = 0.15 * SCENE_SCALE;
+/// Added to the radius per sphere, so no two share a mesh. Every sphere
+/// gets 32 segments at the default tolerance: 960 triangles.
+const RADIUS_STEP: f64 = 3e-5;
+/// The scene's size against the view the bench starts with, whose camera
+/// moves away by as much, so the image is that of spheres of radius 0.15.
+const SCENE_SCALE: f64 = 1.0 / 0.15;
 /// Picks on a grid of this many columns and rows, one after the other.
 const PICK_GRID: (u32, u32) = (10, 5);
 const PICK_INTERVAL: Duration = Duration::from_millis(10);
@@ -933,6 +937,9 @@ fn add_scene(app: &mut App) {
         })
         .collect();
     app.commit(Command::AddBodies(bodies));
+    app.camera.target = app.camera.target * SCENE_SCALE;
+    app.camera.distance *= SCENE_SCALE;
+    app.redraw.mark(RedrawFlags::CAMERA);
 }
 
 /// Builds a search tree over every triangle of the document, placed: its
@@ -940,7 +947,7 @@ fn add_scene(app: &mut App) {
 fn scene_tree(doc: &Document) -> (f64, usize) {
     let mut boxes = Vec::new();
     for solid in doc.bodies().iter().filter_map(|body| body.solid()) {
-        let mesh = solid.shape.mesh();
+        let mesh = solid.shape.mesh(doc.tolerance());
         let matrix = solid.transform.matrix();
         let points: Vec<Vec3> = mesh.points.iter().map(|&p| matrix.transform_point(p)).collect();
         boxes.extend(

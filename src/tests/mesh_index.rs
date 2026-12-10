@@ -1,5 +1,5 @@
 use crate::kernel::mesh_index::MeshIndex;
-use crate::kernel::{Face, Mesh, Shape, Surface, Triangle};
+use crate::kernel::{DEFAULT_TOLERANCE, Face, Mesh, Shape, Surface, Triangle};
 use crate::math::Vec3;
 
 /// Each edge's neighbour runs the same two points the other way and names
@@ -29,7 +29,7 @@ fn neighbours_of_primitives() {
         },
         Shape::Sphere { radius: 2.0 },
     ] {
-        assert_neighbours(&shape.mesh());
+        assert_neighbours(&shape.mesh(DEFAULT_TOLERANCE));
     }
 }
 

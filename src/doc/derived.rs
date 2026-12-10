@@ -61,6 +61,7 @@ struct Job {
     body: BodyId,
     key: Key,
     solids: Vec<(Key, Solid)>,
+    tolerance: f64,
     csg: Csg,
     stop: Arc<AtomicBool>,
 }
@@ -207,6 +208,7 @@ impl Derived {
                 body: id,
                 key,
                 solids,
+                tolerance: doc.tolerance(),
                 csg,
                 stop,
             };
@@ -298,7 +300,7 @@ impl Shared {
             if job.stop.load(Ordering::Relaxed) {
                 continue;
             }
-            let placed: Vec<Arc<Placed>> = job.solids.iter().map(|(key, solid)| self.placed(key, solid)).collect();
+            let placed: Vec<Arc<Placed>> = job.solids.iter().map(|(key, solid)| self.placed(key, solid, job.tolerance)).collect();
             let operands: Vec<Operand> = placed
                 .iter()
                 .map(|p| Operand {
@@ -319,11 +321,11 @@ impl Shared {
     }
 
     /// A solid in the world with its index, from the cache or made now.
-    fn placed(&self, key: &Key, solid: &Solid) -> Arc<Placed> {
+    fn placed(&self, key: &Key, solid: &Solid, tolerance: f64) -> Arc<Placed> {
         if let Some(placed) = self.solids.lock().unwrap().get(key) {
             return placed.clone();
         }
-        let mesh = solid.shape.mesh().placed(&solid.transform);
+        let mesh = solid.shape.mesh(tolerance).placed(&solid.transform);
         let index = MeshIndex::new(&mesh);
         let placed = Arc::new(Placed { mesh, index });
         self.solids.lock().unwrap().insert(key.clone(), placed.clone());
@@ -337,7 +339,7 @@ fn recipe(doc: &Document, id: BodyId) -> (Key, Csg, Vec<(Key, Solid)>) {
     fn build(doc: &Document, id: BodyId, key: &mut Key, solids: &mut Vec<(Key, Solid)>) -> Csg {
         match doc.body(id).expect("a body of the recipe").recipe {
             Recipe::Solid(solid) => {
-                let own = solid_key(&solid);
+                let own = solid_key(&solid, doc.tolerance());
                 key.extend(&own);
                 solids.push((own, solid));
                 Csg::Operand(solids.len() - 1)
@@ -358,13 +360,15 @@ fn recipe(doc: &Document, id: BodyId) -> (Key, Csg, Vec<(Key, Solid)>) {
     (key, csg, solids)
 }
 
-fn solid_key(solid: &Solid) -> Key {
+/// A solid's key: its shape, its mesh's tolerance and its transform.
+fn solid_key(solid: &Solid, tolerance: f64) -> Key {
     let (kind, parameters) = solid.shape.key();
     let t = &solid.transform;
     let numbers = [t.translation.to_array(), t.scale.to_array()].concat();
     let rotation = [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w];
     let mut key = vec![0, u64::from(kind)];
     key.extend(parameters);
+    key.push(tolerance.to_bits());
     key.extend(numbers.iter().chain(&rotation).map(|x| x.to_bits()));
     key
 }

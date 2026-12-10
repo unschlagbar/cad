@@ -12,7 +12,7 @@ pub mod intersect;
 pub mod mesh_index;
 mod primitives;
 
-pub use primitives::Shape;
+pub use primitives::{DEFAULT_TOLERANCE, Shape};
 
 use std::collections::HashMap;
 

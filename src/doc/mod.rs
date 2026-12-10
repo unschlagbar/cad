@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 pub use crate::kernel::boolean::Op;
-use crate::kernel::Shape;
+use crate::kernel::{DEFAULT_TOLERANCE, Shape};
 use crate::math::{Transform, Vec3, bounding_sphere};
 
 /// Names a body for the document's whole life: an id is never given out twice,
@@ -110,6 +110,8 @@ pub struct Document {
     /// Each operand's boolean.
     owners: HashMap<BodyId, BodyId>,
     next_id: u64,
+    /// How far a curved surface's mesh may lie from it, in model units.
+    tolerance: f64,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// The inverse of the first preview since the last commit or cancel: it
@@ -131,10 +133,16 @@ impl Document {
             bodies: Vec::new(),
             owners: HashMap::new(),
             next_id: 0,
+            tolerance: DEFAULT_TOLERANCE,
             undo: Vec::new(),
             redo: Vec::new(),
             preview: None,
         }
+    }
+
+    /// The chord tolerance of curved surfaces' meshes (`Shape::mesh`).
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
     }
 
     pub fn bodies(&self) -> &[Body] {

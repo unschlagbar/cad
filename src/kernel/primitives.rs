@@ -3,10 +3,10 @@ use std::{f64::consts::TAU, sync::OnceLock};
 use super::{Face, Mesh, Surface, Triangle};
 use crate::math::Vec3;
 
-/// Segments around a cylinder and a sphere.
-const SEGMENTS: u32 = 32;
-/// Rings of a sphere from pole to pole.
-const RINGS: u32 = 16;
+/// The chord tolerance a document starts with, in model units (mm).
+pub const DEFAULT_TOLERANCE: f64 = 0.01;
+/// Most segments around a curved surface, whatever the tolerance.
+const MAX_SEGMENTS: u32 = 1024;
 
 /// Face names, in face order: where each face comes from, the same for any
 /// parameters.
@@ -101,22 +101,54 @@ impl Shape {
     }
 
     /// How many faces, edges and vertices its mesh has: the same for every
-    /// shape of a kind, so each kind's are counted once.
+    /// shape of a kind at any tolerance, so each kind's are counted once.
     pub fn element_counts(&self) -> [u32; 3] {
         static COUNTS: [OnceLock<[u32; 3]>; 3] = [const { OnceLock::new() }; 3];
         *COUNTS[self.key().0 as usize].get_or_init(|| {
-            let mesh = self.mesh();
+            let mesh = self.mesh(DEFAULT_TOLERANCE);
             [mesh.faces.len(), mesh.edges.len(), mesh.vertices.len()].map(|n| n as u32)
         })
     }
 
-    pub fn mesh(&self) -> Mesh {
+    /// Its mesh, curved surfaces subdivided so that no point of the mesh
+    /// lies farther than `tolerance` from the surface, up to `MAX_SEGMENTS`
+    /// around, which wins over the tolerance (a sphere of radius 100 at
+    /// 0.001 still meets it). The points depend
+    /// only on the parameters and the tolerance, so equal surfaces of two
+    /// bodies in the same place get the same points.
+    pub fn mesh(&self, tolerance: f64) -> Mesh {
         match *self {
             Shape::Box { size } => cuboid(size * 0.5),
-            Shape::Cylinder { radius, height } => cylinder(radius, height / 2.0),
-            Shape::Sphere { radius } => sphere(radius),
+            Shape::Cylinder { radius, height } => cylinder(radius, height / 2.0, tolerance),
+            Shape::Sphere { radius } => sphere(radius, tolerance),
         }
     }
+}
+
+/// Segments around a full turn in steps of at most `step` radians.
+fn turn_segments(step: f64) -> u32 {
+    let segments = (TAU / step).ceil();
+    if segments.is_nan() {
+        return 3;
+    }
+    (segments as u32).clamp(3, MAX_SEGMENTS)
+}
+
+/// A circle's segments: a chord's middle lies `radius (1 - cos(step / 2))`
+/// inside it.
+fn circle_segments(radius: f64, tolerance: f64) -> u32 {
+    let t = (tolerance / radius).min(1.0);
+    turn_segments(2.0 * (1.0 - t).acos())
+}
+
+/// A sphere's segments around, and its rings, in steps of at most the
+/// same angle. A triangle of a step's square is at most `radius * step /
+/// sqrt(2)` around its circumcentre, which lies `radius - sqrt(radius² -
+/// that²)` inside the sphere.
+fn sphere_segments(radius: f64, tolerance: f64) -> (u32, u32) {
+    let t = (tolerance / radius).min(1.0);
+    let around = turn_segments((2.0 * t * (2.0 - t)).sqrt());
+    (around, around.div_ceil(2).max(2))
 }
 
 fn cuboid(half: Vec3) -> Mesh {
@@ -157,13 +189,14 @@ fn cuboid(half: Vec3) -> Mesh {
     Mesh::new(points, triangles, faces)
 }
 
-fn cylinder(radius: f64, half_height: f64) -> Mesh {
+fn cylinder(radius: f64, half_height: f64, tolerance: f64) -> Mesh {
     const SIDE: u32 = 0;
     const BOTTOM: u32 = 1;
     const TOP: u32 = 2;
+    let segments = circle_segments(radius, tolerance);
     let ring = |z: f64| {
-        (0..SEGMENTS).map(move |i| {
-            let (sin, cos) = (TAU * i as f64 / SEGMENTS as f64).sin_cos();
+        (0..segments).map(move |i| {
+            let (sin, cos) = (TAU * i as f64 / segments as f64).sin_cos();
             Vec3::new(radius * cos, radius * sin, z)
         })
     };
@@ -174,9 +207,9 @@ fn cylinder(radius: f64, half_height: f64) -> Mesh {
     let top_center = bottom_center + 1;
 
     let mut triangles = Vec::new();
-    for i in 0..SEGMENTS {
-        let j = (i + 1) % SEGMENTS;
-        let (b0, b1, t0, t1) = (i, j, SEGMENTS + i, SEGMENTS + j);
+    for i in 0..segments {
+        let j = (i + 1) % segments;
+        let (b0, b1, t0, t1) = (i, j, segments + i, segments + j);
         triangles.push(Triangle {
             points: [b0, b1, t1],
             face: SIDE,
@@ -218,28 +251,29 @@ fn cylinder(radius: f64, half_height: f64) -> Mesh {
 }
 
 /// A UV sphere with a single point at each pole.
-fn sphere(radius: f64) -> Mesh {
+fn sphere(radius: f64, tolerance: f64) -> Mesh {
+    let (segments, rings) = sphere_segments(radius, tolerance);
     let mut points = vec![Vec3::new(0.0, 0.0, -radius), Vec3::new(0.0, 0.0, radius)];
-    for ring in 1..RINGS {
-        let (sin_polar, cos_polar) = (TAU / 2.0 * ring as f64 / RINGS as f64).sin_cos();
-        for i in 0..SEGMENTS {
-            let (sin, cos) = (TAU * i as f64 / SEGMENTS as f64).sin_cos();
+    for ring in 1..rings {
+        let (sin_polar, cos_polar) = (TAU / 2.0 * ring as f64 / rings as f64).sin_cos();
+        for i in 0..segments {
+            let (sin, cos) = (TAU * i as f64 / segments as f64).sin_cos();
             points.push(Vec3::new(sin_polar * cos, sin_polar * sin, -cos_polar) * radius);
         }
     }
-    let at = |ring: u32, i: u32| 2 + (ring - 1) * SEGMENTS + i % SEGMENTS;
+    let at = |ring: u32, i: u32| 2 + (ring - 1) * segments + i % segments;
 
     let mut triangles = Vec::new();
     let mut push = |points| triangles.push(Triangle { points, face: 0 });
-    for i in 0..SEGMENTS {
+    for i in 0..segments {
         push([0, at(1, i + 1), at(1, i)]);
-        for ring in 1..RINGS - 1 {
+        for ring in 1..rings - 1 {
             let (a, b) = (at(ring, i), at(ring, i + 1));
             let (c, d) = (at(ring + 1, i), at(ring + 1, i + 1));
             push([a, b, d]);
             push([a, d, c]);
         }
-        push([1, at(RINGS - 1, i), at(RINGS - 1, i + 1)]);
+        push([1, at(rings - 1, i), at(rings - 1, i + 1)]);
     }
     let faces = vec![Face {
         surface: Surface::Sphere {

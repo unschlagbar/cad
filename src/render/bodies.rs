@@ -191,11 +191,12 @@ impl Part {
     }
 }
 
-/// What a mesh on the GPU was made from: a shape's parameters, or a
-/// boolean's shown mesh by its generation.
+/// What a mesh on the GPU was made from: a shape's parameters at a
+/// tolerance, or a boolean's shown mesh by its generation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum MeshKey {
-    Shape((u8, [u64; 3])),
+    /// The shape's key and its tolerance's bits.
+    Shape((u8, [u64; 3]), u64),
     Derived(u64),
 }
 
@@ -372,10 +373,11 @@ impl Bodies {
 
     fn update_geometry(&mut self, base: &VkBase, doc: &Document, derived: &Derived) {
         self.drawn.clear();
+        let tolerance = doc.tolerance().to_bits();
         for top in doc.tops() {
             match (&top.recipe, derived.shown(top.id)) {
                 (Recipe::Solid(solid), _) => self.drawn.push(Drawn {
-                    key: MeshKey::Shape(solid.shape.key()),
+                    key: MeshKey::Shape(solid.shape.key(), tolerance),
                     body: top.id,
                     top: top.id,
                     first_face: 0,
@@ -391,7 +393,7 @@ impl Bodies {
                     for id in doc.solids(top.id) {
                         let shape = doc.solid(id).expect("a solid").shape;
                         self.drawn.push(Drawn {
-                            key: MeshKey::Shape(shape.key()),
+                            key: MeshKey::Shape(shape.key(), tolerance),
                             body: id,
                             top: top.id,
                             first_face,
@@ -426,9 +428,9 @@ impl Bodies {
                 continue;
             }
             let entry = match key {
-                MeshKey::Shape(_) => {
+                MeshKey::Shape(..) => {
                     let shape = doc.solid(body).expect("a solid").shape;
-                    self.upload(base, &shape.mesh())
+                    self.upload(base, &shape.mesh(doc.tolerance()))
                 }
                 MeshKey::Derived(_) => {
                     let shown = derived.shown(body).expect("a shown mesh");
@@ -536,7 +538,7 @@ impl Bodies {
         self.bounds.clear();
         for drawn in &self.drawn {
             let (transform, sphere) = match drawn.key {
-                MeshKey::Shape(_) => {
+                MeshKey::Shape(..) => {
                     let solid = doc.solid(drawn.body).expect("bodies changed without geometry");
                     (solid.transform, solid.bounding_sphere())
                 }

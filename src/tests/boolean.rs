@@ -7,11 +7,11 @@ use crate::kernel::boolean::{Csg, Error, Op, Operand, boolean, evaluate};
 use crate::kernel::bvh::{Aabb, Bvh};
 use crate::kernel::intersect::intersect;
 use crate::kernel::mesh_index::MeshIndex;
-use crate::kernel::{Face, Mesh, Shape, Surface, Triangle};
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface, Triangle};
 use crate::math::{Quat, Transform, Vec3};
 
 fn at(shape: Shape, x: f64, y: f64, z: f64) -> Mesh {
-    shape.mesh().placed(&Transform::at(Vec3::new(x, y, z)))
+    shape.mesh(DEFAULT_TOLERANCE).placed(&Transform::at(Vec3::new(x, y, z)))
 }
 
 fn cube(edge: f64) -> Shape {
@@ -128,13 +128,20 @@ fn overlapping_boxes() {
     assert!(close(volume(&run(&b, &a, Op::Difference)), 8.0 - common));
 }
 
+/// The area of a cylinder mesh's cross-section: a polygon of as many sides
+/// as its side has segments.
+fn cross_section(cylinder: &Mesh, radius: f64) -> f64 {
+    let n = (cylinder.triangles.iter().filter(|t| t.face == 0).count() / 2) as f64;
+    n / 2.0 * radius * radius * (TAU / n).sin()
+}
+
 #[test]
 fn hole_through_a_box() {
     let block = at(cube(2.0), 0.0, 0.0, 0.0);
-    let (radius, n) = (0.5, 32.0);
+    let radius = 0.5;
     let pin = at(Shape::Cylinder { radius, height: 4.0 }, 0.1, 0.2, 0.0);
     let hole = run(&block, &pin, Op::Difference);
-    let polygon = n / 2.0 * radius * radius * (TAU / n).sin();
+    let polygon = cross_section(&pin, radius);
     assert!(close(volume(&hole), 8.0 - 2.0 * polygon));
     // The hole's wall is the cylinder's side, a face of the second operand.
     let side = block.faces.len() as u32;
@@ -192,7 +199,7 @@ fn pin_in_a_hole_of_its_size() {
     let half = at(Shape::Cylinder { radius: 0.5, height: 1.0 }, 0.0, 0.0, -0.5);
     let [b, l, s] = [0, 1, 2].map(Csg::Operand);
     let partly = check(evaluate_meshes(&[&block, &long, &half], &Csg::union(Csg::difference(b, l), s)).unwrap());
-    let polygon = 16.0 * 0.25 * (TAU / 32.0).sin();
+    let polygon = cross_section(&long, 0.5);
     assert!(close(volume(&partly), 8.0 - polygon));
 }
 
@@ -249,7 +256,7 @@ fn random_body(random: &mut Random) -> Mesh {
         rotation,
         scale: Vec3::ONE,
     };
-    shape.mesh().placed(&transform)
+    shape.mesh(DEFAULT_TOLERANCE).placed(&transform)
 }
 
 /// Over random placements of boxes, cylinders and spheres: the volume of A
@@ -272,7 +279,7 @@ fn random_bodies_keep_volumes() {
 #[test]
 fn results_are_deterministic() {
     let a = at(Shape::Sphere { radius: 1.0 }, 0.0, 0.0, 0.0);
-    let b = Shape::Cylinder { radius: 0.4, height: 3.0 }.mesh().placed(&Transform {
+    let b = Shape::Cylinder { radius: 0.4, height: 3.0 }.mesh(DEFAULT_TOLERANCE).placed(&Transform {
         translation: Vec3::new(0.3, 0.1, 0.0),
         rotation: Quat::from_axis_angle(Vec3::X, 0.7),
         scale: Vec3::ONE,
@@ -284,42 +291,11 @@ fn results_are_deterministic() {
     assert_eq!(ids(&first), ids(&second));
 }
 
-/// A UV sphere of about `2 * segments^2 / 2` triangles.
-fn fine_sphere(radius: f64, segments: u32) -> Mesh {
-    let rings = segments / 2;
-    let mut points = vec![Vec3::new(0.0, 0.0, -radius), Vec3::new(0.0, 0.0, radius)];
-    for ring in 1..rings {
-        let (sin_p, cos_p) = (TAU / 2.0 * ring as f64 / rings as f64).sin_cos();
-        for s in 0..segments {
-            let (sin_a, cos_a) = (TAU * s as f64 / segments as f64).sin_cos();
-            points.push(Vec3::new(radius * sin_p * cos_a, radius * sin_p * sin_a, -radius * cos_p));
-        }
-    }
-    let at = |ring: u32, s: u32| 2 + (ring - 1) * segments + s % segments;
-    let mut triangles = Vec::new();
-    let t = |points| Triangle { points, face: 0 };
-    for s in 0..segments {
-        triangles.push(t([0, at(1, s + 1), at(1, s)]));
-        triangles.push(t([1, at(rings - 1, s), at(rings - 1, s + 1)]));
-        for ring in 1..rings - 1 {
-            let [a, b, c, d] = [at(ring, s), at(ring, s + 1), at(ring + 1, s + 1), at(ring + 1, s)];
-            triangles.push(t([a, b, c]));
-            triangles.push(t([a, c, d]));
-        }
-    }
-    let faces = vec![Face {
-        surface: Surface::Sphere {
-            center: Vec3::ZERO,
-            normals: Surface::UNPLACED,
-        },
-    }];
-    Mesh::new(points, triangles, faces)
-}
-
 /// The budget's case: a hole drilled into a mesh of 100,000 triangles.
 #[test]
 fn hole_in_a_fine_mesh_timing() {
-    let target = fine_sphere(20.0, 316);
+    // 315 segments around: 98,280 triangles.
+    let target = Shape::Sphere { radius: 20.0 }.mesh(0.002);
     let drill = at(Shape::Cylinder { radius: 2.5, height: 60.0 }, 3.0, 1.0, 0.0);
     let start = std::time::Instant::now();
     let index = MeshIndex::new(&target);
