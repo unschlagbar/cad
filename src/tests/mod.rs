@@ -17,6 +17,7 @@ mod predicates;
 mod properties;
 mod render;
 mod selection;
+mod self_intersect;
 mod shortcuts;
 mod transform;
 

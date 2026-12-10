@@ -126,12 +126,12 @@ impl Source {
         }
     }
 
-    /// Whether booleans can take it: a shape always, an import when it is
-    /// closed and consistently oriented.
-    pub fn closed(&self) -> bool {
+    /// Whether booleans can take it: a shape always, an import when it
+    /// bounds a solid (`Report::solid`).
+    pub fn solid(&self) -> bool {
         match self {
             Source::Shape(_) => true,
-            Source::Import(import) => import.report.closed(),
+            Source::Import(import) => import.report.solid(),
         }
     }
 }

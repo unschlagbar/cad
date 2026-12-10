@@ -38,6 +38,11 @@ impl Aabb {
         (0..3).all(|k| self.min[k] <= other.max[k] && other.min[k] <= self.max[k])
     }
 
+    /// Whether `other` lies wholly inside this box.
+    pub fn holds(&self, other: &Self) -> bool {
+        (0..3).all(|k| self.min[k] <= other.min[k] && other.max[k] <= self.max[k])
+    }
+
     pub fn union(&self, other: &Self) -> Self {
         Self {
             min: [0, 1, 2].map(|k| self.min[k].min(other.min[k])),
@@ -106,37 +111,8 @@ impl Bvh {
                 index: i as u32,
             })
             .collect();
-        let mut nodes = Vec::with_capacity(2 * boxes.len() / LEAF + 1);
-        // (start, end, parent whose second child this is)
-        let mut tasks = vec![(0, boxes.len(), None::<usize>)];
-        while let Some((start, end, parent)) = tasks.pop() {
-            let index = nodes.len();
-            if let Some(parent) = parent {
-                let parent: &mut Node = &mut nodes[parent];
-                parent.index = index as u32;
-            }
-            let run = &mut items[start..end];
-            let (bounds, centers) = run.iter().fold((Aabb::EMPTY, Aabb::EMPTY), |(b, c), item| {
-                (b.union(&item.bounds), c.union(&item.bounds.center2()))
-            });
-            match (run.len() > LEAF).then(|| split(run, &centers)) {
-                Some(mid) => {
-                    nodes.push(Node {
-                        bounds,
-                        index: 0,
-                        count: 0,
-                    });
-                    // The first child is built next, so it lands right after this node.
-                    tasks.push((start + mid, end, Some(index)));
-                    tasks.push((start, start + mid, None));
-                }
-                None => nodes.push(Node {
-                    bounds,
-                    index: start as u32,
-                    count: run.len() as u32,
-                }),
-            }
-        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let mut nodes = build(&mut items, 0, threads.next_power_of_two().ilog2() + 1);
         nodes.shrink_to_fit();
         // Collected from a borrow: an in-place collect would keep the items' larger allocation.
         let items = items.iter().map(|item| item.index).collect();
@@ -202,6 +178,78 @@ impl Bvh {
         let start = node.index as usize;
         (node.count > 0).then(|| &self.items[start..start + node.count as usize])
     }
+}
+
+/// Runs with fewer items than this are built on one thread.
+const PARALLEL_ITEMS: usize = 1 << 14;
+
+/// The nodes over `run`, which starts at slot `start` of the items; an
+/// inner node's second child counts from the first node returned. The two
+/// halves of a split are built on their own threads `parallel` levels deep.
+fn build(run: &mut [Item], start: usize, parallel: u32) -> Vec<Node> {
+    if parallel == 0 || run.len() < PARALLEL_ITEMS {
+        return build_serial(run, start);
+    }
+    let (bounds, centers) = extent(run);
+    let mid = split(run, &centers);
+    let (first, second) = run.split_at_mut(mid);
+    let (first, second) = std::thread::scope(|scope| {
+        let second = scope.spawn(|| build(second, start + mid, parallel - 1));
+        (build(first, start, parallel - 1), second.join().unwrap())
+    });
+    let mut nodes = Vec::with_capacity(1 + first.len() + second.len());
+    nodes.push(Node {
+        bounds,
+        index: (1 + first.len()) as u32,
+        count: 0,
+    });
+    for (offset, part) in [(1, first), (nodes[0].index, second)] {
+        nodes.extend(part.into_iter().map(|node| match node.count {
+            0 => Node { index: node.index + offset, ..node },
+            _ => node,
+        }));
+    }
+    nodes
+}
+
+fn build_serial(run: &mut [Item], start: usize) -> Vec<Node> {
+    let mut nodes = Vec::with_capacity(2 * run.len() / LEAF + 1);
+    // (start, end, parent whose second child this is), within `run`
+    let mut tasks = vec![(0, run.len(), None::<usize>)];
+    while let Some((first, end, parent)) = tasks.pop() {
+        let index = nodes.len();
+        if let Some(parent) = parent {
+            let parent: &mut Node = &mut nodes[parent];
+            parent.index = index as u32;
+        }
+        let part = &mut run[first..end];
+        let (bounds, centers) = extent(part);
+        match (part.len() > LEAF).then(|| split(part, &centers)) {
+            Some(mid) => {
+                nodes.push(Node {
+                    bounds,
+                    index: 0,
+                    count: 0,
+                });
+                // The first child is built next, so it lands right after this node.
+                tasks.push((first + mid, end, Some(index)));
+                tasks.push((first, first + mid, None));
+            }
+            None => nodes.push(Node {
+                bounds,
+                index: (start + first) as u32,
+                count: part.len() as u32,
+            }),
+        }
+    }
+    nodes
+}
+
+/// The box around the items, and the box around their centres.
+fn extent(run: &[Item]) -> (Aabb, Aabb) {
+    run.iter().fold((Aabb::EMPTY, Aabb::EMPTY), |(b, c), item| {
+        (b.union(&item.bounds), c.union(&item.bounds.center2()))
+    })
 }
 
 /// Where to split: items whose centre falls in a bin before `first_right`

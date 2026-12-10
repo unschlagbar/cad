@@ -27,7 +27,7 @@ fn triangles() -> impl Iterator<Item = [u32; 3]> {
 /// The cube imported: welded into 8 points, closed, of volume 8.
 fn assert_cube(mesh: &Triangles) {
     let (mesh, report) = import(&mesh.points, &mesh.triangles, PI / 6.0);
-    assert!(report.closed(), "{report:?}");
+    assert!(report.solid(), "{report:?}");
     assert_eq!(report.flipped, 0);
     assert_eq!((mesh.points.len(), mesh.faces.len()), (8, 6));
     assert!((volume(&mesh) - 8.0).abs() < 1e-12);
@@ -171,5 +171,5 @@ fn a_million_triangles_timing() {
         imported.as_secs_f64() * 1000.0,
         mesh.faces.len(),
     );
-    assert!(report.closed());
+    assert!(report.solid());
 }

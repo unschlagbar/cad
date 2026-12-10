@@ -96,6 +96,7 @@ pub fn summary(imported: &Imported) -> String {
         (report.dropped, "triangles dropped"),
         (report.flipped, "triangles turned"),
         (report.holes_closed, "holes closed"),
+        (report.united, "crossing shells united"),
     ] {
         if count > 0 {
             fixed.push(format!("{count} {what}"));
@@ -104,7 +105,7 @@ pub fn summary(imported: &Imported) -> String {
     if !fixed.is_empty() {
         text += &format!(" ({})", fixed.join(", "));
     }
-    if !report.closed() {
+    if !report.solid() {
         let mut problems = Vec::new();
         if report.open_edges > 0 {
             problems.push(format!("{} open edges", report.open_edges));
@@ -115,7 +116,10 @@ pub fn summary(imported: &Imported) -> String {
         if report.non_orientable {
             problems.push("no consistent inside".to_string());
         }
-        text += &format!("; not closed ({}), so booleans refuse it", problems.join(", "));
+        if report.crossings_left > 0 {
+            problems.push(format!("{} pairs of triangles crossing", report.crossings_left));
+        }
+        text += &format!("; not a solid ({}), so booleans refuse it", problems.join(", "));
     }
     text
 }

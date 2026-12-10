@@ -12,6 +12,7 @@ pub mod inside;
 pub mod intersect;
 pub mod mesh_index;
 mod primitives;
+pub mod self_intersect;
 
 pub use primitives::{DEFAULT_TOLERANCE, Shape};
 

@@ -265,14 +265,14 @@ impl Document {
     }
 
     /// A boolean of two different top bodies, not yet in the document;
-    /// `None` too when a solid of either is not closed.
+    /// `None` too when a solid of either does not bound a solid (`Source::solid`).
     pub fn combine(&mut self, op: Op, operands: [BodyId; 2]) -> Option<Body> {
         let top = |id: BodyId| self.body(id).is_some() && !self.owners.contains_key(&id);
         if operands[0] == operands[1] || !operands.iter().all(|&id| top(id)) {
             return None;
         }
         let solids = operands.iter().flat_map(|&id| self.solids(id));
-        if !solids.filter_map(|id| self.solid(id)).all(|solid| solid.source.closed()) {
+        if !solids.filter_map(|id| self.solid(id)).all(|solid| solid.source.solid()) {
             return None;
         }
         Some(self.new_body(Recipe::Boolean { op, operands }))
