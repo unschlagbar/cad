@@ -35,6 +35,8 @@ pub enum Action {
     ToggleFullscreen,
     TogglePanel,
     CancelModal,
+    /// Cancels the background work the status line shows.
+    CancelWork,
     Undo,
     Redo,
     /// Opens the add menu at the cursor.
@@ -175,6 +177,7 @@ impl Default for Shortcuts {
             (Chord::plain(KeyCode::KeyX), Action::DeleteSelected),
             (Chord::plain(KeyCode::Delete), Action::DeleteSelected),
             (Chord::plain(KeyCode::NumpadDecimal), Action::FrameSelected),
+            (Chord::plain(KeyCode::Escape), Action::CancelWork),
         ];
         for (chord, action) in scene {
             shortcuts.bind(Context::Scene, chord, action);

@@ -101,3 +101,17 @@ fn a_transform_shadows_the_global_keys() {
         None
     );
 }
+
+#[test]
+fn escape_cancels_the_modal_else_the_background_work() {
+    let shortcuts = Shortcuts::default();
+    let escape = Chord::plain(KeyCode::Escape);
+    assert_eq!(
+        shortcuts.lookup(&[Context::Scene, Context::Global], escape),
+        Some(Action::CancelWork)
+    );
+    assert_eq!(
+        shortcuts.lookup(&[Context::Transform], escape),
+        Some(Action::CancelModal)
+    );
+}

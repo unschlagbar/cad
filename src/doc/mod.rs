@@ -120,6 +120,7 @@ pub struct Document {
     tolerance: f64,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    next_step: u64,
     /// The inverse of the first preview since the last commit or cancel: it
     /// restores the state from before the preview began. Previews between two
     /// commits change the same values, so later inverses are not needed.
@@ -130,6 +131,22 @@ pub struct Document {
 struct Step {
     forward: Command,
     inverse: Command,
+    /// Unique in the document: what a [`Mark`] knows the step by.
+    serial: u64,
+}
+
+/// A place in the history: how many steps are done, and the last of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    depth: usize,
+    last: Option<u64>,
+}
+
+fn mark_of(steps: &[Step]) -> Mark {
+    Mark {
+        depth: steps.len(),
+        last: steps.last().map(|step| step.serial),
+    }
 }
 
 impl Document {
@@ -143,6 +160,7 @@ impl Document {
             tolerance: DEFAULT_TOLERANCE,
             undo: Vec::new(),
             redo: Vec::new(),
+            next_step: 0,
             preview: None,
         }
     }
@@ -334,8 +352,38 @@ impl Document {
         self.undo.push(Step {
             forward: command,
             inverse,
+            serial: self.next_step,
         });
+        self.next_step += 1;
         self.redo.clear();
+        true
+    }
+
+    /// Where the history is now.
+    pub fn mark(&self) -> Mark {
+        mark_of(&self.undo)
+    }
+
+    /// Where the history was before its last step.
+    pub fn mark_before_last(&self) -> Mark {
+        mark_of(&self.undo[..self.undo.len().saturating_sub(1)])
+    }
+
+    /// Undoes or redoes steps until the history is at `mark`, after
+    /// cancelling a running preview. Returns false, and changes nothing but
+    /// the preview, when `mark` is no longer in the history.
+    pub fn restore(&mut self, mark: Mark) -> bool {
+        self.cancel();
+        let behind = self.undo.len().checked_sub(mark.depth).filter(|_| mark_of(&self.undo[..mark.depth]) == mark);
+        // The steps redo brings back come from the end of the redo stack.
+        let ahead = mark.depth.checked_sub(self.undo.len()).filter(|&n| {
+            n > 0 && n <= self.redo.len() && Some(self.redo[self.redo.len() - n].serial) == mark.last
+        });
+        match (behind, ahead) {
+            (Some(n), _) => (0..n).for_each(|_| _ = self.undo()),
+            (None, Some(n)) => (0..n).for_each(|_| _ = self.redo()),
+            (None, None) => return false,
+        }
         true
     }
 

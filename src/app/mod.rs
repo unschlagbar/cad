@@ -40,8 +40,8 @@ use winit::{
 
 use crate::{
     doc::{
-        Body, BodyId, Command, Derived, Document, Op, PickMode, Recipe, Selected, Selection,
-        op_name, select_all,
+        Body, BodyId, Command, Derived, Document, Mark, Op, PickMode, Recipe, Selected,
+        Selection, op_name, select_all,
     },
     io,
     kernel::{Element, Mesh},
@@ -81,6 +81,9 @@ pub struct App {
     doc: Document,
     /// The meshes of the document's booleans.
     derived: Derived,
+    /// While `derived` computes: where the history was before the change
+    /// that made it start, which cancelling the computation restores.
+    computing_from: Option<Mark>,
     importer: Importer,
     /// What the last background work left to say, until the document
     /// changes again.
@@ -214,6 +217,7 @@ impl App {
             hover_stale: false,
             picking: false,
             pending_click: None,
+            computing_from: None,
             view_animation: None,
             gizmo_at: None,
             tool_value: String::new(),
@@ -673,8 +677,9 @@ impl App {
     /// The last operation is no longer the last.
     pub(crate) fn commit(&mut self, command: Command) -> bool {
         self.set_last_op(None);
+        let before = self.doc.mark();
         let recorded = self.doc.commit(command);
-        self.document_changed();
+        self.document_changed(before);
         recorded
     }
 
@@ -708,7 +713,7 @@ impl App {
         if let ValueChange::Commit(_) = change {
             self.last_op = Some(changed);
         }
-        self.document_previewed();
+        self.document_previewed(self.doc.mark_before_last());
     }
 
     /// An edit in the active solid's properties: previews, then one undo step.
@@ -727,13 +732,13 @@ impl App {
                     }
                     _ => {
                         self.doc.preview(command);
-                        self.document_previewed();
+                        self.document_previewed(self.doc.mark());
                     }
                 }
             }
             ValueChange::Cancel(_) => {
                 if self.doc.cancel() {
-                    self.document_previewed();
+                    self.document_previewed(self.doc.mark());
                 }
             }
         }
@@ -813,19 +818,56 @@ impl App {
         }
     }
 
-    /// A preview or an amend changed the document: the scene shows it.
-    fn document_previewed(&mut self) {
-        self.derived.update(&self.doc);
+    /// A preview or an amend changed the document from `before`: the scene
+    /// shows it.
+    fn document_previewed(&mut self, before: Mark) {
+        self.update_derived(before);
         self.redraw
             .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
     }
 
+    /// Asks for the derived meshes the document needs after a change from
+    /// `before`; returns whether a shown mesh changed at once.
+    fn update_derived(&mut self, before: Mark) -> bool {
+        let computing = self.derived.running_since().is_some();
+        let changed = self.derived.update(&self.doc);
+        if self.derived.running_since().is_none() {
+            self.computing_from = None;
+        } else if !computing {
+            self.computing_from = Some(before);
+        }
+        changed
+    }
+
+    /// Cancels the background work the status line shows: imports are
+    /// dropped, and a computation goes with the change that started it.
+    fn cancel_work(&mut self, now: Instant) {
+        let mut notice = Vec::new();
+        if self.importer.running().is_some_and(|(_, since)| status::mentioned(since, now)) {
+            let n = self.importer.cancel();
+            notice.push(if n == 1 { "Import cancelled".to_string() } else { format!("{n} imports cancelled") });
+        }
+        if self.derived.running_since().is_some_and(|since| status::mentioned(since, now))
+            && let Some(mark) = self.computing_from.take()
+        {
+            let before = self.doc.mark();
+            if self.doc.restore(mark) {
+                self.set_last_op(None);
+                self.document_changed(before);
+                notice.push("Computation cancelled, its step undone (Ctrl+Y redoes it)".to_string());
+            }
+        }
+        if !notice.is_empty() {
+            self.notice = Some(notice.join("; "));
+        }
+    }
+
     /// The document changed: its history and the scene show it, and what
     /// went drops out of the selection.
-    fn document_changed(&mut self) {
+    fn document_changed(&mut self, before: Mark) {
         self.notice = None;
         ui::show_history(&mut self.ui, &self.doc);
-        self.derived.update(&self.doc);
+        self.update_derived(before);
         if self.selection.retain(&self.doc, &self.derived) {
             self.redraw.mark(RedrawFlags::SELECTION);
         }
@@ -858,6 +900,9 @@ impl App {
     fn geometry_ready(&mut self) {
         if !self.derived.receive() {
             return;
+        }
+        if self.derived.running_since().is_none() {
+            self.computing_from = None;
         }
         self.selection.retain(&self.doc, &self.derived);
         self.redraw
@@ -952,18 +997,18 @@ impl App {
             }
             Action::TogglePanel => ui::toggle_panel(&mut self.ui),
             Action::CancelModal => self.end_modal(event_loop, true),
-            Action::Undo => {
-                if self.doc.undo() {
+            Action::Undo | Action::Redo => {
+                let before = self.doc.mark();
+                let done = match action {
+                    Action::Undo => self.doc.undo(),
+                    _ => self.doc.redo(),
+                };
+                if done {
                     self.set_last_op(None);
-                    self.document_changed();
+                    self.document_changed(before);
                 }
             }
-            Action::Redo => {
-                if self.doc.redo() {
-                    self.set_last_op(None);
-                    self.document_changed();
-                }
-            }
+            Action::CancelWork => self.cancel_work(Instant::now()),
             Action::AddMenu => self.open_menu(ui::add_menu()),
             Action::Import => {
                 let request = FileRequest {
@@ -1097,7 +1142,7 @@ impl App {
         };
         tool.update(keys, self.display.unit, self.ui.scale_factor);
         self.doc.preview(tool.command());
-        if self.derived.update(&self.doc) {
+        if self.update_derived(self.doc.mark()) {
             self.redraw.mark(RedrawFlags::GEOMETRY);
         }
         self.redraw

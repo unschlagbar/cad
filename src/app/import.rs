@@ -16,6 +16,7 @@ const FACE_ANGLE: f64 = 30.0 * std::f64::consts::PI / 180.0;
 
 /// A file read and its mesh built, or why it could not be.
 pub struct Imported {
+    id: u64,
     /// The file's name.
     pub name: String,
     pub result: Result<(Mesh, Report), String>,
@@ -26,8 +27,10 @@ pub struct Importer {
     folder: PathBuf,
     sender: Sender<Imported>,
     done: Receiver<Imported>,
-    /// The files being read, by name, with when each started.
-    running: Vec<(String, Instant)>,
+    /// The files being read: their imports' ids and names, and when each
+    /// started. A result whose id is not here was cancelled.
+    running: Vec<(u64, String, Instant)>,
+    next_id: u64,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -40,6 +43,7 @@ impl Importer {
             sender,
             done,
             running: Vec::new(),
+            next_id: 0,
             notify: Arc::new(notify),
         }
     }
@@ -53,33 +57,41 @@ impl Importer {
             self.folder = folder.to_owned();
         }
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        self.running.push((name.clone(), Instant::now()));
+        let id = self.next_id;
+        self.next_id += 1;
+        self.running.push((id, name.clone(), Instant::now()));
         let sender = self.sender.clone();
         let notify = self.notify.clone();
         std::thread::spawn(move || {
             let result = read_mesh(&path)
                 .map(|file| import(&file.points, &file.triangles, FACE_ANGLE))
                 .map_err(|e| e.to_string());
-            if sender.send(Imported { name, result }).is_ok() {
+            if sender.send(Imported { id, name, result }).is_ok() {
                 notify();
             }
         });
     }
 
-    /// The imports that are done, in the order they finished.
+    /// The imports that are done and not cancelled, in the order they finished.
     pub fn receive(&mut self) -> Vec<Imported> {
         let done: Vec<Imported> = self.done.try_iter().collect();
-        for imported in &done {
-            if let Some(i) = self.running.iter().position(|(name, _)| *name == imported.name) {
-                self.running.remove(i);
-            }
-        }
-        done
+        done.into_iter()
+            .filter(|imported| {
+                let i = self.running.iter().position(|(id, ..)| *id == imported.id);
+                i.map(|i| self.running.remove(i)).is_some()
+            })
+            .collect()
     }
 
     /// The import running longest, and since when.
     pub fn running(&self) -> Option<(&str, Instant)> {
-        self.running.first().map(|(name, since)| (name.as_str(), *since))
+        self.running.first().map(|(_, name, since)| (name.as_str(), *since))
+    }
+
+    /// Cancels the running imports: their results are dropped when they
+    /// come. Returns how many there were.
+    pub fn cancel(&mut self) -> usize {
+        std::mem::take(&mut self.running).len()
     }
 }
 

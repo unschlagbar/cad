@@ -55,12 +55,14 @@ impl StatusLine {
     ) {
         self.text.clear();
         let t = &mut self.text;
-        let shown = |since: Instant| Some(now - since).filter(|d| *d >= SHOWN_AFTER);
+        let shown = |since: Instant| mentioned(since, now).then_some(now - since);
         let _ = match (background.importing, background.computing) {
             (Some((name, since)), _) if let Some(d) = shown(since) => {
-                write!(t, "Importing {name} {} s{SEPARATOR}", d.as_secs())
+                write!(t, "Importing {name} {} s, Esc cancels{SEPARATOR}", d.as_secs())
             }
-            (_, Some(since)) if let Some(d) = shown(since) => write!(t, "Computing {} s{SEPARATOR}", d.as_secs()),
+            (_, Some(since)) if let Some(d) = shown(since) => {
+                write!(t, "Computing {} s, Esc cancels{SEPARATOR}", d.as_secs())
+            }
             _ => match background.notice {
                 Some(notice) => write!(t, "{notice}{SEPARATOR}"),
                 None => Ok(()),
@@ -98,6 +100,12 @@ impl StatusLine {
         };
         ui::show_status(ui, &self.text);
     }
+}
+
+/// Whether work running since `since` is long enough to be mentioned, and
+/// so to be cancelled.
+pub fn mentioned(since: Instant, now: Instant) -> bool {
+    now - since >= SHOWN_AFTER
 }
 
 /// When the status line changes next by itself: work becomes worth

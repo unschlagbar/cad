@@ -335,3 +335,48 @@ fn booleans_refuse_an_open_import() {
     assert!(doc.combine(Op::Difference, [open.id, sphere.id]).is_none());
     assert!(doc.combine(Op::Difference, [closed.id, sphere.id]).is_some());
 }
+
+#[test]
+fn restore_undoes_back_to_a_mark() {
+    let (mut doc, body) = with_sphere();
+    let mark = doc.mark();
+    doc.commit(moved(body.id, 1.0));
+    doc.commit(moved(body.id, 2.0));
+    doc.preview(moved(body.id, 3.0));
+    assert!(doc.restore(mark));
+    assert_eq!(x_of(&doc, body.id), 0.0);
+    assert_eq!(doc.mark(), mark);
+    assert!(doc.redo());
+    assert_eq!(x_of(&doc, body.id), 1.0);
+}
+
+#[test]
+fn restore_redoes_forward_to_a_mark() {
+    let (mut doc, body) = with_sphere();
+    doc.commit(moved(body.id, 1.0));
+    let mark = doc.mark();
+    doc.undo();
+    doc.undo();
+    assert!(doc.restore(mark));
+    assert_eq!(x_of(&doc, body.id), 1.0);
+}
+
+#[test]
+fn a_mark_before_the_last_step_undoes_it_amended() {
+    let (mut doc, body) = with_sphere();
+    doc.commit(moved(body.id, 1.0));
+    doc.amend(moved(body.id, 5.0));
+    assert!(doc.restore(doc.mark_before_last()));
+    assert_eq!(x_of(&doc, body.id), 0.0);
+}
+
+#[test]
+fn a_mark_a_new_step_replaced_is_gone() {
+    let (mut doc, body) = with_sphere();
+    doc.commit(moved(body.id, 1.0));
+    let mark = doc.mark();
+    doc.undo();
+    doc.commit(moved(body.id, 2.0));
+    assert!(!doc.restore(mark));
+    assert_eq!(x_of(&doc, body.id), 2.0);
+}
