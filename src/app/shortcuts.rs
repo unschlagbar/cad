@@ -43,6 +43,8 @@ pub enum Action {
     AddMenu,
     /// Opens the file dialog for a mesh to import.
     Import,
+    /// Opens the file dialog for an STL of the selected bodies, else all.
+    Export,
     /// Picks in this mode, or back in the mixed one if it is the current.
     PickMode(PickMode),
     SelectAll,
@@ -145,6 +147,7 @@ impl Default for Shortcuts {
             Action::AddMenu,
         );
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyI), Action::Import);
+        shortcuts.bind(Context::Global, ctrl(KeyCode::KeyE), Action::Export);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyZ), Action::Undo);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyY), Action::Redo);
         shortcuts.bind(

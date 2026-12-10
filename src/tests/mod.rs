@@ -6,6 +6,7 @@ mod boolean;
 mod bvh;
 mod doc;
 mod expansion;
+mod files;
 mod import;
 mod intersect;
 mod io;
@@ -18,6 +19,7 @@ mod properties;
 mod render;
 mod selection;
 mod self_intersect;
+mod soup;
 mod shortcuts;
 mod transform;
 

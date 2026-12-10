@@ -31,8 +31,9 @@ pub const MENU: u16 = 7;
 pub const MINIMIZE: u16 = 9;
 pub const MAXIMIZE: u16 = 10;
 pub const CLOSE: u16 = 11;
-/// The file dialog for an import.
+/// The file dialogs for an import and an export.
 pub const IMPORT: u16 = 12;
+pub const EXPORT: u16 = 13;
 /// The base messages of the field panels (`FieldPanel`).
 const PROPERTY_FIELDS: u16 = 1000;
 const ADJUST_FIELDS: u16 = 2000;
@@ -64,6 +65,7 @@ pub mod menu {
     pub const DELETE: u16 = 14;
     pub const FRAME_SELECTED: u16 = 15;
     pub const IMPORT: u16 = 16;
+    pub const EXPORT: u16 = 17;
     /// The pick modes, `PICK_MODE + i` for `PickMode::ALL[i]`.
     pub const PICK_MODE: u16 = 20;
     /// The add menu's shapes, `ADD + i` for `ADD_SHAPES[i]`.
@@ -490,6 +492,7 @@ pub fn context_menu(
             .shortcut("Shift+A")
             .icon(icons::BOX),
         MenuEntry::item("Import…", menu::IMPORT).shortcut("Ctrl+I"),
+        MenuEntry::item("Export STL…", menu::EXPORT).shortcut("Ctrl+E"),
         MenuEntry::submenu("Select", select_menu(selection)),
         MenuEntry::item("Delete", menu::DELETE)
             .shortcut("X")

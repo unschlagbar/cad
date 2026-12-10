@@ -38,6 +38,14 @@ impl Body {
             Recipe::Boolean { .. } => None,
         }
     }
+
+    /// Its source's name, or its op's.
+    pub fn name(&self) -> &str {
+        match &self.recipe {
+            Recipe::Solid(solid) => solid.source.name(),
+            Recipe::Boolean { op, .. } => op_name(*op),
+        }
+    }
 }
 
 /// How a body's geometry is made.

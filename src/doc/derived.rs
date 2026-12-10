@@ -119,6 +119,14 @@ impl Derived {
         self.bodies.get(&id)?.shown.as_ref()
     }
 
+    /// The mesh of top boolean `id` for the recipe it has now, once it is
+    /// computed.
+    pub fn current(&self, id: BodyId) -> Option<&Arc<Mesh>> {
+        let entry = self.bodies.get(&id)?;
+        let shown = entry.shown.as_ref().filter(|shown| shown.key == entry.wanted)?;
+        Some(&shown.mesh)
+    }
+
     /// How many faces, edges and vertices body `id` has: its shape's, or
     /// for a boolean, its operands' faces and its shown mesh's edges and
     /// vertices. `None` when there is no such body.

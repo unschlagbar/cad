@@ -9,7 +9,8 @@
 mod alloc_count;
 pub(crate) mod bench;
 mod frame_stats;
-mod import;
+pub(crate) mod files;
+mod jobs;
 mod modal;
 pub(crate) mod properties;
 mod redraw;
@@ -17,6 +18,7 @@ pub(crate) mod shortcuts;
 mod status;
 pub(crate) mod transform;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,7 +43,7 @@ use winit::{
 use crate::{
     doc::{
         Body, BodyId, Command, Derived, Document, Mark, Op, PickMode, Recipe, Selected,
-        Selection, op_name, select_all,
+        Selection, Source, op_name, select_all,
     },
     io,
     kernel::{Element, Mesh},
@@ -58,7 +60,7 @@ use modal::{CameraDrag, Modal, PointerGrab};
 use properties::LastOp;
 use redraw::{Redraw, RedrawFlags};
 use shortcuts::{Action, Chord, Context, Shortcuts};
-use import::Importer;
+use files::Files;
 use status::{Background, Hovered, StatusLine};
 use transform::{Keys, Tool, TransformTool};
 
@@ -73,8 +75,8 @@ pub(crate) const ICON_FONT: &str = "Icons";
 pub enum AppEvent {
     /// Derived geometry is ready (`Derived::receive`).
     GeometryReady,
-    /// An import is done (`Importer::receive`).
-    ImportReady,
+    /// A file was read or written (`Files::imported`, `Files::exported`).
+    FilesReady,
 }
 
 pub struct App {
@@ -84,7 +86,7 @@ pub struct App {
     /// While `derived` computes: where the history was before the change
     /// that made it start, which cancelling the computation restores.
     computing_from: Option<Mark>,
-    importer: Importer,
+    files: Files,
     /// What the last background work left to say, until the document
     /// changes again.
     notice: Option<String>,
@@ -182,9 +184,9 @@ impl App {
         ui::build(&mut ui, &doc, &display);
 
         // A send fails only once the loop has ended, when nothing waits for it.
-        let import_proxy = proxy.clone();
-        let importer = Importer::new(move || {
-            let _ = import_proxy.send_event(AppEvent::ImportReady);
+        let files_proxy = proxy.clone();
+        let files = Files::new(move || {
+            let _ = files_proxy.send_event(AppEvent::FilesReady);
         });
         let derived = Derived::new(move || {
             let _ = proxy.send_event(AppEvent::GeometryReady);
@@ -193,7 +195,7 @@ impl App {
         Self {
             doc,
             derived,
-            importer,
+            files,
             notice: None,
             selection: Selection::default(),
             display,
@@ -594,7 +596,12 @@ impl App {
                 }
                 (ui::IMPORT, UiEvent::FileChosen) => {
                     if let Some(file) = self.ui.take_chosen_file() {
-                        self.importer.start(file);
+                        self.files.import(file);
+                    }
+                }
+                (ui::EXPORT, UiEvent::FileChosen) => {
+                    if let Some(file) = self.ui.take_chosen_file() {
+                        self.export(file);
                     }
                 }
                 (message, UiEvent::Value(change)) => {
@@ -627,6 +634,7 @@ impl App {
             ui::menu::DELETE => Action::DeleteSelected,
             ui::menu::FRAME_SELECTED => Action::FrameSelected,
             ui::menu::IMPORT => Action::Import,
+            ui::menu::EXPORT => Action::Export,
             ui::menu::DIMENSIONS => {
                 display.dimensions = !display.dimensions;
                 return;
@@ -843,9 +851,9 @@ impl App {
     /// dropped, and a computation goes with the change that started it.
     fn cancel_work(&mut self, now: Instant) {
         let mut notice = Vec::new();
-        if self.importer.running().is_some_and(|(_, since)| status::mentioned(since, now)) {
-            let n = self.importer.cancel();
-            notice.push(if n == 1 { "Import cancelled".to_string() } else { format!("{n} imports cancelled") });
+        if self.files.running().is_some_and(|(.., since)| status::mentioned(since, now)) {
+            let n = self.files.cancel();
+            notice.push(if n == 1 { "File cancelled".to_string() } else { format!("{n} files cancelled") });
         }
         if self.derived.running_since().is_some_and(|since| status::mentioned(since, now))
             && let Some(mark) = self.computing_from.take()
@@ -859,6 +867,34 @@ impl App {
         }
         if !notice.is_empty() {
             self.notice = Some(notice.join("; "));
+        }
+    }
+
+    /// The top bodies an export takes: the selected ones, else all.
+    fn export_ids(&self) -> Vec<BodyId> {
+        match self.selection.bodies() {
+            selected if !selected.is_empty() => selected,
+            _ => self.doc.tops().map(|body| body.id).collect(),
+        }
+    }
+
+    /// The file name an export of `body` starts with: the name of the file
+    /// its first solid was imported from, else its own name.
+    fn export_name(&self, body: BodyId) -> String {
+        let solid = self.doc.solids(body).first().and_then(|&id| self.doc.solid(id));
+        let name = match solid.map(|solid| &solid.source) {
+            Some(Source::Import(import)) => &import.name,
+            _ => self.doc.body(body).map_or("model", |body| body.name()),
+        };
+        let stem = Path::new(name).file_stem().map_or(name.into(), |stem| stem.to_string_lossy());
+        format!("{stem}.stl")
+    }
+
+    /// Writes the bodies an export takes to `file` on a thread, or says why not.
+    fn export(&mut self, file: PathBuf) {
+        match files::export_bodies(&self.doc, &self.derived, &self.export_ids()) {
+            Ok(bodies) => self.files.export(file, bodies),
+            Err(reason) => self.notice = Some(reason),
         }
     }
 
@@ -876,10 +912,13 @@ impl App {
     }
 
     /// Adds the bodies of the imports that are done, each as its own step,
-    /// selected and framed, and says what each import found.
-    fn imports_ready(&mut self) {
-        for imported in self.importer.receive() {
-            let summary = import::summary(&imported);
+    /// selected and framed, and says what each import and export found.
+    fn files_ready(&mut self) {
+        for exported in self.files.exported() {
+            self.notice = Some(files::export_summary(&exported));
+        }
+        for imported in self.files.imported() {
+            let summary = files::import_summary(&imported);
             if let Ok((mesh, report)) = imported.result {
                 let body = self.doc.new_import(imported.name, mesh, report);
                 let id = body.id;
@@ -1013,10 +1052,27 @@ impl App {
             Action::Import => {
                 let request = FileRequest {
                     title: "Import a mesh".into(),
-                    directory: self.importer.folder().to_owned(),
+                    directory: self.files.folder().to_owned(),
                     extensions: &io::EXTENSIONS,
+                    name: String::new(),
+                    save: false,
                 };
                 self.ui.open_file_dialog(request, ui::IMPORT);
+            }
+            Action::Export => {
+                let ids = self.export_ids();
+                let Some(&first) = ids.first() else {
+                    self.notice = Some("Nothing to export".into());
+                    return;
+                };
+                let request = FileRequest {
+                    title: "Export as STL".into(),
+                    directory: self.files.folder().to_owned(),
+                    extensions: &["stl"],
+                    name: self.export_name(first),
+                    save: true,
+                };
+                self.ui.open_file_dialog(request, ui::EXPORT);
             }
             Action::PickMode(mode) => {
                 let mode = if self.selection.mode() == mode {
@@ -1463,7 +1519,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::GeometryReady => self.geometry_ready(),
-            AppEvent::ImportReady => self.imports_ready(),
+            AppEvent::FilesReady => self.files_ready(),
         }
     }
 
@@ -1504,7 +1560,7 @@ impl ApplicationHandler<AppEvent> for App {
         let hover = self.hover_target().and_then(|item| Hovered::of(&self.doc, item));
         let failed = self.derived.failed().then_some("A boolean could not be computed");
         let background = Background {
-            importing: self.importer.running(),
+            file: self.files.running(),
             computing: self.derived.running_since(),
             notice: self.notice.as_deref().or(failed),
         };
@@ -1598,7 +1654,7 @@ impl App {
                 self.end_modal(event_loop, true);
                 self.ui.cancel_capture();
             }
-            WindowEvent::DroppedFile(path) => return self.importer.start(path.clone()),
+            WindowEvent::DroppedFile(path) => return self.files.import(path.clone()),
             _ => {}
         }
 
