@@ -3,17 +3,21 @@
 
 mod derived;
 mod selection;
+mod source;
 mod transform;
 
 pub use derived::Derived;
+pub use source::{FaceName, Import, Source};
 pub use selection::{PickMode, Selected, Selection, select_all};
 pub use transform::{Space, TransformValue, transformed};
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 pub use crate::kernel::boolean::Op;
-use crate::kernel::{DEFAULT_TOLERANCE, Shape};
+use crate::kernel::import::Report;
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape};
 use crate::math::{Transform, Vec3, bounding_sphere};
 
 /// Names a body for the document's whole life: an id is never given out twice,
@@ -21,7 +25,7 @@ use crate::math::{Transform, Vec3, bounding_sphere};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BodyId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Body {
     pub id: BodyId,
     pub recipe: Recipe,
@@ -37,7 +41,7 @@ impl Body {
 }
 
 /// How a body's geometry is made.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Recipe {
     Solid(Solid),
     /// `op` of two other bodies, which only this one uses: they are not
@@ -46,22 +50,20 @@ pub enum Recipe {
     Boolean { op: Op, operands: [BodyId; 2] },
 }
 
-/// A primitive, placed by its own transform.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A shape or an import, placed by its own transform.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Solid {
-    pub shape: Shape,
+    pub source: Source,
     pub transform: Transform,
 }
 
 impl Solid {
-    /// A sphere around it: its shape's, placed and scaled.
+    /// A sphere around it: its source's, placed and scaled.
     pub fn bounding_sphere(&self) -> (Vec3, f64) {
         let s = self.transform.scale;
         let scale = s.x.abs().max(s.y.abs()).max(s.z.abs());
-        (
-            self.transform.translation,
-            self.shape.bounding_radius() * scale,
-        )
+        let (center, radius) = self.source.bounds();
+        (self.transform.matrix().transform_point(center), radius * scale)
     }
 }
 
@@ -92,9 +94,12 @@ impl fmt::Display for Command {
             n => write!(f, "{verb} {n} bodies"),
         };
         match self {
-            Command::AddBodies(bodies) => match bodies[..] {
-                [Body { recipe: Recipe::Solid(solid), .. }] => write!(f, "Add {}", solid.shape.name()),
-                [Body { recipe: Recipe::Boolean { op, .. }, .. }] => write!(f, "{}", op_name(op)),
+            Command::AddBodies(bodies) => match &bodies[..] {
+                [Body { recipe: Recipe::Solid(solid), .. }] => match &solid.source {
+                    Source::Shape(shape) => write!(f, "Add {}", shape.name()),
+                    Source::Import(import) => write!(f, "Import {}", import.name),
+                },
+                [Body { recipe: Recipe::Boolean { op, .. }, .. }] => write!(f, "{}", op_name(*op)),
                 _ => count(f, "Add", bodies.len()),
             },
             Command::RemoveBodies(ids) => count(f, "Delete", ids.len()),
@@ -110,6 +115,7 @@ pub struct Document {
     /// Each operand's boolean.
     owners: HashMap<BodyId, BodyId>,
     next_id: u64,
+    next_import: u64,
     /// How far a curved surface's mesh may lie from it, in model units.
     tolerance: f64,
     undo: Vec<Step>,
@@ -133,6 +139,7 @@ impl Document {
             bodies: Vec::new(),
             owners: HashMap::new(),
             next_id: 0,
+            next_import: 0,
             tolerance: DEFAULT_TOLERANCE,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -205,7 +212,7 @@ impl Document {
         self.solids(id)
             .iter()
             .filter_map(|&solid| self.solid(solid))
-            .map(|solid| solid.shape.element_counts()[0])
+            .map(|solid| solid.source.element_counts()[0])
             .sum()
     }
 
@@ -213,7 +220,7 @@ impl Document {
     pub fn face_source(&self, id: BodyId, face: u32) -> Option<(BodyId, u32)> {
         let mut first = 0;
         for solid in self.solids(id) {
-            let count = self.solid(solid)?.shape.element_counts()[0];
+            let count = self.solid(solid)?.source.element_counts()[0];
             if face < first + count {
                 return Some((solid, face - first));
             }
@@ -244,13 +251,28 @@ impl Document {
 
     /// A primitive with a fresh id, not yet in the document.
     pub fn new_solid(&mut self, shape: Shape, transform: Transform) -> Body {
-        self.new_body(Recipe::Solid(Solid { shape, transform }))
+        let source = Source::Shape(shape);
+        self.new_body(Recipe::Solid(Solid { source, transform }))
     }
 
-    /// A boolean of two different top bodies, not yet in the document.
+    /// A body of a mesh read from file `name`, not yet in the document.
+    pub fn new_import(&mut self, name: String, mesh: Mesh, report: Report) -> Body {
+        let import = Import::new(self.next_import, name, mesh, report);
+        self.next_import += 1;
+        let source = Source::Import(Arc::new(import));
+        let transform = Transform::IDENTITY;
+        self.new_body(Recipe::Solid(Solid { source, transform }))
+    }
+
+    /// A boolean of two different top bodies, not yet in the document;
+    /// `None` too when a solid of either is not closed.
     pub fn combine(&mut self, op: Op, operands: [BodyId; 2]) -> Option<Body> {
         let top = |id: BodyId| self.body(id).is_some() && !self.owners.contains_key(&id);
         if operands[0] == operands[1] || !operands.iter().all(|&id| top(id)) {
+            return None;
+        }
+        let solids = operands.iter().flat_map(|&id| self.solids(id));
+        if !solids.filter_map(|id| self.solid(id)).all(|solid| solid.source.closed()) {
             return None;
         }
         Some(self.new_body(Recipe::Boolean { op, operands }))
@@ -280,7 +302,7 @@ impl Document {
     }
 
     fn copy(&mut self, id: BodyId, copies: &mut Vec<Body>) -> BodyId {
-        let recipe = match self.body(id).expect("a body to copy").recipe {
+        let recipe = match self.body(id).expect("a body to copy").recipe.clone() {
             Recipe::Boolean { op, operands } => Recipe::Boolean {
                 op,
                 operands: operands.map(|operand| self.copy(operand, copies)),
@@ -288,8 +310,9 @@ impl Document {
             solid => solid,
         };
         let body = self.new_body(recipe);
+        let id = body.id;
         copies.push(body);
-        body.id
+        id
     }
 
     /// Applies `command` without recording it: a live preview, followed by
@@ -394,8 +417,8 @@ impl Document {
                         if let Recipe::Boolean { operands, .. } = body.recipe {
                             self.owners.extend(operands.map(|operand| (operand, body.id)));
                         }
-                        self.bodies.insert(i, body);
                         added.push(body.id);
+                        self.bodies.insert(i, body);
                     }
                 }
                 Command::RemoveBodies(added)
@@ -432,9 +455,9 @@ impl Document {
                     Recipe::Solid(solid) => Some(solid),
                     Recipe::Boolean { .. } => None,
                 });
-                match solid {
-                    Some(solid) => Command::SetShape(id, std::mem::replace(&mut solid.shape, shape)),
-                    None => Command::SetShape(id, shape),
+                match solid.map(|solid| &mut solid.source) {
+                    Some(Source::Shape(old)) => Command::SetShape(id, std::mem::replace(old, shape)),
+                    _ => Command::SetShape(id, shape),
                 }
             }
         }

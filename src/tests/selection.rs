@@ -8,7 +8,7 @@ fn cube_at(doc: &mut Document, x: f64) -> BodyId {
         size: Vec3::new(2.0, 2.0, 2.0),
     };
     let body = doc.new_solid(shape, Transform::at(Vec3::new(x, 0.0, 0.0)));
-    doc.commit(Command::AddBodies(vec![body]));
+    doc.commit(Command::AddBodies(vec![body.clone()]));
     body.id
 }
 
@@ -114,7 +114,7 @@ fn united() -> (Document, [BodyId; 3]) {
     let a = cube_at(&mut doc, 0.0);
     let b = cube_at(&mut doc, 1.0);
     let union = doc.combine(Op::Union, [a, b]).unwrap();
-    doc.commit(Command::AddBodies(vec![union]));
+    doc.commit(Command::AddBodies(vec![union.clone()]));
     (doc, [a, b, union.id])
 }
 
@@ -172,4 +172,23 @@ fn the_selection_keeps_only_top_bodies() {
         select_all(&doc, &derived, PickMode::Mixed),
         vec![Selected::Body(union)]
     );
+}
+
+#[test]
+fn an_import_takes_part_in_a_boolean() {
+    let mut doc = Document::empty();
+    let mesh = Shape::Box { size: Vec3::ONE * 2.0 }.mesh(crate::kernel::DEFAULT_TOLERANCE);
+    let triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
+    let (mesh, report) = crate::kernel::import::import(&mesh.points, &triangles, 0.5);
+    let imported = doc.new_import("cube.stl".to_string(), mesh, report);
+    let a = imported.id;
+    doc.commit(Command::AddBodies(vec![imported]));
+    let b = cube_at(&mut doc, 1.0);
+    let union = doc.combine(Op::Union, [a, b]).unwrap();
+    let id = union.id;
+    doc.commit(Command::AddBodies(vec![union]));
+    let mut derived = Derived::new(|| {});
+    derived.update(&doc);
+    derived.wait();
+    assert!((volume(&derived.shown(id).unwrap().mesh) - 12.0).abs() < 1e-9);
 }

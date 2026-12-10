@@ -9,6 +9,7 @@
 mod alloc_count;
 pub(crate) mod bench;
 mod frame_stats;
+mod import;
 mod modal;
 pub(crate) mod properties;
 mod redraw;
@@ -37,7 +38,7 @@ use winit::{
 
 use crate::{
     doc::{
-        Body, BodyId, Command, Derived, Document, Op, PickMode, Recipe, Selected, Selection, Solid,
+        Body, BodyId, Command, Derived, Document, Op, PickMode, Recipe, Selected, Selection,
         op_name, select_all,
     },
     kernel::{Element, Mesh},
@@ -54,7 +55,8 @@ use modal::{CameraDrag, Modal, PointerGrab};
 use properties::LastOp;
 use redraw::{Redraw, RedrawFlags};
 use shortcuts::{Action, Chord, Context, Shortcuts};
-use status::{Hovered, StatusLine};
+use import::Importer;
+use status::{Background, Hovered, StatusLine};
 use transform::{Keys, Tool, TransformTool};
 
 /// Built by `font/atlas.sh`.
@@ -68,12 +70,18 @@ pub(crate) const ICON_FONT: &str = "Icons";
 pub enum AppEvent {
     /// Derived geometry is ready (`Derived::receive`).
     GeometryReady,
+    /// An import is done (`Importer::receive`).
+    ImportReady,
 }
 
 pub struct App {
     doc: Document,
     /// The meshes of the document's booleans.
     derived: Derived,
+    importer: Importer,
+    /// What the last background work left to say, until the document
+    /// changes again.
+    notice: Option<String>,
     selection: Selection,
     display: Display,
     font: ArteryFont<'static>,
@@ -114,7 +122,9 @@ pub struct App {
     /// The active body's fields, and the body and shape kind they were
     /// built for; `None` before they were built.
     properties: ui::FieldPanel,
-    properties_for: Option<Option<(BodyId, u8)>>,
+    /// The body and kind of shape the properties were built for (none for
+    /// an import or a boolean).
+    properties_for: Option<Option<(BodyId, Option<u8>)>>,
     /// The last operation's fields, while it can still be changed.
     adjust: ui::FieldPanel,
     last_op: Option<LastOp>,
@@ -165,14 +175,20 @@ impl App {
         let display = Display::default();
         ui::build(&mut ui, &doc, &display);
 
+        // A send fails only once the loop has ended, when nothing waits for it.
+        let import_proxy = proxy.clone();
+        let importer = Importer::new(move || {
+            let _ = import_proxy.send_event(AppEvent::ImportReady);
+        });
         let derived = Derived::new(move || {
-            // Fails only once the loop has ended, when nothing waits for it.
             let _ = proxy.send_event(AppEvent::GeometryReady);
         });
 
         Self {
             doc,
             derived,
+            importer,
+            notice: None,
             selection: Selection::default(),
             display,
             font,
@@ -468,8 +484,8 @@ impl App {
 
     /// The mesh a body shows: its shape's, or its boolean's shown mesh.
     fn body_mesh(&self, id: BodyId) -> Option<Arc<Mesh>> {
-        match self.doc.body(id)?.recipe {
-            Recipe::Solid(solid) => Some(Arc::new(solid.shape.mesh(self.doc.tolerance()))),
+        match &self.doc.body(id)?.recipe {
+            Recipe::Solid(solid) => Some(solid.source.mesh(self.doc.tolerance())),
             Recipe::Boolean { .. } => Some(self.derived.shown(id)?.mesh.clone()),
         }
     }
@@ -612,12 +628,12 @@ impl App {
             id => {
                 if let Some(&shape) = ui::ADD_SHAPES.get(id.wrapping_sub(ui::menu::ADD) as usize) {
                     let body = self.doc.new_solid(shape, Transform::IDENTITY);
+                    let id = body.id;
+                    let Recipe::Solid(solid) = body.recipe.clone() else {
+                        unreachable!("a new solid");
+                    };
                     if self.commit(Command::AddBodies(vec![body])) {
-                        let solid = Solid {
-                            shape,
-                            transform: Transform::IDENTITY,
-                        };
-                        self.set_last_op(Some(LastOp::Add { id: body.id, solid }));
+                        self.set_last_op(Some(LastOp::Add { id, solid }));
                     }
                 }
                 return;
@@ -688,7 +704,7 @@ impl App {
 
     /// An edit in the active solid's properties: previews, then one undo step.
     fn edit_property(&mut self, field: ui::Field, change: ValueChange) {
-        let Some((id, solid)) = self.active_solid().and_then(|id| Some((id, *self.doc.solid(id)?))) else {
+        let Some((id, solid)) = self.active_solid().and_then(|id| Some((id, self.doc.solid(id)?.clone()))) else {
             return;
         };
         match change {
@@ -724,7 +740,7 @@ impl App {
     /// boolean as a whole, or its edges and vertices.
     fn active_solid(&self) -> Option<BodyId> {
         let item = *self.selection.items().last()?;
-        match (self.doc.body(item.body())?.recipe, item) {
+        match (&self.doc.body(item.body())?.recipe, item) {
             (Recipe::Solid(_), _) => Some(item.body()),
             (Recipe::Boolean { .. }, Selected::Element(id, Element::Face(face))) => {
                 Some(self.doc.face_source(id, face)?.0)
@@ -740,7 +756,7 @@ impl App {
             .selection
             .items()
             .iter()
-            .flat_map(|&item| match (self.doc.body(item.body()).map(|b| b.recipe), item) {
+            .flat_map(|&item| match (self.doc.body(item.body()).map(|b| &b.recipe), item) {
                 (Some(Recipe::Boolean { .. }), Selected::Element(id, Element::Face(face))) => {
                     self.doc.face_source(id, face).map(|(solid, _)| solid).into_iter().collect()
                 }
@@ -755,7 +771,7 @@ impl App {
     /// Shows the active solid's properties, rebuilt when the solid or its
     /// kind of shape changed; for a boolean as a whole, its name.
     fn show_properties(&mut self) {
-        let solid = self.active_solid().and_then(|id| Some((id, *self.doc.solid(id)?)));
+        let solid = self.active_solid().and_then(|id| Some((id, self.doc.solid(id)?.clone())));
         let boolean = match self.active_body().and_then(|id| self.doc.body(id)) {
             Some(Body {
                 id,
@@ -763,9 +779,9 @@ impl App {
             }) if solid.is_none() => Some((*id, *op)),
             _ => None,
         };
-        let built_for = match (solid, boolean) {
-            (Some((id, solid)), _) => Some((id, solid.shape.key().0)),
-            (None, Some((id, _))) => Some((id, u8::MAX)),
+        let built_for = match (&solid, boolean) {
+            (Some((id, solid)), _) => Some((*id, solid.source.shape().map(|shape| shape.key().0))),
+            (None, Some((id, _))) => Some((id, None)),
             (None, None) => None,
         };
         if self.properties_for != Some(built_for) {
@@ -774,7 +790,7 @@ impl App {
                 (Some((_, solid)), _) => {
                     let rows = properties::solid_rows(solid);
                     self.properties
-                        .build(&mut self.ui, solid.shape.name(), &rows, &self.display);
+                        .build(&mut self.ui, solid.source.name(), &rows, &self.display);
                 }
                 (None, Some((_, op))) => self.properties.note(&mut self.ui, op_name(op)),
                 (None, None) => self.properties.note(&mut self.ui, "Nothing selected"),
@@ -798,6 +814,7 @@ impl App {
     /// The document changed: its history and the scene show it, and what
     /// went drops out of the selection.
     fn document_changed(&mut self) {
+        self.notice = None;
         ui::show_history(&mut self.ui, &self.doc);
         self.derived.update(&self.doc);
         if self.selection.retain(&self.doc, &self.derived) {
@@ -805,6 +822,26 @@ impl App {
         }
         self.redraw
             .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+    }
+
+    /// Adds the bodies of the imports that are done, each as its own step,
+    /// selected and framed, and says what each import found.
+    fn imports_ready(&mut self) {
+        for imported in self.importer.receive() {
+            let summary = import::summary(&imported);
+            if let Ok((mesh, report)) = imported.result {
+                let body = self.doc.new_import(imported.name, mesh, report);
+                let id = body.id;
+                if self.commit(Command::AddBodies(vec![body])) {
+                    self.selection.replace([Selected::Body(id)]);
+                    self.redraw.mark(RedrawFlags::SELECTION);
+                    if let Some(sphere) = self.doc.bounding_sphere(id) {
+                        self.frame_view(sphere);
+                    }
+                }
+            }
+            self.notice = Some(summary);
+        }
     }
 
     /// Takes the derived meshes that are ready: the scene and the selection
@@ -870,13 +907,19 @@ impl App {
         true
     }
 
+    /// Turns the view toward a sphere and fits it in, from where the view
+    /// is headed.
+    fn frame_view(&mut self, (center, radius): (Vec3, f64)) {
+        let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
+        to.frame(center, radius, self.viewport_aspect());
+        self.set_view(to);
+    }
+
     fn run(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
             Action::FrameAll => {
-                if let Some((center, radius)) = self.doc.bounds() {
-                    let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
-                    to.frame(center, radius, self.viewport_aspect());
-                    self.set_view(to);
+                if let Some(sphere) = self.doc.bounds() {
+                    self.frame_view(sphere);
                 }
             }
             Action::View(view) => {
@@ -1067,22 +1110,6 @@ impl App {
         self.start_transform(event_loop, Tool::Move, None);
     }
 
-    /// What the status line names for `item`.
-    fn hovered(&self, item: Selected) -> Option<Hovered> {
-        let body = match self.doc.body(item.body())?.recipe {
-            Recipe::Solid(solid) => solid.shape.name(),
-            Recipe::Boolean { op, .. } => op_name(op),
-        };
-        let face = match item {
-            Selected::Element(id, Element::Face(face)) => {
-                let (solid, face) = self.doc.face_source(id, face)?;
-                Some(self.doc.solid(solid)?.shape.face_names()[face as usize])
-            }
-            _ => None,
-        };
-        Some(Hovered { body, item, face })
-    }
-
     /// A boolean of the two selected bodies, the active one first: what
     /// the other adds to it, takes from it, or shares with it. The result
     /// becomes the selection.
@@ -1095,8 +1122,9 @@ impl App {
         let Some(body) = self.doc.combine(op, [target, tool]) else {
             return;
         };
+        let id = body.id;
         if self.commit(Command::AddBodies(vec![body])) {
-            self.selection.replace([Selected::Body(body.id)]);
+            self.selection.replace([Selected::Body(id)]);
             self.redraw.mark(RedrawFlags::SELECTION);
         }
     }
@@ -1373,6 +1401,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::GeometryReady => self.geometry_ready(),
+            AppEvent::ImportReady => self.imports_ready(),
         }
     }
 
@@ -1410,7 +1439,13 @@ impl ApplicationHandler<AppEvent> for App {
             self.show_properties();
         }
         let handle = self.renderer.as_ref().and_then(Renderer::gizmo_hovered);
-        let hover = self.hover_target().and_then(|item| self.hovered(item));
+        let hover = self.hover_target().and_then(|item| Hovered::of(&self.doc, item));
+        let failed = self.derived.failed().then_some("A boolean could not be computed");
+        let background = Background {
+            importing: self.importer.running(),
+            computing: self.derived.running_since(),
+            notice: self.notice.as_deref().or(failed),
+        };
         self.status.update(
             &mut self.ui,
             self.modal.as_ref(),
@@ -1418,9 +1453,10 @@ impl ApplicationHandler<AppEvent> for App {
             hover,
             &self.selection,
             &self.display,
-            &self.derived,
+            &background,
             now,
         );
+        let status_deadline = status::deadline(&background, now);
         // After input and after a frame's layout, both of which can move the
         // hover. A hover alone dirties nothing, so this cannot wait for `draw`.
         if let Some(window) = &self.window {
@@ -1431,7 +1467,7 @@ impl ApplicationHandler<AppEvent> for App {
         let bench_deadline = self.bench.as_ref().and_then(Bench::deadline);
         let (needs_frame, mut deadline) = self.redraw.before_wait(&mut self.ui, now);
         deadline = earliest(deadline, bench_deadline);
-        deadline = earliest(deadline, status::deadline(&self.derived, now));
+        deadline = earliest(deadline, status_deadline);
         if let Some(renderer) = &mut self.renderer {
             deadline = earliest(deadline, renderer.poll_deadline(now));
             deadline = earliest(deadline, renderer.pick_deadline(now));
@@ -1500,6 +1536,7 @@ impl App {
                 self.end_modal(event_loop, true);
                 self.ui.cancel_capture();
             }
+            WindowEvent::DroppedFile(path) => return self.importer.start(path.clone()),
             _ => {}
         }
 

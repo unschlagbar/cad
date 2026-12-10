@@ -13,15 +13,25 @@ use super::{
     transform::{TransformTool, axis_name},
 };
 use crate::{
-    doc::{Derived, Selected, Selection, Space},
+    doc::{Document, FaceName, Recipe, Selected, Selection, Space, op_name},
     kernel::Element,
     render::{Display, Handle},
     ui,
 };
 
 const SEPARATOR: &str = "   ·   ";
-/// A computation shorter than this goes unmentioned.
-const COMPUTING_SHOWN_AFTER: Duration = Duration::from_millis(500);
+/// Work shorter than this goes unmentioned.
+const SHOWN_AFTER: Duration = Duration::from_millis(500);
+
+/// Work beside the input: what runs and since when, and what the last of it
+/// left to say.
+pub struct Background<'a> {
+    /// A file being imported, by name.
+    pub importing: Option<(&'a str, Instant)>,
+    /// Derived geometry being computed.
+    pub computing: Option<Instant>,
+    pub notice: Option<&'a str>,
+}
 
 #[derive(Default)]
 pub struct StatusLine {
@@ -40,18 +50,21 @@ impl StatusLine {
         hover: Option<Hovered>,
         selection: &Selection,
         display: &Display,
-        derived: &Derived,
+        background: &Background,
         now: Instant,
     ) {
         self.text.clear();
         let t = &mut self.text;
-        let running = derived.running_since().map(|since| now - since);
-        let _ = match running {
-            Some(running) if running >= COMPUTING_SHOWN_AFTER => {
-                write!(t, "Computing {} s{SEPARATOR}", running.as_secs())
+        let shown = |since: Instant| Some(now - since).filter(|d| *d >= SHOWN_AFTER);
+        let _ = match (background.importing, background.computing) {
+            (Some((name, since)), _) if let Some(d) = shown(since) => {
+                write!(t, "Importing {name} {} s{SEPARATOR}", d.as_secs())
             }
-            _ if derived.failed() => write!(t, "A boolean could not be computed{SEPARATOR}"),
-            _ => Ok(()),
+            (_, Some(since)) if let Some(d) = shown(since) => write!(t, "Computing {} s{SEPARATOR}", d.as_secs()),
+            _ => match background.notice {
+                Some(notice) => write!(t, "{notice}{SEPARATOR}"),
+                None => Ok(()),
+            },
         };
         let _ = match modal {
             Some(Modal::Camera { drag, .. }) => {
@@ -87,11 +100,11 @@ impl StatusLine {
     }
 }
 
-/// When the status line changes next by itself: a computation becomes
-/// worth mentioning, or its seconds count up.
-pub fn deadline(derived: &Derived, now: Instant) -> Option<Instant> {
-    let since = derived.running_since()?;
-    let shown = since + COMPUTING_SHOWN_AFTER;
+/// When the status line changes next by itself: work becomes worth
+/// mentioning, or its seconds count up.
+pub fn deadline(background: &Background, now: Instant) -> Option<Instant> {
+    let since = background.importing.map(|(_, since)| since).or(background.computing)?;
+    let shown = since + SHOWN_AFTER;
     if now < shown {
         return Some(shown);
     }
@@ -126,10 +139,28 @@ fn transforming(t: &mut String, tool: &TransformTool, display: &Display) -> std:
 
 /// What a click would select, with its names: the body's (its shape's, or
 /// its boolean's), and for a face, the face's on the solid it comes from.
-pub struct Hovered {
-    pub body: &'static str,
+pub struct Hovered<'a> {
+    pub body: &'a str,
     pub item: Selected,
-    pub face: Option<&'static str>,
+    pub face: Option<FaceName>,
+}
+
+impl<'a> Hovered<'a> {
+    /// What the status line names for `item` of `doc`.
+    pub fn of(doc: &'a Document, item: Selected) -> Option<Self> {
+        let body = match &doc.body(item.body())?.recipe {
+            Recipe::Solid(solid) => solid.source.name(),
+            Recipe::Boolean { op, .. } => op_name(*op),
+        };
+        let face = match item {
+            Selected::Element(id, Element::Face(face)) => {
+                let (solid, face) = doc.face_source(id, face)?;
+                Some(doc.solid(solid)?.source.face_name(face))
+            }
+            _ => None,
+        };
+        Some(Hovered { body, item, face })
+    }
 }
 
 fn hovered(t: &mut String, hover: Hovered) -> std::fmt::Result {
@@ -137,7 +168,10 @@ fn hovered(t: &mut String, hover: Hovered) -> std::fmt::Result {
     match hover.item {
         Selected::Body(_) => write!(t, "{name}"),
         Selected::Element(_, Element::Face(_)) => {
-            write!(t, "{name}: face {}", hover.face.unwrap_or_default())
+            match hover.face {
+                Some(face) => write!(t, "{name}: face {face}"),
+                None => write!(t, "{name}: face"),
+            }
         }
         Selected::Element(_, Element::Edge(i)) => write!(t, "{name}: edge {}", i + 1),
         Selected::Element(_, Element::Vertex(i)) => write!(t, "{name}: vertex {}", i + 1),

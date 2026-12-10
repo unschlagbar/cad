@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use super::{BodyId, Document, Op, Recipe, Solid};
+use super::{BodyId, Document, Op, Recipe, Solid, Source};
 use crate::kernel::Mesh;
 use crate::kernel::boolean::{Csg, Error, Operand, evaluate};
 use crate::kernel::mesh_index::MeshIndex;
@@ -123,8 +123,8 @@ impl Derived {
     /// for a boolean, its operands' faces and its shown mesh's edges and
     /// vertices. `None` when there is no such body.
     pub fn element_counts(&self, doc: &Document, id: BodyId) -> Option<[u32; 3]> {
-        Some(match doc.body(id)?.recipe {
-            Recipe::Solid(solid) => solid.shape.element_counts(),
+        Some(match &doc.body(id)?.recipe {
+            Recipe::Solid(solid) => solid.source.element_counts(),
             Recipe::Boolean { .. } => {
                 let shown = self.shown(id).map(|shown| &shown.mesh);
                 let count = |n: Option<usize>| n.unwrap_or(0) as u32;
@@ -325,7 +325,7 @@ impl Shared {
         if let Some(placed) = self.solids.lock().unwrap().get(key) {
             return placed.clone();
         }
-        let mesh = solid.shape.mesh(tolerance).placed(&solid.transform);
+        let mesh = solid.source.mesh(tolerance).placed(&solid.transform);
         let index = MeshIndex::new(&mesh);
         let placed = Arc::new(Placed { mesh, index });
         self.solids.lock().unwrap().insert(key.clone(), placed.clone());
@@ -337,14 +337,14 @@ impl Shared {
 /// solids, and the solids in the order of the expression's operands.
 fn recipe(doc: &Document, id: BodyId) -> (Key, Csg, Vec<(Key, Solid)>) {
     fn build(doc: &Document, id: BodyId, key: &mut Key, solids: &mut Vec<(Key, Solid)>) -> Csg {
-        match doc.body(id).expect("a body of the recipe").recipe {
+        match &doc.body(id).expect("a body of the recipe").recipe {
             Recipe::Solid(solid) => {
-                let own = solid_key(&solid, doc.tolerance());
+                let own = solid_key(solid, doc.tolerance());
                 key.extend(&own);
-                solids.push((own, solid));
+                solids.push((own, solid.clone()));
                 Csg::Operand(solids.len() - 1)
             }
-            Recipe::Boolean { op, operands } => {
+            &Recipe::Boolean { op, operands } => {
                 key.extend([1, op as u64]);
                 let [a, b] = operands.map(|operand| build(doc, operand, key, solids));
                 match op {
@@ -360,15 +360,22 @@ fn recipe(doc: &Document, id: BodyId) -> (Key, Csg, Vec<(Key, Solid)>) {
     (key, csg, solids)
 }
 
-/// A solid's key: its shape, its mesh's tolerance and its transform.
+/// A solid's key: its shape and its mesh's tolerance, or its import, then
+/// its transform.
 fn solid_key(solid: &Solid, tolerance: f64) -> Key {
-    let (kind, parameters) = solid.shape.key();
+    let mut key = match &solid.source {
+        Source::Shape(shape) => {
+            let (kind, parameters) = shape.key();
+            let mut key = vec![0, u64::from(kind)];
+            key.extend(parameters);
+            key.push(tolerance.to_bits());
+            key
+        }
+        Source::Import(import) => vec![2, import.id()],
+    };
     let t = &solid.transform;
     let numbers = [t.translation.to_array(), t.scale.to_array()].concat();
     let rotation = [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w];
-    let mut key = vec![0, u64::from(kind)];
-    key.extend(parameters);
-    key.push(tolerance.to_bits());
     key.extend(numbers.iter().chain(&rotation).map(|x| x.to_bits()));
     key
 }

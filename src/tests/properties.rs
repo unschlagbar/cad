@@ -1,7 +1,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::app::properties::{LastOp, solid_command, solid_value, solid_with};
-use crate::doc::{Body, BodyId, Command, Recipe, Solid, Space, TransformValue};
+use crate::doc::{Body, BodyId, Command, Recipe, Solid, Source, Space, TransformValue};
 use crate::kernel::Shape;
 use crate::math::{Transform, Vec3};
 use crate::ui::Field;
@@ -10,7 +10,7 @@ const ID: BodyId = BodyId(3);
 
 fn solid() -> Solid {
     Solid {
-        shape: Shape::Sphere { radius: 1.0 },
+        source: Source::Shape(Shape::Sphere { radius: 1.0 }),
         transform: Transform::at(Vec3::new(1.0, 2.0, 3.0)),
     }
 }
@@ -66,7 +66,7 @@ fn a_last_add_changes_its_body() {
         Command::AddBodies(vec![Body {
             id: ID,
             recipe: Recipe::Solid(Solid {
-                shape: Shape::Sphere { radius: 2.5 },
+                source: Source::Shape(Shape::Sphere { radius: 2.5 }),
                 ..solid()
             }),
         }])

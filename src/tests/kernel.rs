@@ -47,7 +47,7 @@ fn primitives_face_outward() {
             let center = (a + b + c) * (1.0 / 3.0);
             let surface = mesh.faces[triangle.face as usize].surface;
             assert!(
-                normal.dot(surface.normal_at(center)) > 0.0,
+                normal.dot(surface.normal_at(center).unwrap()) > 0.0,
                 "{shape:?}: triangle {i}"
             );
             volume += a.dot(b.cross(c)) / 6.0;
@@ -249,8 +249,8 @@ fn placed_surfaces_keep_their_normals() {
                 let local = mesh.points[p as usize];
                 let world = placed.points[p as usize];
                 assert!((world - matrix.transform_point(local)).length() < 1e-12);
-                let expected = to_world(surface.normal_at(local));
-                assert!((moved.normal_at(world) - expected).length() < 1e-9);
+                let expected = to_world(surface.normal_at(local).unwrap());
+                assert!((moved.normal_at(world).unwrap() - expected).length() < 1e-9);
             }
         }
     }

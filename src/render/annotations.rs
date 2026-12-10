@@ -13,7 +13,7 @@ use pyronyx::vk::Rect2D;
 
 use super::{Display, OrbitCamera, gizmo::axis_color};
 use crate::{
-    doc::{Body, BodyId, Document},
+    doc::{Body, BodyId, Document, Source},
     kernel::Shape,
     math::Vec3,
 };
@@ -125,8 +125,8 @@ impl Annotations {
         if !display.dimensions {
             return;
         }
-        let as_box = |body: &Body| match body.solid()?.shape {
-            Shape::Box { size } => Some((body.solid()?.transform, size)),
+        let as_box = |body: &Body| match body.solid()?.source {
+            Source::Shape(Shape::Box { size }) => Some((body.solid()?.transform, size)),
             _ => None,
         };
         let dimensioned = match active {

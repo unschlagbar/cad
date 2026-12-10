@@ -21,7 +21,7 @@ use super::{
     scene_pass,
 };
 use crate::{
-    doc::{BodyId, Derived, Document, Recipe, Selected, Selection},
+    doc::{BodyId, Derived, Document, Recipe, Selected, Selection, Source},
     kernel::{Element, Mesh},
     math::{Frustum, Mat4, Transform, Vec3},
 };
@@ -192,12 +192,22 @@ impl Part {
 }
 
 /// What a mesh on the GPU was made from: a shape's parameters at a
-/// tolerance, or a boolean's shown mesh by its generation.
+/// tolerance, an import, or a boolean's shown mesh by its generation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum MeshKey {
     /// The shape's key and its tolerance's bits.
     Shape((u8, [u64; 3]), u64),
+    Import(u64),
     Derived(u64),
+}
+
+impl MeshKey {
+    fn of(source: &Source, tolerance: f64) -> Self {
+        match source {
+            Source::Shape(shape) => MeshKey::Shape(shape.key(), tolerance.to_bits()),
+            Source::Import(import) => MeshKey::Import(import.id()),
+        }
+    }
 }
 
 /// Where a mesh lies in its page: byte offsets into the buffer.
@@ -267,6 +277,9 @@ struct Encoded {
     vertex_of: HashMap<(u32, u32), u32>,
     /// Triangle indices sorted by face.
     by_face: Vec<u32>,
+    /// A freeform face's normals so far, per vertex from its first: the
+    /// sum of its triangles' around each, weighted by area.
+    normal_sums: Vec<Vec3>,
 }
 
 /// One pipeline per part of a mesh, for one pass.
@@ -373,11 +386,11 @@ impl Bodies {
 
     fn update_geometry(&mut self, base: &VkBase, doc: &Document, derived: &Derived) {
         self.drawn.clear();
-        let tolerance = doc.tolerance().to_bits();
+        let tolerance = doc.tolerance();
         for top in doc.tops() {
             match (&top.recipe, derived.shown(top.id)) {
                 (Recipe::Solid(solid), _) => self.drawn.push(Drawn {
-                    key: MeshKey::Shape(solid.shape.key(), tolerance),
+                    key: MeshKey::of(&solid.source, tolerance),
                     body: top.id,
                     top: top.id,
                     first_face: 0,
@@ -391,14 +404,14 @@ impl Bodies {
                 (Recipe::Boolean { .. }, None) => {
                     let mut first_face = 0;
                     for id in doc.solids(top.id) {
-                        let shape = doc.solid(id).expect("a solid").shape;
+                        let source = &doc.solid(id).expect("a solid").source;
                         self.drawn.push(Drawn {
-                            key: MeshKey::Shape(shape.key(), tolerance),
+                            key: MeshKey::of(source, tolerance),
                             body: id,
                             top: top.id,
                             first_face,
                         });
-                        first_face += shape.element_counts()[0];
+                        first_face += source.element_counts()[0];
                     }
                 }
             }
@@ -428,9 +441,9 @@ impl Bodies {
                 continue;
             }
             let entry = match key {
-                MeshKey::Shape(..) => {
-                    let shape = doc.solid(body).expect("a solid").shape;
-                    self.upload(base, &shape.mesh(doc.tolerance()))
+                MeshKey::Shape(..) | MeshKey::Import(_) => {
+                    let source = &doc.solid(body).expect("a solid").source;
+                    self.upload(base, &source.mesh(tolerance))
                 }
                 MeshKey::Derived(_) => {
                     let shown = derived.shown(body).expect("a shown mesh");
@@ -538,7 +551,7 @@ impl Bodies {
         self.bounds.clear();
         for drawn in &self.drawn {
             let (transform, sphere) = match drawn.key {
-                MeshKey::Shape(..) => {
+                MeshKey::Shape(..) | MeshKey::Import(_) => {
                     let solid = doc.solid(drawn.body).expect("bodies changed without geometry");
                     (solid.transform, solid.bounding_sphere())
                 }
@@ -957,21 +970,37 @@ impl Encoded {
         let mut triangles = self.by_face.iter().map(|&t| &mesh.triangles[t as usize]).peekable();
         for face in 0..mesh.faces.len() as u32 {
             let start = self.indices.len() as u32;
+            let first_vertex = self.vertices.len();
             let surface = mesh.faces[face as usize].surface;
+            self.normal_sums.clear();
             while let Some(triangle) = triangles.next_if(|t| t.face == face) {
+                let [a, b, c] = triangle.points.map(|p| mesh.points[p as usize]);
+                let area_normal = (b - a).cross(c - a);
                 for point in triangle.points {
                     let next = self.vertices.len() as u32;
                     let vertex = *self.vertex_of.entry((point, face)).or_insert(next);
+                    let position = mesh.points[point as usize];
+                    let normal = surface.normal_at(position);
                     if vertex == next {
-                        let position = mesh.points[point as usize];
                         self.vertices.push(MeshVertex {
                             position: position.to_f32(),
-                            normal: surface.normal_at(position).to_f32(),
+                            normal: normal.unwrap_or(Vec3::ZERO).to_f32(),
                             face,
                         });
                     }
+                    if normal.is_none() {
+                        let i = vertex as usize - first_vertex;
+                        if i == self.normal_sums.len() {
+                            self.normal_sums.push(Vec3::ZERO);
+                        }
+                        self.normal_sums[i] = self.normal_sums[i] + area_normal;
+                    }
                     self.indices.push(vertex);
                 }
+            }
+            let sums = self.normal_sums.iter();
+            for (vertex, sum) in self.vertices[first_vertex..].iter_mut().zip(sums) {
+                vertex.normal = sum.normalize().to_f32();
             }
             self.faces.push(start..self.indices.len() as u32);
         }

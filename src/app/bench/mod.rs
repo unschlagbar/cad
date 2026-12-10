@@ -947,7 +947,7 @@ fn add_scene(app: &mut App) {
 fn scene_tree(doc: &Document) -> (f64, usize) {
     let mut boxes = Vec::new();
     for solid in doc.bodies().iter().filter_map(|body| body.solid()) {
-        let mesh = solid.shape.mesh(doc.tolerance());
+        let mesh = solid.source.mesh(doc.tolerance());
         let matrix = solid.transform.matrix();
         let points: Vec<Vec3> = mesh.points.iter().map(|&p| matrix.transform_point(p)).collect();
         boxes.extend(

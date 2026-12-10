@@ -7,6 +7,7 @@
 pub mod boolean;
 pub mod bvh;
 mod cdt;
+pub mod import;
 pub mod inside;
 pub mod intersect;
 pub mod mesh_index;
@@ -62,25 +63,30 @@ pub enum Surface {
         center: Vec3,
         normals: [Vec3; 3],
     },
+    /// Known only by its triangles (an import's curved faces): its normals
+    /// come from them.
+    Freeform,
 }
 
 impl Surface {
     /// A cylinder or sphere in its own frame.
     pub const UNPLACED: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
-    /// The outward unit normal at `p`, a point on the surface.
-    pub fn normal_at(&self, p: Vec3) -> Vec3 {
+    /// The outward unit normal at `p`, a point on the surface; `None` for a
+    /// freeform surface.
+    pub fn normal_at(&self, p: Vec3) -> Option<Vec3> {
         // A point's local coordinates are its offset along each of `normals`,
         // and the local normal maps to the world through them.
         let local = |origin: Vec3, normals: [Vec3; 3], axes: usize| {
             let d = p - origin;
             normals[..axes].iter().fold(Vec3::ZERO, |n, &axis| n + axis * axis.dot(d))
         };
-        match *self {
+        Some(match *self {
             Surface::Plane { normal, .. } => normal,
             Surface::Cylinder { origin, normals } => local(origin, normals, 2).normalize(),
             Surface::Sphere { center, normals } => local(center, normals, 3).normalize(),
-        }
+            Surface::Freeform => return None,
+        })
     }
 
     /// The surface moved by `transform`.
@@ -101,6 +107,7 @@ impl Surface {
                 center: matrix.transform_point(center),
                 normals: normals.map(normal),
             },
+            Surface::Freeform => Surface::Freeform,
         }
     }
 }
