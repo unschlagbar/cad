@@ -22,6 +22,11 @@ pub const EXTENSION: &str = "cad";
 const MAGIC: [u8; 8] = *b"cad\0proj";
 const VERSION: u32 = 1;
 
+/// Whether `path` names a project file, by its extension.
+pub fn is_project(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION))
+}
+
 /// The bytes of a project of `bodies`, meshed at `tolerance`.
 pub fn write(tolerance: f64, bodies: &[Body]) -> Vec<u8> {
     let mut out = Vec::new();

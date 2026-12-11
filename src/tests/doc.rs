@@ -397,3 +397,25 @@ fn imports_of_two_documents_never_share_an_id() {
         .collect();
     assert_ne!(ids[0], ids[1]);
 }
+
+#[test]
+fn modified_follows_the_history_from_the_save() {
+    let (mut doc, body) = with_sphere();
+    doc.saved_at(doc.mark());
+    assert!(!doc.modified());
+    doc.commit(moved(body.id, 1.0));
+    assert!(doc.modified());
+    doc.undo();
+    assert!(!doc.modified());
+    doc.redo();
+    doc.saved_at(doc.mark());
+    // An amend changes the saved step, so it is a change.
+    doc.amend(moved(body.id, 2.0));
+    assert!(doc.modified());
+}
+
+#[test]
+fn a_new_document_is_not_modified() {
+    assert!(!Document::default().modified());
+    assert!(!Document::empty().modified());
+}

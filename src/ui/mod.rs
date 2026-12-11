@@ -70,7 +70,11 @@ pub mod menu {
     pub const EXPORT: u16 = 17;
     pub const OPEN: u16 = 18;
     pub const SAVE: u16 = 19;
-    pub const SAVE_AS: u16 = 30;
+    pub const SAVE_AS: u16 = 40;
+    /// The answers to unsaved changes.
+    pub const SAVE_CHANGES: u16 = 41;
+    pub const DISCARD_CHANGES: u16 = 42;
+    pub const KEEP_CHANGES: u16 = 43;
     /// The pick modes, `PICK_MODE + i` for `PickMode::ALL[i]`.
     pub const PICK_MODE: u16 = 20;
     /// The add menu's shapes, `ADD + i` for `ADD_SHAPES[i]`.
@@ -578,6 +582,17 @@ pub fn add_menu() -> Vec<MenuEntry> {
         .zip(menu::ADD..)
         .map(|(shape, id)| MenuEntry::item(shape.name(), id))
         .collect()
+}
+
+/// What to do with unsaved changes in `name` before going on.
+pub fn unsaved_menu(name: &str) -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::item(format!("{name} has unsaved changes"), 0).enabled(false),
+        MenuEntry::Separator,
+        MenuEntry::item("Save", menu::SAVE_CHANGES),
+        MenuEntry::item("Don't save", menu::DISCARD_CHANGES),
+        MenuEntry::item("Cancel", menu::KEEP_CHANGES).shortcut("Esc"),
+    ]
 }
 
 /// Shows `text` as the title bar's name.

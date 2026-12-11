@@ -79,6 +79,14 @@ pub enum AppEvent {
     FilesReady,
 }
 
+/// What can wait for unsaved changes.
+enum Proceed {
+    Exit,
+    /// The file dialog for a project to open.
+    Open,
+    OpenFile(PathBuf),
+}
+
 pub struct App {
     doc: Document,
     /// The meshes of the document's booleans.
@@ -92,6 +100,10 @@ pub struct App {
     files_waiting: bool,
     /// The project file the document was opened from or saved to.
     project: Option<PathBuf>,
+    /// What waits for unsaved changes to be saved or discarded.
+    proceed: Option<Proceed>,
+    /// Whether the title shows unsaved changes.
+    title_modified: bool,
     /// What the last background work left to say, until the document
     /// changes again.
     notice: Option<String>,
@@ -203,6 +215,8 @@ impl App {
             files,
             files_waiting: false,
             project: None,
+            proceed: None,
+            title_modified: false,
             notice: None,
             selection: Selection::default(),
             display,
@@ -592,7 +606,7 @@ impl App {
                         window.set_maximized(!window.is_maximized());
                     }
                 }
-                (ui::CLOSE, UiEvent::Release(MouseButton::Left)) => event_loop.exit(),
+                (ui::CLOSE, UiEvent::Release(MouseButton::Left)) => self.ask_unsaved(event_loop, Proceed::Exit),
                 (ui::ANIMATE, UiEvent::Toggle(on)) => display.animate = on,
                 (ui::DIMENSIONS, UiEvent::Toggle(on)) => display.dimensions = on,
                 (ui::GIZMO, UiEvent::Toggle(on)) => display.gizmo = on,
@@ -659,7 +673,18 @@ impl App {
                 display.dimensions = !display.dimensions;
                 return;
             }
-            id if (ui::menu::PICK_MODE..ui::menu::ADD).contains(&id) => {
+            ui::menu::SAVE_CHANGES => Action::Save,
+            ui::menu::DISCARD_CHANGES => {
+                if let Some(then) = self.proceed.take() {
+                    self.go_on(event_loop, then);
+                }
+                return;
+            }
+            ui::menu::KEEP_CHANGES => {
+                self.proceed = None;
+                return;
+            }
+            id if (ui::menu::PICK_MODE..ui::menu::PICK_MODE + PickMode::ALL.len() as u16).contains(&id) => {
                 match PickMode::ALL.get((id - ui::menu::PICK_MODE) as usize) {
                     // The menu checks the current mode, and choosing it keeps it.
                     Some(&mode) if mode != self.selection.mode() => Action::PickMode(mode),
@@ -912,7 +937,38 @@ impl App {
 
     /// Saves the document as a project to `file` on a thread.
     fn save(&mut self, file: PathBuf) {
-        self.files.save(file, self.doc.tolerance(), self.doc.bodies().to_vec());
+        let bodies = self.doc.bodies().to_vec();
+        self.files.save(file, self.doc.mark(), self.doc.tolerance(), bodies);
+    }
+
+    /// Goes on with `then` once the document has no unsaved changes, else
+    /// asks whether to save them first.
+    fn ask_unsaved(&mut self, event_loop: &ActiveEventLoop, then: Proceed) {
+        if !self.doc.modified() {
+            return self.go_on(event_loop, then);
+        }
+        self.proceed = Some(then);
+        let name = self.project.as_deref().and_then(Path::file_name);
+        let name = name.map_or("The model".into(), |name| name.to_string_lossy());
+        let center = Vec2::new(self.size.width as f32 / 2.0, self.size.height as f32 / 2.0);
+        self.ui.open_menu(ui::unsaved_menu(&name), center, ui::MENU);
+    }
+
+    fn go_on(&mut self, event_loop: &ActiveEventLoop, then: Proceed) {
+        match then {
+            Proceed::Exit => event_loop.exit(),
+            Proceed::Open => {
+                let request = FileRequest {
+                    title: "Open a project".into(),
+                    directory: self.files.folder().to_owned(),
+                    extensions: &[project::EXTENSION],
+                    name: String::new(),
+                    save: false,
+                };
+                self.ui.open_file_dialog(request, ui::OPEN);
+            }
+            Proceed::OpenFile(path) => self.files.open(path),
+        }
     }
 
     /// Makes `doc` the document, with nothing selected, and frames it. The
@@ -936,13 +992,20 @@ impl App {
 
     /// The project file the document belongs to, shown in the title.
     fn set_project(&mut self, path: Option<PathBuf>) {
-        let name = path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
-        let title = name.map_or("CAD".to_string(), |name| format!("{name} - CAD"));
+        self.project = path;
+        self.show_title();
+    }
+
+    /// The project's name in the title, marked while it has unsaved changes.
+    fn show_title(&mut self) {
+        self.title_modified = self.doc.modified();
+        let name = self.project.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy());
+        let mark = if self.title_modified { "*" } else { "" };
+        let title = name.map_or(format!("CAD{mark}"), |name| format!("{name}{mark} - CAD"));
         ui::show_title(&mut self.ui, &title);
         if let Some(window) = &self.window {
             window.set_title(&title);
         }
-        self.project = path;
     }
 
     /// Writes the bodies an export takes to `file` on a thread, or says why not.
@@ -969,14 +1032,21 @@ impl App {
     /// Takes the files that are done: an opened project replaces the
     /// document, an import adds its body as its own step, selected and
     /// framed, and the status line says what each found.
-    fn files_ready(&mut self) {
+    fn files_ready(&mut self, event_loop: &ActiveEventLoop) {
         for saved in self.files.saved() {
             self.notice = Some(match saved.result {
-                Ok((path, ())) => {
+                Ok((path, mark)) => {
+                    self.doc.saved_at(mark);
                     self.set_project(Some(path));
+                    if let Some(then) = self.proceed.take() {
+                        self.go_on(event_loop, then);
+                    }
                     format!("Saved {}", saved.name)
                 }
-                Err(reason) => format!("{} was not saved: {reason}", saved.name),
+                Err(reason) => {
+                    self.proceed = None;
+                    format!("{} was not saved: {reason}", saved.name)
+                }
             });
         }
         for opened in self.files.opened() {
@@ -1149,16 +1219,7 @@ impl App {
                 };
                 self.ui.open_file_dialog(request, ui::EXPORT);
             }
-            Action::Open => {
-                let request = FileRequest {
-                    title: "Open a project".into(),
-                    directory: self.files.folder().to_owned(),
-                    extensions: &[project::EXTENSION],
-                    name: String::new(),
-                    save: false,
-                };
-                self.ui.open_file_dialog(request, ui::OPEN);
-            }
+            Action::Open => self.ask_unsaved(event_loop, Proceed::Open),
             Action::Save if let Some(path) = self.project.clone() => self.save(path),
             Action::Save | Action::SaveAs => {
                 let name = self.project.as_deref().and_then(Path::file_name);
@@ -1640,7 +1701,15 @@ impl ApplicationHandler<AppEvent> for App {
         self.handle_ui_events(event_loop);
         if self.files_waiting && !self.doc.previewing() {
             self.files_waiting = false;
-            self.files_ready();
+            self.files_ready(event_loop);
+        }
+        // What waited for a save goes when nothing asks or saves any more:
+        // its menu or dialog was closed without an answer.
+        if self.proceed.is_some() && !self.ui.menu_open() && !self.ui.file_dialog_open() && !self.files.saving() {
+            self.proceed = None;
+        }
+        if self.doc.modified() != self.title_modified {
+            self.show_title();
         }
         self.animate_view(now);
         self.sync_ui_grab(event_loop);
@@ -1745,7 +1814,7 @@ impl App {
                 self.redraw.mark(RedrawFlags::UI | RedrawFlags::OVERLAY);
                 return;
             }
-            WindowEvent::CloseRequested => return event_loop.exit(),
+            WindowEvent::CloseRequested => return self.ask_unsaved(event_loop, Proceed::Exit),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
                 // Ctrl snaps at once, without waiting for motion.
@@ -1754,6 +1823,9 @@ impl App {
             WindowEvent::Focused(false) => {
                 self.end_modal(event_loop, true);
                 self.ui.cancel_capture();
+            }
+            WindowEvent::DroppedFile(path) if project::is_project(path) => {
+                return self.ask_unsaved(event_loop, Proceed::OpenFile(path.clone()));
             }
             WindowEvent::DroppedFile(path) => return self.files.import(path.clone()),
             _ => {}

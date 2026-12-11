@@ -128,6 +128,8 @@ pub struct Document {
     undo: Vec<Step>,
     redo: Vec<Step>,
     next_step: u64,
+    /// Where the history was when the document was last saved or opened.
+    saved: Mark,
     /// The inverse of the first preview since the last commit or cancel: it
     /// restores the state from before the preview began. Previews between two
     /// commits change the same values, so later inverses are not needed.
@@ -173,6 +175,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             next_step: 0,
+            saved: Mark { depth: 0, last: None },
             preview: None,
         }
     }
@@ -420,6 +423,17 @@ impl Document {
         mark_of(&self.undo)
     }
 
+    /// The document was saved as it was at `mark`.
+    pub fn saved_at(&mut self, mark: Mark) {
+        self.saved = mark;
+    }
+
+    /// Whether the history has moved since the document was last saved or
+    /// opened; undoing back there makes it unmodified again.
+    pub fn modified(&self) -> bool {
+        self.saved != self.mark()
+    }
+
     /// Where the history was before its last step.
     pub fn mark_before_last(&self) -> Mark {
         mark_of(&self.undo[..self.undo.len().saturating_sub(1)])
@@ -454,6 +468,9 @@ impl Document {
         };
         let inverse = step.inverse.clone();
         step.forward = command.clone();
+        // A changed step is another place in the history.
+        step.serial = self.next_step;
+        self.next_step += 1;
         self.apply(inverse);
         self.apply(command);
         self.redo.clear();

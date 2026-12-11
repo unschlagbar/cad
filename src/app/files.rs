@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::jobs::Jobs;
-use crate::doc::{Body, BodyId, Derived, Document, Recipe};
+use crate::doc::{Body, BodyId, Derived, Document, Mark, Recipe};
 use crate::io::{project, read_mesh, write_stl};
 use crate::kernel::Mesh;
 use crate::kernel::import::{Report, import};
@@ -49,7 +49,7 @@ pub struct Files {
     folder: PathBuf,
     imports: Jobs<Result<(Mesh, Report), String>>,
     exports: Jobs<Result<usize, String>>,
-    saves: Jobs<Result<(PathBuf, ()), String>>,
+    saves: Jobs<Result<(PathBuf, Mark), String>>,
     opens: Jobs<Result<(PathBuf, Document), String>>,
 }
 
@@ -84,9 +84,10 @@ impl Files {
         self.exports.start(name, move || write(&path, &bodies));
     }
 
-    /// Saves `bodies` at `tolerance` as a project: through a file beside
-    /// it, renamed over it once written, so a failed save keeps the old one.
-    pub fn save(&mut self, path: PathBuf, tolerance: f64, bodies: Vec<Body>) {
+    /// Saves `bodies` at `tolerance`, the document at history `mark`, as a
+    /// project: through a file beside it, renamed over it once written, so
+    /// a failed save keeps the old one.
+    pub fn save(&mut self, path: PathBuf, mark: Mark, tolerance: f64, bodies: Vec<Body>) {
         let name = self.remember(&path);
         self.saves.start(name, move || {
             let mut part = path.clone().into_os_string();
@@ -95,7 +96,7 @@ impl Files {
             if written.is_err() {
                 let _ = std::fs::remove_file(&part);
             }
-            written.map(|()| (path, ())).map_err(|e| e.to_string())
+            written.map(|()| (path, mark)).map_err(|e| e.to_string())
         });
     }
 
@@ -108,7 +109,7 @@ impl Files {
         });
     }
 
-    pub fn saved(&mut self) -> Vec<Project<()>> {
+    pub fn saved(&mut self) -> Vec<Project<Mark>> {
         let done = self.saves.receive().into_iter();
         done.map(|(name, result)| Project { name, result }).collect()
     }
@@ -128,6 +129,10 @@ impl Files {
     pub fn exported(&mut self) -> Vec<Exported> {
         let done = self.exports.receive().into_iter();
         done.map(|(name, result)| Exported { name, result }).collect()
+    }
+
+    pub fn saving(&self) -> bool {
+        self.saves.running().is_some()
     }
 
     /// The file being read or written longest, as what is done to it, its

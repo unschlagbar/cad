@@ -107,3 +107,11 @@ fn a_damaged_project_never_panics() {
         let _ = read(&damaged);
     }
 }
+
+#[test]
+fn a_project_is_known_by_its_extension() {
+    use crate::io::project::is_project;
+    assert!(is_project(std::path::Path::new("a/part.cad")));
+    assert!(is_project(std::path::Path::new("PART.CAD")));
+    assert!(!is_project(std::path::Path::new("part.stl")));
+}
