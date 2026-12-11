@@ -586,6 +586,7 @@ impl<'a> Arrangement<'a> {
                     curves.entry([u.min(v), u.max(v)]).or_default().push(segment.source);
                 });
             }
+            triangulation.improve();
             for ids in triangulation.triangles() {
                 let mut relations = unknown.clone();
                 for &(k, other) in &work.coplanar {

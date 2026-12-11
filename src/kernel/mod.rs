@@ -6,7 +6,7 @@
 #[cfg_attr(not(test), expect(dead_code))]
 pub mod boolean;
 pub mod bvh;
-mod cdt;
+pub mod cdt;
 pub mod import;
 pub mod inside;
 pub mod intersect;

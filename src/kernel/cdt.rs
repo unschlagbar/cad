@@ -1,9 +1,10 @@
 //! A triangle split by points and segments in its plane: every point becomes
 //! a vertex, every segment a chain of edges. Decided exactly in a projection
 //! along an axis the triangle is not parallel to. Not a Delaunay
-//! triangulation: any triangulation that respects the segments will do.
+//! triangulation, but [`Triangulation::improve`] flips edges away from
+//! slivers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::math::Vec3;
 use crate::math::predicates::{Point, Sign, compare_on, orient2d_approx, orient2d_points};
@@ -24,6 +25,8 @@ pub struct Triangulation {
     edges: HashMap<(u32, u32), usize>,
     /// A triangle at each point.
     at: Vec<usize>,
+    /// The edges segments made, lower point first: never flipped.
+    fixed: HashSet<(u32, u32)>,
     /// Where the last point was found: the next one is usually near it.
     last: usize,
     /// The state of the walk's choices (xorshift).
@@ -50,6 +53,7 @@ impl Triangulation {
             triangles: Vec::new(),
             edges: HashMap::new(),
             at: vec![0; 3],
+            fixed: HashSet::new(),
             last: 0,
             choice: 0x9e37_79b9,
         };
@@ -246,9 +250,57 @@ impl Triangulation {
         };
         while u != v {
             let reached = self.advance(u, v);
+            self.fixed.insert((u.min(reached), u.max(reached)));
             piece(self.ids[u as usize], self.ids[reached as usize]);
             u = reached;
         }
+    }
+
+    /// Flips each edge that no segment made while that makes the smallest
+    /// angle of its two triangles larger. Ear clipping leaves slivers at
+    /// points nearly in line, which the rounding of a result tips through
+    /// their neighbours. A flip is decided exactly; only the angles are in
+    /// f64, and every flip raises the sorted angles, so it ends.
+    pub fn improve(&mut self) {
+        let mut pending: Vec<(u32, u32)> = (self.triangles.iter())
+            .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+            .filter(|&(i, j)| i < j)
+            .collect();
+        while let Some((i, j)) = pending.pop() {
+            if self.fixed.contains(&(i.min(j), i.max(j))) {
+                continue;
+            }
+            let (Some(t), Some(n)) = (self.across(i, j), self.across(j, i)) else {
+                continue;
+            };
+            let (q, w) = (third(self.triangles[t], i, j), third(self.triangles[n], j, i));
+            let made = [[i, w, q], [w, j, q]];
+            let smallest = |tris: [[u32; 3]; 2]| tris.map(|t| self.smallest_angle(t)).into_iter().fold(f64::INFINITY, f64::min);
+            if smallest(made) <= smallest([self.triangles[t], self.triangles[n]])
+                || made.iter().any(|&[a, b, c]| self.orient(a, b, c) != Sign::Positive)
+            {
+                continue;
+            }
+            self.unlink(t);
+            self.unlink(n);
+            self.triangles[t] = made[0];
+            self.triangles[n] = made[1];
+            self.link(t);
+            self.link(n);
+            pending.extend([(i, w), (w, j), (j, q), (q, i)]);
+        }
+    }
+
+    /// The smallest angle of a triangle, in radians, the same for any order
+    /// of its points.
+    fn smallest_angle(&self, t: [u32; 3]) -> f64 {
+        let p = t.map(|i| self.boxes[i as usize].0);
+        (0..3)
+            .map(|k| {
+                let (u, v) = (p[(k + 1) % 3] - p[k], p[(k + 2) % 3] - p[k]);
+                u.cross(v).length().atan2(u.dot(v))
+            })
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// Makes the segment from `u` toward `v` an edge up to the first vertex on

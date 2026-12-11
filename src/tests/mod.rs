@@ -4,6 +4,7 @@ mod app;
 mod bench;
 mod boolean;
 mod bvh;
+mod cdt;
 mod doc;
 mod expansion;
 mod files;
