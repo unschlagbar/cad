@@ -1,14 +1,14 @@
-//! Files read and written beside the event loop: meshes imported, and
-//! bodies exported as STL, each on a thread of its own, because a large
-//! one takes seconds.
+//! Files read and written beside the event loop: meshes imported, bodies
+//! exported as STL, and projects saved and opened, each on a thread of its
+//! own, because a large one takes seconds.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::jobs::Jobs;
-use crate::doc::{BodyId, Derived, Document, Recipe};
-use crate::io::{read_mesh, write_stl};
+use crate::doc::{Body, BodyId, Derived, Document, Recipe};
+use crate::io::{project, read_mesh, write_stl};
 use crate::kernel::Mesh;
 use crate::kernel::import::{Report, import};
 use crate::kernel::soup::{Check, check};
@@ -38,11 +38,19 @@ pub struct ExportBody {
     transform: Option<Transform>,
 }
 
+/// A project saved or opened: its file, and the document read from it.
+pub struct Project<T> {
+    pub name: String,
+    pub result: Result<(PathBuf, T), String>,
+}
+
 pub struct Files {
     /// The folder of the last file read or written, where the file dialog opens.
     folder: PathBuf,
     imports: Jobs<Result<(Mesh, Report), String>>,
     exports: Jobs<Result<usize, String>>,
+    saves: Jobs<Result<(PathBuf, ()), String>>,
+    opens: Jobs<Result<(PathBuf, Document), String>>,
 }
 
 impl Files {
@@ -52,7 +60,9 @@ impl Files {
         Self {
             folder: std::env::current_dir().unwrap_or_default(),
             imports: Jobs::new(notify.clone()),
-            exports: Jobs::new(notify),
+            exports: Jobs::new(notify.clone()),
+            saves: Jobs::new(notify.clone()),
+            opens: Jobs::new(notify),
         }
     }
 
@@ -74,6 +84,40 @@ impl Files {
         self.exports.start(name, move || write(&path, &bodies));
     }
 
+    /// Saves `bodies` at `tolerance` as a project: through a file beside
+    /// it, renamed over it once written, so a failed save keeps the old one.
+    pub fn save(&mut self, path: PathBuf, tolerance: f64, bodies: Vec<Body>) {
+        let name = self.remember(&path);
+        self.saves.start(name, move || {
+            let mut part = path.clone().into_os_string();
+            part.push(".part");
+            let written = std::fs::write(&part, project::write(tolerance, &bodies)).and_then(|()| std::fs::rename(&part, &path));
+            if written.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            written.map(|()| (path, ())).map_err(|e| e.to_string())
+        });
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        let name = self.remember(&path);
+        self.opens.start(name, move || {
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let doc = project::read(&bytes).map_err(|e| e.to_string())?;
+            Ok((path, doc))
+        });
+    }
+
+    pub fn saved(&mut self) -> Vec<Project<()>> {
+        let done = self.saves.receive().into_iter();
+        done.map(|(name, result)| Project { name, result }).collect()
+    }
+
+    pub fn opened(&mut self) -> Vec<Project<Document>> {
+        let done = self.opens.receive().into_iter();
+        done.map(|(name, result)| Project { name, result }).collect()
+    }
+
     /// The imports that are done, in the order they finished.
     pub fn imported(&mut self) -> Vec<Imported> {
         let done = self.imports.receive().into_iter();
@@ -89,14 +133,19 @@ impl Files {
     /// The file being read or written longest, as what is done to it, its
     /// name, and since when.
     pub fn running(&self) -> Option<(&'static str, &str, Instant)> {
-        let imports = self.imports.running().map(|(name, since)| ("Importing", name, since));
-        let exports = self.exports.running().map(|(name, since)| ("Exporting", name, since));
-        imports.into_iter().chain(exports).min_by_key(|(.., since)| *since)
+        let running = [
+            self.imports.running().map(|(name, since)| ("Importing", name, since)),
+            self.exports.running().map(|(name, since)| ("Exporting", name, since)),
+            self.saves.running().map(|(name, since)| ("Saving", name, since)),
+            self.opens.running().map(|(name, since)| ("Opening", name, since)),
+        ];
+        running.into_iter().flatten().min_by_key(|(.., since)| *since)
     }
 
-    /// Cancels every file being read or written; returns how many there were.
+    /// Cancels every file being read or written; returns how many there
+    /// were. A save that is cancelled may still be written.
     pub fn cancel(&mut self) -> usize {
-        self.imports.cancel() + self.exports.cancel()
+        self.imports.cancel() + self.exports.cancel() + self.saves.cancel() + self.opens.cancel()
     }
 
     /// Opens the next dialog in `path`'s folder; returns its file name.

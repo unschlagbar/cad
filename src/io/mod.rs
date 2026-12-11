@@ -4,6 +4,7 @@
 
 mod obj;
 mod ply;
+pub mod project;
 mod stl;
 
 pub use stl::write as write_stl;

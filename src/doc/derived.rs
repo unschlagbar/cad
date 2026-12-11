@@ -119,6 +119,19 @@ impl Derived {
         self.bodies.get(&id)?.shown.as_ref()
     }
 
+    /// Forgets every body's meshes and stops what runs: the bodies of
+    /// another document follow, whose ids may name other recipes.
+    pub fn reset(&mut self) {
+        for entry in self.bodies.values() {
+            if let Some((stop, _)) = &entry.running {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+        self.bodies.clear();
+        self.shared.queue.lock().unwrap().jobs.clear();
+        self.shared.solids.lock().unwrap().clear();
+    }
+
     /// The mesh of top boolean `id` for the recipe it has now, once it is
     /// computed.
     pub fn current(&self, id: BodyId) -> Option<&Arc<Mesh>> {

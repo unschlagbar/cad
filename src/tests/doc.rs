@@ -380,3 +380,20 @@ fn a_mark_a_new_step_replaced_is_gone() {
     assert!(!doc.restore(mark));
     assert_eq!(x_of(&doc, body.id), 2.0);
 }
+
+#[test]
+fn imports_of_two_documents_never_share_an_id() {
+    use crate::kernel::import::Report;
+    let mesh = || Shape::Box { size: Vec3::ONE }.mesh(0.01);
+    let ids: Vec<u64> = (0..2)
+        .map(|_| {
+            let mut doc = Document::empty();
+            let body = doc.new_import("a.stl".into(), mesh(), Report::default());
+            match &solid(&body).source {
+                Source::Import(import) => import.id(),
+                Source::Shape(_) => unreachable!(),
+            }
+        })
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+}

@@ -45,7 +45,7 @@ use crate::{
         Body, BodyId, Command, Derived, Document, Mark, Op, PickMode, Recipe, Selected,
         Selection, Source, op_name, select_all,
     },
-    io,
+    io::{self, project},
     kernel::{Element, Mesh},
     math::{Quat, Transform, Vec3},
     render::{
@@ -87,6 +87,11 @@ pub struct App {
     /// that made it start, which cancelling the computation restores.
     computing_from: Option<Mark>,
     files: Files,
+    /// Results of `files` are ready; they are taken once no preview runs,
+    /// so a commit never folds into one.
+    files_waiting: bool,
+    /// The project file the document was opened from or saved to.
+    project: Option<PathBuf>,
     /// What the last background work left to say, until the document
     /// changes again.
     notice: Option<String>,
@@ -196,6 +201,8 @@ impl App {
             doc,
             derived,
             files,
+            files_waiting: false,
+            project: None,
             notice: None,
             selection: Selection::default(),
             display,
@@ -604,6 +611,16 @@ impl App {
                         self.export(file);
                     }
                 }
+                (ui::OPEN, UiEvent::FileChosen) => {
+                    if let Some(file) = self.ui.take_chosen_file() {
+                        self.files.open(file);
+                    }
+                }
+                (ui::SAVE, UiEvent::FileChosen) => {
+                    if let Some(file) = self.ui.take_chosen_file() {
+                        self.save(file);
+                    }
+                }
                 (message, UiEvent::Value(change)) => {
                     if let Some(field) = self.properties.field(message) {
                         self.edit_property(field, change);
@@ -635,6 +652,9 @@ impl App {
             ui::menu::FRAME_SELECTED => Action::FrameSelected,
             ui::menu::IMPORT => Action::Import,
             ui::menu::EXPORT => Action::Export,
+            ui::menu::OPEN => Action::Open,
+            ui::menu::SAVE => Action::Save,
+            ui::menu::SAVE_AS => Action::SaveAs,
             ui::menu::DIMENSIONS => {
                 display.dimensions = !display.dimensions;
                 return;
@@ -890,6 +910,41 @@ impl App {
         format!("{stem}.stl")
     }
 
+    /// Saves the document as a project to `file` on a thread.
+    fn save(&mut self, file: PathBuf) {
+        self.files.save(file, self.doc.tolerance(), self.doc.bodies().to_vec());
+    }
+
+    /// Makes `doc` the document, with nothing selected, and frames it. The
+    /// old document's derived meshes are forgotten, because its body ids
+    /// may name other recipes in the new one.
+    fn replace_document(&mut self, doc: Document) {
+        self.doc = doc;
+        self.derived.reset();
+        self.selection.clear();
+        self.hover = None;
+        self.hover_stale = true;
+        self.pending_click = None;
+        self.computing_from = None;
+        self.set_last_op(None);
+        self.document_changed(self.doc.mark());
+        self.redraw.mark(RedrawFlags::SELECTION);
+        if let Some(sphere) = self.doc.bounds() {
+            self.frame_view(sphere);
+        }
+    }
+
+    /// The project file the document belongs to, shown in the title.
+    fn set_project(&mut self, path: Option<PathBuf>) {
+        let name = path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        let title = name.map_or("CAD".to_string(), |name| format!("{name} - CAD"));
+        ui::show_title(&mut self.ui, &title);
+        if let Some(window) = &self.window {
+            window.set_title(&title);
+        }
+        self.project = path;
+    }
+
     /// Writes the bodies an export takes to `file` on a thread, or says why not.
     fn export(&mut self, file: PathBuf) {
         match files::export_bodies(&self.doc, &self.derived, &self.export_ids()) {
@@ -911,9 +966,29 @@ impl App {
             .mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
     }
 
-    /// Adds the bodies of the imports that are done, each as its own step,
-    /// selected and framed, and says what each import and export found.
+    /// Takes the files that are done: an opened project replaces the
+    /// document, an import adds its body as its own step, selected and
+    /// framed, and the status line says what each found.
     fn files_ready(&mut self) {
+        for saved in self.files.saved() {
+            self.notice = Some(match saved.result {
+                Ok((path, ())) => {
+                    self.set_project(Some(path));
+                    format!("Saved {}", saved.name)
+                }
+                Err(reason) => format!("{} was not saved: {reason}", saved.name),
+            });
+        }
+        for opened in self.files.opened() {
+            match opened.result {
+                Ok((path, doc)) => {
+                    self.replace_document(doc);
+                    self.set_project(Some(path));
+                    self.notice = Some(format!("Opened {}", opened.name));
+                }
+                Err(reason) => self.notice = Some(format!("{} could not be opened: {reason}", opened.name)),
+            }
+        }
         for exported in self.files.exported() {
             self.notice = Some(files::export_summary(&exported));
         }
@@ -1073,6 +1148,28 @@ impl App {
                     save: true,
                 };
                 self.ui.open_file_dialog(request, ui::EXPORT);
+            }
+            Action::Open => {
+                let request = FileRequest {
+                    title: "Open a project".into(),
+                    directory: self.files.folder().to_owned(),
+                    extensions: &[project::EXTENSION],
+                    name: String::new(),
+                    save: false,
+                };
+                self.ui.open_file_dialog(request, ui::OPEN);
+            }
+            Action::Save if let Some(path) = self.project.clone() => self.save(path),
+            Action::Save | Action::SaveAs => {
+                let name = self.project.as_deref().and_then(Path::file_name);
+                let request = FileRequest {
+                    title: "Save the project".into(),
+                    directory: self.files.folder().to_owned(),
+                    extensions: &[project::EXTENSION],
+                    name: name.map_or(format!("model.{}", project::EXTENSION), |n| n.to_string_lossy().into_owned()),
+                    save: true,
+                };
+                self.ui.open_file_dialog(request, ui::SAVE);
             }
             Action::PickMode(mode) => {
                 let mode = if self.selection.mode() == mode {
@@ -1519,7 +1616,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::GeometryReady => self.geometry_ready(),
-            AppEvent::FilesReady => self.files_ready(),
+            AppEvent::FilesReady => self.files_waiting = true,
         }
     }
 
@@ -1541,6 +1638,10 @@ impl ApplicationHandler<AppEvent> for App {
         }
         self.flush_move();
         self.handle_ui_events(event_loop);
+        if self.files_waiting && !self.doc.previewing() {
+            self.files_waiting = false;
+            self.files_ready();
+        }
         self.animate_view(now);
         self.sync_ui_grab(event_loop);
         // Once the scene stopped moving under the cursor, not for every frame

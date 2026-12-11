@@ -45,6 +45,12 @@ pub enum Action {
     Import,
     /// Opens the file dialog for an STL of the selected bodies, else all.
     Export,
+    /// Opens the file dialog for a project to open.
+    Open,
+    /// Saves the project to its file, or asks for one.
+    Save,
+    /// Asks for a file to save the project to.
+    SaveAs,
     /// Picks in this mode, or back in the mixed one if it is the current.
     PickMode(PickMode),
     SelectAll,
@@ -148,6 +154,13 @@ impl Default for Shortcuts {
         );
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyI), Action::Import);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyE), Action::Export);
+        shortcuts.bind(Context::Global, ctrl(KeyCode::KeyO), Action::Open);
+        shortcuts.bind(Context::Global, ctrl(KeyCode::KeyS), Action::Save);
+        let ctrl_shift_s = Chord {
+            key: KeyCode::KeyS,
+            modifiers: ModifiersState::CONTROL | ModifiersState::SHIFT,
+        };
+        shortcuts.bind(Context::Global, ctrl_shift_s, Action::SaveAs);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyZ), Action::Undo);
         shortcuts.bind(Context::Global, ctrl(KeyCode::KeyY), Action::Redo);
         shortcuts.bind(

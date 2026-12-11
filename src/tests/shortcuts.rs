@@ -115,3 +115,20 @@ fn escape_cancels_the_modal_else_the_background_work() {
         Some(Action::CancelModal)
     );
 }
+
+#[test]
+fn ctrl_s_saves_and_with_shift_asks_for_a_file() {
+    let shortcuts = Shortcuts::default();
+    let s = |modifiers| Chord {
+        key: KeyCode::KeyS,
+        modifiers,
+    };
+    let global = [Context::Scene, Context::Global];
+    assert_eq!(shortcuts.lookup(&global, s(ModifiersState::CONTROL)), Some(Action::Save));
+    assert_eq!(
+        shortcuts.lookup(&global, s(ModifiersState::CONTROL | ModifiersState::SHIFT)),
+        Some(Action::SaveAs)
+    );
+    // A transform sees no file keys.
+    assert_eq!(shortcuts.lookup(&[Context::Transform], s(ModifiersState::CONTROL)), None);
+}

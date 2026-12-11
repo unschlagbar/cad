@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::kernel::import::Report;
 use crate::kernel::{Mesh, Shape};
@@ -10,7 +11,8 @@ use crate::math::{Vec3, bounding_sphere};
 /// A mesh read from a file. It never changes, and every body made from it
 /// shares it, so commands and undo steps never copy it.
 pub struct Import {
-    /// Unique in the document, so a recipe key can name it.
+    /// Unique in the process, so recipe keys and GPU meshes can name it
+    /// across documents.
     pub(super) id: u64,
     /// The file's name.
     pub name: String,
@@ -21,7 +23,9 @@ pub struct Import {
 }
 
 impl Import {
-    pub(super) fn new(id: u64, name: String, mesh: Mesh, report: Report) -> Self {
+    pub(super) fn new(name: String, mesh: Mesh, report: Report) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let points = mesh.points.iter().map(|&p| (p, 0.0));
         let bounds = bounding_sphere(points).unwrap_or((Vec3::ZERO, 0.0));
         Self {

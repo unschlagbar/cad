@@ -31,9 +31,11 @@ pub const MENU: u16 = 7;
 pub const MINIMIZE: u16 = 9;
 pub const MAXIMIZE: u16 = 10;
 pub const CLOSE: u16 = 11;
-/// The file dialogs for an import and an export.
+/// The file dialogs for an import, an export, opening and saving a project.
 pub const IMPORT: u16 = 12;
 pub const EXPORT: u16 = 13;
+pub const OPEN: u16 = 14;
+pub const SAVE: u16 = 15;
 /// The base messages of the field panels (`FieldPanel`).
 const PROPERTY_FIELDS: u16 = 1000;
 const ADJUST_FIELDS: u16 = 2000;
@@ -66,6 +68,9 @@ pub mod menu {
     pub const FRAME_SELECTED: u16 = 15;
     pub const IMPORT: u16 = 16;
     pub const EXPORT: u16 = 17;
+    pub const OPEN: u16 = 18;
+    pub const SAVE: u16 = 19;
+    pub const SAVE_AS: u16 = 30;
     /// The pick modes, `PICK_MODE + i` for `PickMode::ALL[i]`.
     pub const PICK_MODE: u16 = 20;
     /// The add menu's shapes, `ADD + i` for `ADD_SHAPES[i]`.
@@ -85,6 +90,7 @@ pub const ADD_SHAPES: [Shape; 3] = [
 ];
 const STATUS: &str = "status";
 const TITLE_BAR: &str = "title bar";
+const TITLE: &str = "title";
 const VIEWPORT: &str = "viewport";
 const MAXIMIZE_BUTTON: &str = "maximize";
 const DIMENSIONS_TOGGLE: &str = "dimensions";
@@ -202,7 +208,7 @@ fn title_bar() -> UiElement {
                 ..Default::default()
             },
             flags(ElementFlags::Transparent),
-            node!(label("CAD"), flags(ElementFlags::Transparent))
+            node!(label("CAD"), name(TITLE), flags(ElementFlags::Transparent))
         ),
         node!(
             Container {
@@ -491,8 +497,17 @@ pub fn context_menu(
         MenuEntry::submenu("Add", add_menu())
             .shortcut("Shift+A")
             .icon(icons::BOX),
-        MenuEntry::item("Import…", menu::IMPORT).shortcut("Ctrl+I"),
-        MenuEntry::item("Export STL…", menu::EXPORT).shortcut("Ctrl+E"),
+        MenuEntry::submenu(
+            "File",
+            vec![
+                MenuEntry::item("Open…", menu::OPEN).shortcut("Ctrl+O"),
+                MenuEntry::item("Save", menu::SAVE).shortcut("Ctrl+S"),
+                MenuEntry::item("Save as…", menu::SAVE_AS).shortcut("Ctrl+Shift+S"),
+                MenuEntry::Separator,
+                MenuEntry::item("Import…", menu::IMPORT).shortcut("Ctrl+I"),
+                MenuEntry::item("Export STL…", menu::EXPORT).shortcut("Ctrl+E"),
+            ],
+        ),
         MenuEntry::submenu("Select", select_menu(selection)),
         MenuEntry::item("Delete", menu::DELETE)
             .shortcut("X")
@@ -563,6 +578,15 @@ pub fn add_menu() -> Vec<MenuEntry> {
         .zip(menu::ADD..)
         .map(|(shape, id)| MenuEntry::item(shape.name(), id))
         .collect()
+}
+
+/// Shows `text` as the title bar's name.
+pub fn show_title(ui: &mut Ui, text: &str) {
+    if let Some(mut title) = ui.get_element_by_name(TITLE)
+        && title.downcast_mut::<Text>(ui).set_text(text)
+    {
+        ui.layout_changed();
+    }
 }
 
 /// Shows `text` in the status line.

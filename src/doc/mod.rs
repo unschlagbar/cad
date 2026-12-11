@@ -123,7 +123,6 @@ pub struct Document {
     /// Each operand's boolean.
     owners: HashMap<BodyId, BodyId>,
     next_id: u64,
-    next_import: u64,
     /// How far a curved surface's mesh may lie from it, in model units.
     tolerance: f64,
     undo: Vec<Step>,
@@ -160,12 +159,17 @@ fn mark_of(steps: &[Step]) -> Mark {
 impl Document {
     /// A document without bodies.
     pub fn empty() -> Self {
+        Self::with_tolerance(DEFAULT_TOLERANCE)
+    }
+
+    /// A document without bodies whose curved surfaces are meshed at
+    /// `tolerance`.
+    pub fn with_tolerance(tolerance: f64) -> Self {
         Self {
             bodies: Vec::new(),
             owners: HashMap::new(),
             next_id: 0,
-            next_import: 0,
-            tolerance: DEFAULT_TOLERANCE,
+            tolerance,
             undo: Vec::new(),
             redo: Vec::new(),
             next_step: 0,
@@ -283,11 +287,55 @@ impl Document {
 
     /// A body of a mesh read from file `name`, not yet in the document.
     pub fn new_import(&mut self, name: String, mesh: Mesh, report: Report) -> Body {
-        let import = Import::new(self.next_import, name, mesh, report);
-        self.next_import += 1;
-        let source = Source::Import(Arc::new(import));
+        let source = self.import_source(name, mesh, report);
         let transform = Transform::IDENTITY;
         self.new_body(Recipe::Solid(Solid { source, transform }))
+    }
+
+    /// A mesh read from file `name` as a source, which solids share.
+    pub fn import_source(&mut self, name: String, mesh: Mesh, report: Report) -> Source {
+        Source::Import(Arc::new(Import::new(name, mesh, report)))
+    }
+
+    /// Fills an empty document with `bodies` as they were saved, ids
+    /// included, without history. Fails, saying why, unless they are trees:
+    /// unique ids, and each boolean's operands other bodies that no other
+    /// boolean uses, every body reached from a top body.
+    pub fn restore_bodies(&mut self, mut bodies: Vec<Body>) -> Result<(), &'static str> {
+        assert!(self.bodies.is_empty(), "bodies are restored into an empty document");
+        bodies.sort_by_key(|body| body.id);
+        if bodies.windows(2).any(|pair| pair[0].id == pair[1].id) {
+            return Err("two bodies have the same id");
+        }
+        let exists = |id: BodyId| bodies.binary_search_by_key(&id, |body| body.id).is_ok();
+        let mut owners = HashMap::new();
+        for body in &bodies {
+            if let Recipe::Boolean { operands, .. } = body.recipe {
+                for operand in operands {
+                    if operand == body.id || !exists(operand) || owners.insert(operand, body.id).is_some() {
+                        return Err("a boolean's operands are not bodies of its own");
+                    }
+                }
+            }
+        }
+        // Bodies in a cycle all have an owner, so no top body reaches them.
+        let mut stack: Vec<BodyId> = bodies.iter().map(|body| body.id).filter(|id| !owners.contains_key(id)).collect();
+        let mut reached = 0;
+        while let Some(id) = stack.pop() {
+            reached += 1;
+            let i = bodies.binary_search_by_key(&id, |body| body.id).unwrap();
+            if let Recipe::Boolean { operands, .. } = bodies[i].recipe {
+                stack.extend(operands);
+            }
+        }
+        if reached != bodies.len() {
+            return Err("booleans use each other in a cycle");
+        }
+        let next_id = bodies.last().map_or(Some(0), |body| body.id.0.checked_add(1));
+        self.next_id = next_id.ok_or("a body id is too large")?;
+        self.bodies = bodies;
+        self.owners = owners;
+        Ok(())
     }
 
     /// A boolean of two different top bodies, not yet in the document;
@@ -410,6 +458,11 @@ impl Document {
         self.apply(command);
         self.redo.clear();
         true
+    }
+
+    /// Whether a preview runs: a change not yet committed or cancelled.
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some()
     }
 
     /// Undoes the running preview. Returns whether there was one.

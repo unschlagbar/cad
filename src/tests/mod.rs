@@ -15,6 +15,7 @@ mod math;
 mod mesh_index;
 mod pacing;
 mod predicates;
+mod project;
 mod properties;
 mod render;
 mod selection;
