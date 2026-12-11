@@ -200,8 +200,9 @@ pub struct Bench {
     scene_working_set: Option<u64>,
     /// GPU memory of the scene's meshes and instances.
     scene_render_data: Option<u64>,
-    /// A search tree over the scene's triangles: its build time in ms and its bytes.
-    scene_tree: Option<(f64, usize)>,
+    /// A search tree over the scene's triangles: its build time in ms, its
+    /// bytes and the triangles.
+    scene_tree: Option<(f64, usize, usize)>,
     /// Per pick, in ms: the main thread's time on it, and the time from
     /// asking to the answer. How many hit a body.
     picks: Vec<f64>,
@@ -822,6 +823,7 @@ impl Bench {
             value: value.map_or(Value::Unmeasured, Value::Number),
             limit,
             watch: None,
+            workload: None,
         };
         vec![
             measure(
@@ -958,6 +960,13 @@ impl Bench {
                 Limit::AtMost(2.0),
             ),
             measure(
+                "scene_triangles",
+                "scene: triangles",
+                "",
+                self.scene_tree.map(|(.., triangles)| triangles as f64),
+                Limit::None,
+            ),
+            measure(
                 "scene_load_s",
                 "scene: commit to drawn",
                 "s",
@@ -971,7 +980,8 @@ impl Bench {
                 self.scene_working_set.map(|bytes| bytes as f64 / MB),
                 Limit::AtMost(100.0),
             )
-            .watched(3.0),
+            .watched(3.0)
+            .of("scene_triangles"),
             measure(
                 "scene_render_data_mb",
                 "scene: render data",
@@ -979,23 +989,26 @@ impl Bench {
                 self.scene_render_data.map(|bytes| bytes as f64 / MB),
                 Limit::None,
             )
-            .watched(0.5),
+            .watched(0.5)
+            .of("scene_triangles"),
             measure(
                 "scene_tree_ms",
                 "scene: search tree, build",
                 "ms",
-                self.scene_tree.map(|(ms, _)| ms),
+                self.scene_tree.map(|(ms, ..)| ms),
                 Limit::None,
             )
-            .watched(20.0),
+            .watched(20.0)
+            .of("scene_triangles"),
             measure(
                 "scene_tree_mb",
                 "scene: search tree, memory",
                 "MB",
-                self.scene_tree.map(|(_, bytes)| bytes as f64 / MB),
+                self.scene_tree.map(|(_, bytes, _)| bytes as f64 / MB),
                 Limit::None,
             )
-            .watched(0.5),
+            .watched(0.5)
+            .of("scene_triangles"),
             measure(
                 "pick_median_ms",
                 "scene: pick main thread, median",
@@ -1003,7 +1016,8 @@ impl Bench {
                 report::median(&mut self.picks),
                 Limit::None,
             )
-            .watched(0.05),
+            .watched(0.05)
+            .of("scene_triangles"),
             measure(
                 "pick_max_ms",
                 "scene: pick main thread, max",
@@ -1039,7 +1053,8 @@ impl Bench {
                 self.box_select.map(|(ms, _)| ms),
                 Limit::None,
             )
-            .watched(3.0),
+            .watched(3.0)
+            .of("scene_triangles"),
             measure(
                 "box_select_bodies",
                 "scene: bodies box selected",
@@ -1061,7 +1076,8 @@ impl Bench {
                 report::median(&mut scene.cpu),
                 Limit::None,
             )
-            .watched(0.3),
+            .watched(0.3)
+            .of("scene_triangles"),
             measure(
                 "scene_orbit_cpu_max_ms",
                 "scene: orbit frame CPU, max",
@@ -1076,7 +1092,8 @@ impl Bench {
                 report::median(&mut scene.gpu),
                 Limit::None,
             )
-            .watched(0.3),
+            .watched(0.3)
+            .of("scene_triangles"),
             measure(
                 "scene_orbit_gpu_max_ms",
                 "scene: orbit frame GPU, max",
@@ -1105,7 +1122,8 @@ impl Bench {
                 self.import_load.map(|load| load.as_secs_f64()),
                 Limit::None,
             )
-            .watched(0.1),
+            .watched(0.1)
+            .of("import_triangles"),
             measure(
                 "import_working_set_mb",
                 "import: added working set",
@@ -1113,7 +1131,8 @@ impl Bench {
                 self.import_working_set.map(|bytes| bytes as f64 / MB),
                 Limit::AtMost(100.0),
             )
-            .watched(3.0),
+            .watched(3.0)
+            .of("import_triangles"),
             measure(
                 "hole_box_step_median_ms",
                 "hole in a box: step, median",
@@ -1143,7 +1162,8 @@ impl Bench {
                 report::median(&mut self.hole_steps[1]),
                 Limit::None,
             )
-            .watched(3.0),
+            .watched(3.0)
+            .of("hole_mesh_triangles"),
             measure(
                 "hole_mesh_step_max_ms",
                 "hole in a mesh: step, max",
@@ -1221,8 +1241,8 @@ fn add_scene(app: &mut App) {
 }
 
 /// Builds a search tree over every triangle of the document, placed: its
-/// build time in ms, without gathering the boxes, and its bytes.
-fn scene_tree(doc: &Document) -> (f64, usize) {
+/// build time in ms, without gathering the boxes, its bytes and the triangles.
+fn scene_tree(doc: &Document) -> (f64, usize, usize) {
     let mut boxes = Vec::new();
     for solid in doc.bodies().iter().filter_map(|body| body.solid()) {
         let mesh = solid.source.mesh(doc.tolerance());
@@ -1236,7 +1256,7 @@ fn scene_tree(doc: &Document) -> (f64, usize) {
     }
     let start = Instant::now();
     let tree = Bvh::new(&boxes);
-    (ms(start.elapsed()), tree.memory())
+    (ms(start.elapsed()), tree.memory(), boxes.len())
 }
 
 fn ms(duration: Duration) -> f64 {

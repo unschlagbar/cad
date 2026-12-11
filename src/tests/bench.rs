@@ -10,6 +10,7 @@ fn measure(value: Value, limit: Limit) -> Measure {
         value,
         limit,
         watch: None,
+        workload: None,
     }
 }
 
@@ -113,4 +114,26 @@ fn baselines_come_from_recent_runs_on_the_same_machine() {
     let (worse, count) = regressions(&history(&runs), &MACHINE, &[watched(21.0)]);
     assert_eq!(count, 10);
     assert!(worse.is_empty());
+}
+
+#[test]
+fn a_value_is_compared_only_with_runs_of_the_same_work() {
+    let mut out = "gpu,profile,refresh_hz,k,w\n".to_string();
+    for (k, w) in [(1.0, "100.000"), (1.0, "100.000"), (1.0, "100.000"), (5.0, "200.000"), (5.0, "200.000")] {
+        out.push_str(&format!("gpu a,release,144,{k},{w}\n"));
+    }
+    let work = |triangles: f64| Measure {
+        key: "w",
+        ..measure(Value::Number(triangles), Limit::None)
+    };
+    let slower = watched(5.0).of("w");
+    let (worse, _) = regressions(&out, &MACHINE, &[slower, work(100.0)]);
+    assert_eq!(worse.len(), 1, "against the runs of 100");
+    let slower = watched(5.0).of("w");
+    let (worse, _) = regressions(&out, &MACHINE, &[slower, work(200.0)]);
+    assert!(worse.is_empty(), "two runs of 200 are no baseline");
+    let slower = watched(5.0).of("w");
+    out.push_str("gpu a,release,144,5,200.000\n");
+    let (worse, _) = regressions(&out, &MACHINE, &[slower, work(200.0)]);
+    assert!(worse.is_empty(), "against the runs of 200");
 }

@@ -29,12 +29,22 @@ pub struct Measure {
     /// Watched for regressions against earlier runs: how far, in `unit`, a
     /// value may rise over their median before it counts as worse.
     pub watch: Option<f64>,
+    /// The column of the work the value depends on, such as the scene's
+    /// triangles: only runs that did the same work are its baseline.
+    pub workload: Option<&'static str>,
 }
 
 impl Measure {
     pub fn watched(self, margin: f64) -> Self {
         Self {
             watch: Some(margin),
+            ..self
+        }
+    }
+
+    pub fn of(self, workload: &'static str) -> Self {
+        Self {
+            workload: Some(workload),
             ..self
         }
     }
@@ -178,7 +188,8 @@ pub struct Machine<'a> {
 }
 
 /// The watched measures that got worse than their median over the last runs
-/// in `history` on `machine`, and how many runs that was (0: no baseline).
+/// in `history` on `machine` that did the same work, and how many runs on
+/// `machine` that was (0: no baseline).
 pub fn regressions(
     history: &str,
     machine: &Machine,
@@ -204,8 +215,8 @@ pub fn regressions(
                 && refresh_hz.is_some_and(|hz| (hz - machine.refresh_hz).abs() < 1.0)
         })
         .collect();
-    let runs = &rows[rows.len().saturating_sub(BASELINE_RUNS)..];
-    if runs.len() < MIN_BASELINE_RUNS {
+    let count = rows.len().min(BASELINE_RUNS);
+    if count < MIN_BASELINE_RUNS {
         return (Vec::new(), 0);
     }
     let worse = measures
@@ -215,6 +226,18 @@ pub fn regressions(
                 return None;
             };
             let i = column(m.key)?;
+            let workload = match m.workload {
+                Some(key) => Some((column(key)?, measures.iter().find(|w| w.key == key)?.cell())),
+                None => None,
+            };
+            let same_work = |row: &&Vec<&str>| {
+                workload.as_ref().is_none_or(|(w, cell)| row.get(*w) == Some(&cell.as_str()))
+            };
+            let runs: Vec<&Vec<&str>> = rows.iter().filter(same_work).collect();
+            let runs = &runs[runs.len().saturating_sub(BASELINE_RUNS)..];
+            if runs.len() < MIN_BASELINE_RUNS {
+                return None;
+            }
             let mut earlier: Vec<f64> = runs
                 .iter()
                 .filter_map(|row| row.get(i)?.parse().ok())
@@ -228,7 +251,7 @@ pub fn regressions(
             })
         })
         .collect();
-    (worse, runs.len())
+    (worse, count)
 }
 
 /// The regressions as printed: each value against its baseline, or a line
