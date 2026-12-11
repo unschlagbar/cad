@@ -15,7 +15,7 @@ use crate::kernel::soup::{Check, check};
 use crate::math::{Transform, Vec3};
 
 /// Faces of an import split where neighbouring triangles turn by more.
-const FACE_ANGLE: f64 = 30.0 * std::f64::consts::PI / 180.0;
+pub(crate) const FACE_ANGLE: f64 = 30.0 * std::f64::consts::PI / 180.0;
 
 /// A file read and its mesh built, or why it could not be.
 pub struct Imported {

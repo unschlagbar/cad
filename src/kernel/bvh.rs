@@ -1,5 +1,5 @@
-//! A bounding volume hierarchy over boxes: which items may touch a box, and
-//! which pairs of items of two trees may touch. Boxes are f32, rounded
+//! A bounding volume hierarchy over boxes: which items may touch a box, or
+//! a box that a test of its own narrows, such as a triangle's. Boxes are f32, rounded
 //! outward, so an item's box always holds its f64 geometry.
 
 use crate::math::Vec3;
@@ -48,6 +48,18 @@ impl Aabb {
             min: [0, 1, 2].map(|k| self.min[k].min(other.min[k])),
             max: [0, 1, 2].map(|k| self.max[k].max(other.max[k])),
         }
+    }
+
+    /// Whether the box may reach the plane through `point` with normal
+    /// `normal` (any length): false only when it lies wholly on one side,
+    /// by more than rounding.
+    pub fn meets_plane(&self, point: Vec3, normal: Vec3) -> bool {
+        let [min, max] = [self.min, self.max].map(|v| Vec3::new(v[0] as f64, v[1] as f64, v[2] as f64));
+        let (center, half) = ((min + max) * 0.5, (max - min) * 0.5);
+        let reach = normal.x.abs() * half.x + normal.y.abs() * half.y + normal.z.abs() * half.z;
+        let offset = (center - point).dot(normal);
+        let rounding = 1e-9 * normal.length() * ((center - point).length() + half.length());
+        offset.abs() <= reach + rounding
     }
 
     /// Half the surface area; zero for an empty box.
@@ -126,50 +138,26 @@ impl Bvh {
 
     /// Every item in a leaf whose box overlaps `query`: the items that may
     /// overlap it, and possibly some that do not.
-    pub fn for_overlapping(&self, query: &Aabb, mut f: impl FnMut(u32)) {
+    pub fn for_overlapping(&self, query: &Aabb, f: impl FnMut(u32)) {
+        self.for_overlapping_where(query, |_| true, f);
+    }
+
+    /// Every item of each leaf whose box, and every box above it, overlaps
+    /// `query` and passes `keep`: a narrower search for a query that is
+    /// not a box, such as a triangle (`Aabb::meets_plane`).
+    pub fn for_overlapping_where(&self, query: &Aabb, keep: impl Fn(&Aabb) -> bool, mut f: impl FnMut(u32)) {
         if self.items.is_empty() {
             return;
         }
         let mut stack = vec![0];
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
-            if !node.bounds.overlaps(query) {
+            if !node.bounds.overlaps(query) || !keep(&node.bounds) {
                 continue;
             }
             match self.leaf(node) {
                 Some(items) => items.iter().for_each(|&i| f(i)),
                 None => stack.extend([n + 1, node.index as usize]),
-            }
-        }
-    }
-
-    /// Every pair (item of this tree, item of `other`) from two leaves whose
-    /// boxes overlap: the pairs that may overlap, and possibly some that do not.
-    pub fn for_overlapping_pairs(&self, other: &Bvh, mut f: impl FnMut(u32, u32)) {
-        if self.items.is_empty() || other.items.is_empty() {
-            return;
-        }
-        let mut stack = vec![(0, 0)];
-        while let Some((a, b)) = stack.pop() {
-            let (na, nb) = (&self.nodes[a], &other.nodes[b]);
-            if !na.bounds.overlaps(&nb.bounds) {
-                continue;
-            }
-            match (self.leaf(na), other.leaf(nb)) {
-                (Some(ia), Some(ib)) => {
-                    for &i in ia {
-                        for &j in ib {
-                            f(i, j);
-                        }
-                    }
-                }
-                // Descend into the larger of two inner nodes, else the inner one.
-                (None, Some(_)) => stack.extend([(a + 1, b), (na.index as usize, b)]),
-                (Some(_), None) => stack.extend([(a, b + 1), (a, nb.index as usize)]),
-                (None, None) if na.bounds.half_area() >= nb.bounds.half_area() => {
-                    stack.extend([(a + 1, b), (na.index as usize, b)])
-                }
-                (None, None) => stack.extend([(a, b + 1), (a, nb.index as usize)]),
             }
         }
     }

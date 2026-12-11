@@ -66,15 +66,17 @@ fn assert_no_self_intersection(mesh: &Mesh) -> usize {
     let boxes: Vec<Aabb> = mesh.triangles.iter().map(|t| Aabb::around(corners(t))).collect();
     let tree = Bvh::new(&boxes);
     let mut tipped = 0;
-    tree.for_overlapping_pairs(&tree, |i, j| {
-        let (s, t) = (&mesh.triangles[i as usize], &mesh.triangles[j as usize]);
-        let (c, d) = (corners(s), corners(t));
-        if i < j && !s.points.iter().any(|p| t.points.contains(p)) && intersect(&c, &d).is_some() {
-            let shallow = depth(c, d).min(depth(d, c)) < 1e-12 * size(c).max(size(d));
-            assert!(thin(c) || thin(d) || shallow, "triangles {i} and {j} meet");
-            tipped += 1;
-        }
-    });
+    for (i, s) in mesh.triangles.iter().enumerate() {
+        tree.for_overlapping(&boxes[i], |j| {
+            let t = &mesh.triangles[j as usize];
+            let (c, d) = (corners(s), corners(t));
+            if (i as u32) < j && !s.points.iter().any(|p| t.points.contains(p)) && intersect(&c, &d).is_some() {
+                let shallow = depth(c, d).min(depth(d, c)) < 1e-12 * size(c).max(size(d));
+                assert!(thin(c) || thin(d) || shallow, "triangles {i} and {j} meet");
+                tipped += 1;
+            }
+        });
+    }
     tipped
 }
 
@@ -296,7 +298,13 @@ fn results_are_deterministic() {
 fn hole_in_a_fine_mesh_timing() {
     // 315 segments around: 98,280 triangles.
     let target = Shape::Sphere { radius: 20.0 }.mesh(0.002);
-    let drill = at(Shape::Cylinder { radius: 2.5, height: 60.0 }, 3.0, 1.0, 0.0);
+    // Turned, as along a picked normal: its long side triangles have boxes
+    // far larger than themselves.
+    let drill = Shape::Cylinder { radius: 2.5, height: 60.0 }.mesh(DEFAULT_TOLERANCE).placed(&Transform {
+        translation: Vec3::new(3.0, 1.0, 0.0),
+        rotation: Quat::between(Vec3::Z, Vec3::new(0.5, -0.8, 0.45).normalize()),
+        scale: Vec3::ONE,
+    });
     let start = std::time::Instant::now();
     let index = MeshIndex::new(&target);
     let indexed = start.elapsed();

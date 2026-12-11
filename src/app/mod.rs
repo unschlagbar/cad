@@ -356,8 +356,9 @@ impl App {
         };
         self.hover_stale |= flags.intersects(SCENE_MOVED);
         self.stats.record(flags, sample);
-        if let Some(bench) = &mut self.bench {
-            bench.frame(flags, &sample, timing.present_id);
+        if let Some(mut bench) = self.bench.take() {
+            bench.frame(flags, &sample, timing.present_id, self);
+            self.bench = Some(bench);
         }
         self.collect_shown();
         println!("{}", self.stats.summary());

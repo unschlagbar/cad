@@ -11,8 +11,12 @@
 //! 1000 spheres of distinct radii added in one command (about 1M triangles,
 //! each sphere its own mesh), a second to settle, a search tree built over
 //! the scene's triangles, picks on a grid over the viewport, a box select over the whole viewport, and the same orbit over
-//! them, and last an import: a binary STL of about 1M triangles dropped
-//! on the window, until a frame drew it, and a second to settle. Times on screen
+//! them, then an import: a binary STL of about 1M triangles dropped
+//! on the window, until a frame drew it, and a second to settle. Last come
+//! two hole drags, in a box and in an imported mesh of about 100,000
+//! triangles: the Hole tool clicked at the viewport's centre, then the
+//! diameter stepped through the adjust panel, each step from its preview to
+//! the frame that drew its result. Times on screen
 //! come from the renderer's [`Shown`] reports, which arrive a frame or more
 //! after the frame was drawn.
 
@@ -31,16 +35,22 @@ use winit::{
     event_loop::ActiveEventLoop,
 };
 
-use super::{App, frame_stats::FrameSample, redraw::RedrawFlags, shortcuts::Action};
+use iron_oxide::ui::ValueChange;
+
+use super::{
+    App, files::FACE_ANGLE, frame_stats::FrameSample, properties::LastOp, redraw::RedrawFlags, shortcuts::Action,
+};
 use crate::{
-    doc::{Command, Document, PickMode},
+    doc::{BodyId, Command, Document, PickMode},
     io::write_stl,
     kernel::{
         Shape,
         bvh::{Aabb, Bvh},
+        import::import,
     },
     math::{Transform, Vec3},
     render::{GpuTime, Renderer, Shown},
+    ui::Field,
 };
 use report::{Limit, Measure, Value};
 
@@ -73,6 +83,15 @@ const PICK_INTERVAL: Duration = Duration::from_millis(10);
 /// The import: a sphere of this radius, at this tolerance, about 1M triangles.
 const IMPORT_RADIUS: f64 = 20.0;
 const IMPORT_TOLERANCE: f64 = 2e-4;
+/// The hole drags' mesh: the import's sphere, about 100,000 triangles.
+const HOLE_MESH_TOLERANCE: f64 = 2e-3;
+/// A drag's steps, each a hundredth of its first diameter wider.
+const HOLE_STEPS: u32 = 20;
+/// The first diameter in the box and in the mesh, as `5 Enter` would type it.
+const HOLE_DIAMETERS: [f64; 2] = [0.5, 5.0];
+/// From the document's change until the hover pick of the drawn frame answered.
+const HOLE_AIM: Duration = Duration::from_millis(300);
+const HOLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Task Manager's MB.
 const MB: f64 = 1024.0 * 1024.0;
 
@@ -119,9 +138,34 @@ enum Phase {
     ImportSettle {
         until: Instant,
     },
+    /// A hole drag, in the box or in the mesh. `next` is when the state
+    /// acts, or when a state that waits gives up.
+    Hole {
+        mesh: bool,
+        state: HoleState,
+        next: Instant,
+    },
     Done,
     /// Ended early, for the reason given.
     Failed(&'static str),
+}
+
+#[derive(Clone, Copy)]
+enum HoleState {
+    /// The tool waits; the cursor is on the body, its hover pick on the way.
+    Aim,
+    /// Clicked; until the hole's first result is drawn.
+    Clicked,
+    /// The difference `hole` was drawn, and `step` is the next.
+    Ready { hole: BodyId, step: u32 },
+    /// Step `step` was previewed at `at`; until a frame draws a result
+    /// other than `generation`.
+    Stepping {
+        hole: BodyId,
+        step: u32,
+        at: Instant,
+        generation: u64,
+    },
 }
 
 struct OrbitFrame {
@@ -173,6 +217,10 @@ pub struct Bench {
     import_triangles: Option<usize>,
     import_load: Option<Duration>,
     import_working_set: Option<u64>,
+    /// Per hole drag (box, mesh), each step's time in ms, and the mesh's
+    /// triangles.
+    hole_steps: [Vec<f64>; 2],
+    hole_mesh_triangles: Option<usize>,
     refresh_hz: Option<f64>,
     /// The device's name, which the history's baselines match on.
     gpu: Option<String>,
@@ -213,6 +261,8 @@ impl Bench {
             import_triangles: None,
             import_load: None,
             import_working_set: None,
+            hole_steps: [Vec::new(), Vec::new()],
+            hole_mesh_triangles: None,
             refresh_hz: None,
             gpu: None,
             unshown_input: None,
@@ -248,6 +298,7 @@ impl Bench {
             | Phase::Idle { until, .. }
             | Phase::SceneSettle { until }
             | Phase::ImportSettle { until } => Some(until),
+            Phase::Hole { next, .. } => Some(next),
             Phase::Pick {
                 next, asked: None, ..
             } => Some(next),
@@ -310,9 +361,9 @@ impl Bench {
                 if let Some(path) = self.import_file.take() {
                     let _ = fs::remove_file(path);
                 }
-                self.phase = Phase::Done;
-                event_loop.exit();
+                self.start_hole(app, now, false);
             }
+            Phase::Hole { mesh, state, next } => self.hole_step(app, event_loop, now, mesh, state, next),
             Phase::Pick {
                 step,
                 asked: Some((asked, spent)),
@@ -468,11 +519,7 @@ impl Bench {
         now: Instant,
         scene: bool,
     ) {
-        if let Some(viewport) = app.renderer.as_ref().and_then(Renderer::viewport) {
-            let center = PhysicalPosition::new(
-                viewport.offset.x as f64 + viewport.extent.width as f64 / 2.0,
-                viewport.offset.y as f64 + viewport.extent.height as f64 / 2.0,
-            );
+        if let Some(center) = viewport_center(app) {
             app.window_input(event_loop, cursor_moved(center));
             app.window_input(event_loop, middle_button(ElementState::Pressed));
         }
@@ -501,8 +548,93 @@ impl Bench {
         Phase::Import { dropped }
     }
 
+    /// Replaces the document with the box or the mesh, framed, starts the
+    /// Hole tool and moves the cursor to the viewport's centre.
+    fn start_hole(&mut self, app: &mut App, now: Instant, mesh: bool) {
+        let mut doc = Document::default();
+        if mesh {
+            doc = Document::empty();
+            let sphere = Shape::Sphere { radius: IMPORT_RADIUS }.mesh(HOLE_MESH_TOLERANCE);
+            let triangles: Vec<[u32; 3]> = sphere.triangles.iter().map(|t| t.points).collect();
+            let (mesh, report) = import(&sphere.points, &triangles, FACE_ANGLE);
+            self.hole_mesh_triangles = Some(mesh.triangles.len());
+            let body = doc.new_import("sphere".into(), mesh, report);
+            doc.commit(Command::AddBodies(vec![body]));
+        }
+        app.replace_document(doc);
+        app.start_hole();
+        if let Some(center) = viewport_center(app) {
+            app.cursor = center;
+            app.pending_move = true;
+        }
+        self.phase = Phase::Hole {
+            mesh,
+            state: HoleState::Aim,
+            next: now + HOLE_AIM,
+        };
+    }
+
+    /// Runs the hole drag's state that is due.
+    fn hole_step(
+        &mut self,
+        app: &mut App,
+        event_loop: &ActiveEventLoop,
+        now: Instant,
+        mesh: bool,
+        state: HoleState,
+        next: Instant,
+    ) {
+        if app.derived.failed() {
+            self.phase = Phase::Failed("a hole could not be computed");
+            return event_loop.exit();
+        }
+        let diameter = |step: u32| HOLE_DIAMETERS[mesh as usize] * (1.0 + (step + 1) as f64 / 100.0);
+        let state = match state {
+            HoleState::Aim if now >= next => {
+                app.window_input(event_loop, left_button(ElementState::Pressed));
+                app.window_input(event_loop, left_button(ElementState::Released));
+                HoleState::Clicked
+            }
+            HoleState::Ready { step, .. } if step == HOLE_STEPS => {
+                // The drag ends where it is, as a release commits it.
+                let shown = Field::Diameter.shown(diameter(step - 1), &app.display);
+                app.adjust_last_op(Field::Diameter, ValueChange::Commit(shown));
+                match mesh {
+                    false => self.start_hole(app, now, true),
+                    true => {
+                        self.phase = Phase::Done;
+                        event_loop.exit();
+                    }
+                }
+                return;
+            }
+            HoleState::Ready { hole, step } => {
+                let generation = app.derived.shown(hole).map_or(0, |shown| shown.generation);
+                let shown = Field::Diameter.shown(diameter(step), &app.display);
+                let at = Instant::now();
+                app.adjust_last_op(Field::Diameter, ValueChange::Preview(shown));
+                HoleState::Stepping {
+                    hole,
+                    step,
+                    at,
+                    generation,
+                }
+            }
+            _ if now >= next => {
+                self.phase = Phase::Failed("a hole drag waited too long");
+                return event_loop.exit();
+            }
+            state => return self.phase = Phase::Hole { mesh, state, next },
+        };
+        self.phase = Phase::Hole {
+            mesh,
+            state,
+            next: now + HOLE_TIMEOUT,
+        };
+    }
+
     /// Called after every drawn frame, with the id of its present.
-    pub fn frame(&mut self, flags: RedrawFlags, sample: &FrameSample, present_id: u64) {
+    pub fn frame(&mut self, flags: RedrawFlags, sample: &FrameSample, present_id: u64, app: &App) {
         let input = self.unshown_input.take();
         if let Some(gpu) = sample.previous_gpu
             && let Some(previous) = self
@@ -538,6 +670,31 @@ impl Bench {
                 self.phase = Phase::SceneSettle {
                     until: now + SETTLE,
                 };
+            }
+            Phase::Hole { mesh, state, .. } if flags.contains(RedrawFlags::GEOMETRY) => {
+                let now = Instant::now();
+                let shown = |hole: BodyId| app.derived.shown(hole).map(|shown| shown.generation);
+                let ready = match state {
+                    HoleState::Clicked => match app.last_op {
+                        Some(LastOp::Hole { ids: [_, hole], .. }) if shown(hole).is_some() => {
+                            Some(HoleState::Ready { hole, step: 0 })
+                        }
+                        _ => None,
+                    },
+                    HoleState::Stepping {
+                        hole,
+                        step,
+                        at,
+                        generation,
+                    } if shown(hole).is_some_and(|g| g != generation) => {
+                        self.hole_steps[mesh as usize].push(ms(now - at));
+                        Some(HoleState::Ready { hole, step: step + 1 })
+                    }
+                    _ => None,
+                };
+                if let Some(state) = ready {
+                    self.phase = Phase::Hole { mesh, state, next: now };
+                }
             }
             Phase::Import { dropped } if flags.contains(RedrawFlags::GEOMETRY) => {
                 let now = Instant::now();
@@ -956,6 +1113,43 @@ impl Bench {
                 Limit::AtMost(100.0),
             )
             .watched(3.0),
+            measure(
+                "hole_box_step_median_ms",
+                "hole in a box: step, median",
+                "ms",
+                report::median(&mut self.hole_steps[0]),
+                Limit::None,
+            )
+            .watched(0.5),
+            measure(
+                "hole_box_step_max_ms",
+                "hole in a box: step, max",
+                "ms",
+                report::max(&self.hole_steps[0]),
+                Limit::AtMost(16.0),
+            ),
+            measure(
+                "hole_mesh_triangles",
+                "hole in a mesh: triangles",
+                "",
+                self.hole_mesh_triangles.map(|n| n as f64),
+                Limit::None,
+            ),
+            measure(
+                "hole_mesh_step_median_ms",
+                "hole in a mesh: step, median",
+                "ms",
+                report::median(&mut self.hole_steps[1]),
+                Limit::None,
+            )
+            .watched(3.0),
+            measure(
+                "hole_mesh_step_max_ms",
+                "hole in a mesh: step, max",
+                "ms",
+                report::max(&self.hole_steps[1]),
+                Limit::AtMost(100.0),
+            ),
         ]
     }
 }
@@ -1061,6 +1255,23 @@ fn middle_button(state: ElementState) -> WindowEvent {
         state,
         button: MouseButton::Middle,
     }
+}
+
+fn left_button(state: ElementState) -> WindowEvent {
+    WindowEvent::MouseInput {
+        device_id: DeviceId::dummy(),
+        state,
+        button: MouseButton::Left,
+    }
+}
+
+/// The viewport's centre as last drawn.
+fn viewport_center(app: &App) -> Option<PhysicalPosition<f64>> {
+    let viewport = app.renderer.as_ref().and_then(Renderer::viewport)?;
+    Some(PhysicalPosition::new(
+        viewport.offset.x as f64 + viewport.extent.width as f64 / 2.0,
+        viewport.offset.y as f64 + viewport.extent.height as f64 / 2.0,
+    ))
 }
 
 fn write_history(path: &Path, history: &str) {

@@ -310,12 +310,24 @@ impl<'a> Arrangement<'a> {
 
     /// Every pair of triangles of two operands that meet, as points and
     /// segments on both.
+    /// Each triangle of the operand with fewer searches the other's tree
+    /// for boxes that overlap its own and reach its plane: a long thin
+    /// triangle at a slant has a box far larger than itself.
     fn find_contacts(&mut self) {
         for i in 0..self.operands.len() {
             for j in i + 1..self.operands.len() {
                 let mut pairs = Vec::new();
-                let (a, b) = (&self.operands[i].index.tree, &self.operands[j].index.tree);
-                a.for_overlapping_pairs(b, |s, t| pairs.push((s, t)));
+                let count = |m: usize| self.operands[m].mesh.triangles.len();
+                let (few, many) = if count(i) <= count(j) { (i, j) } else { (j, i) };
+                let tree = &self.operands[many].index.tree;
+                for s in 0..count(few) as u32 {
+                    let [a, b, c] = self.mesh(few).corners(s);
+                    let normal = (b - a).cross(c - a);
+                    let meets = |bounds: &Aabb| bounds.meets_plane(a, normal);
+                    tree.for_overlapping_where(&Aabb::around([a, b, c]), meets, |t| {
+                        pairs.push(if few == i { (s, t) } else { (t, s) });
+                    });
+                }
                 pairs.sort_unstable();
                 for (s, t) in pairs {
                     self.contact([(i, s), (j, t)]);

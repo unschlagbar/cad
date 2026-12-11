@@ -44,36 +44,43 @@ fn box_query_finds_every_overlap() {
 }
 
 #[test]
-fn pair_query_finds_every_overlap_and_few_others() {
-    let mut random = Random(21);
-    let a = random_boxes(&mut random, 2000, 20.0, 2.0);
-    let b = random_boxes(&mut random, 1500, 20.0, 2.0);
-    let (ta, tb) = (Bvh::new(&a), Bvh::new(&b));
-    let mut found = Vec::new();
-    ta.for_overlapping_pairs(&tb, |i, j| found.push((i, j)));
-    let unique: HashSet<(u32, u32)> = found.iter().copied().collect();
-    assert_eq!(unique.len(), found.len(), "a pair reported twice");
-    let mut overlapping = 0;
-    for (i, x) in a.iter().enumerate() {
-        for (j, y) in b.iter().enumerate() {
-            if x.overlaps(y) {
-                overlapping += 1;
-                assert!(unique.contains(&(i as u32, j as u32)));
-            }
-        }
-    }
-    assert!(overlapping > 100);
-    // A pair of leaves reports all of their up to 4 x 4 items.
-    assert!(found.len() < 50 * overlapping, "{} candidates for {overlapping} overlaps", found.len());
+fn touching_boxes_overlap() {
+    let a = Aabb::around([Vec3::ZERO, Vec3::ONE]);
+    let b = Aabb::around([Vec3::ONE, Vec3::ONE * 2.0]);
+    let mut found = 0;
+    Bvh::new(&[a]).for_overlapping(&b, |_| found += 1);
+    assert_eq!(found, 1);
 }
 
 #[test]
-fn touching_boxes_overlap() {
-    let a = [Aabb::around([Vec3::ZERO, Vec3::ONE])];
-    let b = [Aabb::around([Vec3::ONE, Vec3::ONE * 2.0])];
-    let mut pairs = 0;
-    Bvh::new(&a).for_overlapping_pairs(&Bvh::new(&b), |_, _| pairs += 1);
-    assert_eq!(pairs, 1);
+fn a_plane_keeps_the_boxes_it_reaches() {
+    let unit = Aabb::around([Vec3::ZERO, Vec3::ONE]);
+    let normal = Vec3::new(1.0, 1.0, 1.0);
+    assert!(unit.meets_plane(Vec3::ONE * 0.5, normal));
+    assert!(unit.meets_plane(Vec3::ONE, normal), "a corner on the plane");
+    assert!(!unit.meets_plane(Vec3::ONE * 1.01, normal));
+    assert!(!unit.meets_plane(Vec3::ONE * -0.01, normal));
+    assert!(unit.meets_plane(Vec3::new(9.0, 0.5, 9.0), Vec3::Y), "a plane through the box, far off its centre");
+    assert!(unit.meets_plane(Vec3::ZERO, Vec3::ZERO), "no plane keeps everything");
+}
+
+#[test]
+fn a_narrowed_query_finds_every_box_it_keeps() {
+    let mut random = Random(22);
+    let boxes = random_boxes(&mut random, 3000, 50.0, 2.0);
+    let tree = Bvh::new(&boxes);
+    let query = Aabb::around([Vec3::ONE * -50.0, Vec3::ONE * 50.0]);
+    let (point, normal) = (Vec3::new(1.0, -2.0, 3.0), Vec3::new(0.3, 1.0, -0.4));
+    let meets = |b: &Aabb| b.meets_plane(point, normal);
+    let mut found = HashSet::new();
+    tree.for_overlapping_where(&query, meets, |i| _ = found.insert(i));
+    let kept: Vec<usize> = (0..boxes.len()).filter(|&i| meets(&boxes[i])).collect();
+    assert!(kept.len() > 20 && kept.len() < 1000, "{} boxes reach the plane", kept.len());
+    for i in kept {
+        assert!(found.contains(&(i as u32)));
+    }
+    // Leaves report all of their up to 4 items.
+    assert!(found.len() < 4 * 1000);
 }
 
 #[test]
