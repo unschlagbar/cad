@@ -1,5 +1,5 @@
-use crate::kernel::soup::{Check, check};
-use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape};
+use crate::kernel::soup::{Check, check, rounding_unit, untip};
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Triangle};
 use crate::math::{Transform, Vec3};
 
 fn cube(at: Vec3) -> Mesh {
@@ -42,4 +42,42 @@ fn boxes_that_overlap_cross() {
     let found = check(&points, &tris);
     assert!(found.crossings > 0);
     assert_eq!(Check { crossings: 0, ..found }, Check::default());
+}
+
+/// A triangle whose third point lies within rounding of its long side, and
+/// its neighbour across that side.
+fn flat_pair(faces: [u32; 2]) -> (Vec<Vec3>, Vec<Triangle>) {
+    let points = vec![Vec3::ZERO, Vec3::X * 2.0, Vec3::new(1.0, 1e-16, 0.0), Vec3::new(1.0, -1.0, 0.0)];
+    let triangles = vec![
+        Triangle { points: [0, 1, 2], face: faces[0] },
+        Triangle { points: [1, 0, 3], face: faces[1] },
+    ];
+    (points, triangles)
+}
+
+#[test]
+fn a_flat_triangle_flips_its_long_side() {
+    let (points, mut triangles) = flat_pair([0, 0]);
+    assert_eq!(untip(&points, &mut triangles, rounding_unit(&points, f64::EPSILON)), 1);
+    let joined = |t: &Triangle| t.points.contains(&2) && t.points.contains(&3);
+    assert!(triangles.iter().all(joined), "the flip joins the third point to the neighbour's");
+    for t in &triangles {
+        let [a, b, c] = t.points.map(|p| points[p as usize]);
+        assert!((b - a).cross(c - a).z > 0.0, "{t:?} faces the way the pair did");
+    }
+}
+
+#[test]
+fn a_flat_triangle_keeps_a_neighbour_of_another_face() {
+    let (points, mut triangles) = flat_pair([0, 1]);
+    let before: Vec<[u32; 3]> = triangles.iter().map(|t| t.points).collect();
+    assert_eq!(untip(&points, &mut triangles, rounding_unit(&points, f64::EPSILON)), 0);
+    assert_eq!(triangles.iter().map(|t| t.points).collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn a_triangle_above_the_rounding_is_not_flat() {
+    let (mut points, mut triangles) = flat_pair([0, 0]);
+    points[2].y = 1e-9;
+    assert_eq!(untip(&points, &mut triangles, rounding_unit(&points, f64::EPSILON)), 0);
 }

@@ -4,10 +4,9 @@ use std::sync::atomic::AtomicBool;
 
 use super::Random;
 use crate::kernel::boolean::{Csg, Error, Op, Operand, boolean, evaluate};
-use crate::kernel::bvh::{Aabb, Bvh};
-use crate::kernel::intersect::intersect;
 use crate::kernel::mesh_index::MeshIndex;
-use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface, Triangle};
+use crate::kernel::self_intersect::self_intersections;
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
 use crate::math::{Quat, Transform, Vec3};
 
 fn at(shape: Shape, x: f64, y: f64, z: f64) -> Mesh {
@@ -43,13 +42,14 @@ fn assert_closed(mesh: &Mesh) {
     assert!(count.values().all(|&n| n == 0), "the mesh is not closed");
 }
 
-/// No two triangles that share no point meet, except where rounding the
+/// No two triangles meet away from their shared points
+/// (`self_intersections`, as the export checks), except where rounding the
 /// result's points to f64 made them: one is a needle thinner than the
 /// rounding, tipped through a neighbour, or one reaches through the other
 /// by less than the rounding (pieces that lie within it of each other).
 /// Returns how many did.
 fn assert_no_self_intersection(mesh: &Mesh) -> usize {
-    let corners = |t: &Triangle| t.points.map(|i| mesh.points[i as usize]);
+    let corners = |t: u32| mesh.corners(t);
     let size = |c: [Vec3; 3]| c.iter().map(|p| p.length()).fold(1.0, f64::max);
     let thin = |c: [Vec3; 3]| {
         let longest = [c[1] - c[0], c[2] - c[1], c[0] - c[2]].iter().map(|e| e.length()).fold(0.0, f64::max);
@@ -63,21 +63,14 @@ fn assert_no_self_intersection(mesh: &Mesh) -> usize {
         let (below, above) = distances.iter().fold((0.0, 0.0), |(lo, hi): (f64, f64), &x| (lo.min(x), hi.max(x)));
         (-below).min(above)
     };
-    let boxes: Vec<Aabb> = mesh.triangles.iter().map(|t| Aabb::around(corners(t))).collect();
-    let tree = Bvh::new(&boxes);
-    let mut tipped = 0;
-    for (i, s) in mesh.triangles.iter().enumerate() {
-        tree.for_overlapping(&boxes[i], |j| {
-            let t = &mesh.triangles[j as usize];
-            let (c, d) = (corners(s), corners(t));
-            if (i as u32) < j && !s.points.iter().any(|p| t.points.contains(p)) && intersect(&c, &d).is_some() {
-                let shallow = depth(c, d).min(depth(d, c)) < 1e-12 * size(c).max(size(d));
-                assert!(thin(c) || thin(d) || shallow, "triangles {i} and {j} meet");
-                tipped += 1;
-            }
-        });
+    let triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
+    let pairs = self_intersections(&mesh.points, &triangles);
+    for &[i, j] in &pairs {
+        let (c, d) = (corners(i), corners(j));
+        let shallow = depth(c, d).min(depth(d, c)) < 1e-12 * size(c).max(size(d));
+        assert!(thin(c) || thin(d) || shallow, "triangles {i} and {j} meet");
     }
-    tipped
+    pairs.len()
 }
 
 /// Every triangle of a planar face lies in the face's plane: the face can

@@ -21,6 +21,7 @@ use super::cdt::Triangulation;
 use super::inside::contains;
 use super::intersect::{Contact, Feature, intersect};
 use super::mesh_index::MeshIndex;
+use super::soup::{rounding_unit, untip};
 use super::{Mesh, Triangle};
 use crate::math::Vec3;
 use crate::math::predicates::{Point, Sign, compare_on, orient2d_points, orient3d, orient3d_points};
@@ -787,7 +788,7 @@ impl<'a> Arrangement<'a> {
     fn assemble(&self, kept: Vec<([u32; 3], u32)>) -> Mesh {
         let mut index = vec![u32::MAX; self.parent.len()];
         let mut points = Vec::new();
-        let triangles = kept
+        let mut triangles: Vec<Triangle> = kept
             .into_iter()
             .map(|(ids, face)| Triangle {
                 points: ids.map(|id| {
@@ -802,6 +803,7 @@ impl<'a> Arrangement<'a> {
             })
             .collect();
         let faces = self.operands.iter().flat_map(|o| o.mesh.faces.iter().copied()).collect();
+        untip(&points, &mut triangles, rounding_unit(&points, f64::EPSILON));
         Mesh::new(points, triangles, faces)
     }
 }

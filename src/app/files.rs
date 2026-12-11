@@ -11,7 +11,7 @@ use crate::doc::{Body, BodyId, Derived, Document, Mark, Recipe};
 use crate::io::{project, read_mesh, write_stl};
 use crate::kernel::Mesh;
 use crate::kernel::import::{Report, import};
-use crate::kernel::soup::{Check, check};
+use crate::kernel::soup::{Check, check, rounding_unit, untip};
 use crate::math::{Transform, Vec3};
 
 /// Faces of an import split where neighbouring triangles turn by more.
@@ -197,7 +197,10 @@ pub(crate) fn write(path: &Path, bodies: &[ExportBody]) -> Result<usize, String>
                 Vec3::from(p.to_f32().map(f64::from))
             })
             .collect();
-        let own: Vec<[u32; 3]> = body.mesh.triangles.iter().map(|t| t.points).collect();
+        // Rounding to f32 tips the flattest triangles through their neighbours.
+        let mut flipped = body.mesh.triangles.clone();
+        untip(&written, &mut flipped, rounding_unit(&written, f32::EPSILON as f64));
+        let own: Vec<[u32; 3]> = flipped.iter().map(|t| t.points).collect();
         let found = check(&written, &own);
         if !found.solid() {
             return Err(format!("{} is not a solid ({}), so nothing was written", body.name, problems(&found)));

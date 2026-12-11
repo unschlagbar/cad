@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::Triangle;
 use super::self_intersect::self_intersections;
 use crate::math::Vec3;
 use crate::math::predicates::{Point, Sign, orient2d_points};
@@ -165,6 +166,89 @@ impl Sides {
     pub fn open_at(&self, t: u32) -> bool {
         self.across[t as usize].contains(&Self::NONE)
     }
+}
+
+/// How many rounding units a triangle may rise over its long side and still
+/// count as flat.
+const FLAT: f64 = 16.0;
+
+/// Flips the long side of each flat triangle, one whose third point lies
+/// within `FLAT` rounding units of the line through the other two, with the
+/// triangle across it, where that lies in the same face and both triangles
+/// the flip makes face its way. Rounding tips a triangle that flat through
+/// its neighbours; the flip moves no point, and the surface moves by less
+/// than the triangle's height. `unit` is the rounding of the points' largest
+/// coordinate. Returns how many were flipped.
+pub fn untip(points: &[Vec3], triangles: &mut [Triangle], unit: f64) -> usize {
+    let flat = FLAT * unit;
+    let corners = |t: &Triangle| t.points.map(|p| points[p as usize]);
+    // The flat triangle's long side, from its point `k` on.
+    let long_side = |t: &Triangle| -> Option<usize> {
+        let c = corners(t);
+        let lengths = [0, 1, 2].map(|k| (c[(k + 1) % 3] - c[k]).length());
+        let k = (0..3).max_by(|&i, &j| lengths[i].total_cmp(&lengths[j]))?;
+        let height = (c[1] - c[0]).cross(c[2] - c[0]).length() / lengths[k];
+        // A needle, whose short side is flat too, has no side to flip.
+        let shortest = lengths.iter().copied().fold(f64::INFINITY, f64::min);
+        (height < flat && shortest >= flat).then_some(k)
+    };
+    let flats: Vec<usize> = (0..triangles.len()).filter(|&t| long_side(&triangles[t]).is_some()).collect();
+    if flats.is_empty() {
+        return 0;
+    }
+    // Only triangles at a flat one's points take part in its flips.
+    let mut near: Vec<u32> = flats.iter().flat_map(|&t| triangles[t].points).collect();
+    near.sort_unstable();
+    near.dedup();
+    let mut runs: HashMap<(u32, u32), usize> = HashMap::new();
+    for (t, triangle) in triangles.iter().enumerate() {
+        let [a, b, c] = triangle.points;
+        if [a, b, c].iter().any(|p| near.binary_search(p).is_ok()) {
+            runs.extend([((a, b), t), ((b, c), t), ((c, a), t)]);
+        }
+    }
+    let mut flipped = 0;
+    for t in flats {
+        let Some(k) = long_side(&triangles[t]) else {
+            continue;
+        };
+        let p = triangles[t].points;
+        let (a, b, q) = (p[k], p[(k + 1) % 3], p[(k + 2) % 3]);
+        let Some(&n) = runs.get(&(b, a)) else {
+            continue;
+        };
+        let w = *triangles[n].points.iter().find(|&&x| x != a && x != b).unwrap();
+        if triangles[n].face != triangles[t].face || runs.contains_key(&(q, w)) || runs.contains_key(&(w, q)) {
+            continue;
+        }
+        let at = |i: u32| points[i as usize];
+        // Both triangles together: a flat neighbour's own normal is noise.
+        let facing = (at(b) - at(a)).cross(at(q) - at(a)) + (at(a) - at(b)).cross(at(w) - at(b));
+        let made = [[a, w, q], [w, b, q]];
+        if made.iter().any(|&[x, y, z]| (at(y) - at(x)).cross(at(z) - at(x)).dot(facing) <= 0.0) {
+            continue;
+        }
+        for u in [t, n] {
+            let [x, y, z] = triangles[u].points;
+            for side in [(x, y), (y, z), (z, x)] {
+                runs.remove(&side);
+            }
+        }
+        for (u, points) in [(t, made[0]), (n, made[1])] {
+            triangles[u].points = points;
+            let [x, y, z] = points;
+            runs.extend([((x, y), u), ((y, z), u), ((z, x), u)]);
+        }
+        flipped += 1;
+    }
+    flipped
+}
+
+/// The rounding unit of points whose coordinates are numbers with `epsilon`
+/// (`f64::EPSILON`, `f32::EPSILON`): its size at the largest coordinate.
+pub fn rounding_unit(points: &[Vec3], epsilon: f64) -> f64 {
+    let largest = points.iter().flat_map(|p| p.to_array()).fold(0.0, |m: f64, x| m.max(x.abs()));
+    largest * epsilon
 }
 
 /// Whether `triangle` runs from `p` to `q`.

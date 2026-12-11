@@ -2,11 +2,12 @@ use std::f64::consts::PI;
 use std::fs;
 
 use crate::app::files::{export_bodies, write};
-use crate::doc::{Derived, Document, Op};
-use crate::io::read_mesh;
+use crate::doc::{Command, Derived, Document, Hole, Op};
+use crate::io::{read_mesh, write_stl};
 use crate::kernel::Shape;
 use crate::kernel::import::import;
 use crate::math::{Transform, Vec3};
+use crate::tests::boolean::volume;
 
 fn temp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("cad_files_{name}_{}.stl", std::process::id()))
@@ -64,4 +65,63 @@ fn a_boolean_waits_for_its_result() {
     let written = write(&path, &bodies);
     fs::remove_file(&path).unwrap();
     assert!(written.unwrap() > 0);
+}
+
+/// The M2 exit test without a window: an organic mesh read from STL, a
+/// 5 mm hole along a slanted normal, dragged to 6 mm, exported and read
+/// back as a solid.
+#[test]
+fn a_hole_through_an_imported_mesh_exports_as_a_solid() {
+    // A stretched sphere stands in for the fingertip.
+    let sphere = Shape::Sphere { radius: 10.0 }.mesh(0.005);
+    let stretch = |p: Vec3| Vec3::new(p.x, p.y * 0.8, p.z * 1.8);
+    let corners = (0..sphere.triangles.len() as u32).map(|t| sphere.corners(t).map(stretch));
+    let source = temp("finger_in");
+    fs::write(&source, write_stl(corners)).unwrap();
+    let file = read_mesh(&source).unwrap();
+    fs::remove_file(&source).unwrap();
+    let (mesh, report) = import(&file.points, &file.triangles, PI / 6.0);
+    assert!(report.solid());
+
+    let at = stretch(Vec3::new(0.6, -0.5, 0.62).normalize() * 10.0);
+    let face = mesh.triangles[0].face;
+    let normal = mesh.face_normal(face, at).unwrap();
+    let mut doc = Document::empty();
+    let target = doc.new_import("finger.stl".into(), mesh, report);
+    let target_id = target.id;
+    doc.commit(Command::AddBodies(vec![target]));
+    let hole = Hole {
+        diameter: 5.0,
+        ..Hole::through(at, normal, doc.bounding_sphere(target_id).unwrap())
+    };
+    let bodies = doc.new_hole(target_id, &hole).unwrap();
+    let ids = [bodies[0].id, bodies[1].id];
+    doc.commit(Command::AddBodies(bodies));
+
+    let mut derived = Derived::new(|| {});
+    for step in 0..=10 {
+        let wider = Hole {
+            diameter: 5.0 + step as f64 * 0.1,
+            ..hole
+        };
+        doc.amend(Command::AddBodies(wider.bodies(target_id, ids)));
+        derived.update(&doc);
+        derived.wait();
+        assert!(!derived.failed(), "step {step}");
+    }
+
+    let bodies = export_bodies(&doc, &derived, &[ids[1]]).unwrap();
+    let path = temp("finger_out");
+    let written = write(&path, &bodies);
+    assert!(written.as_ref().is_ok_and(|&n| n > 0), "{written:?}");
+    let file = read_mesh(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let (result, report) = import(&file.points, &file.triangles, PI / 6.0);
+    assert!(report.solid(), "{report:?}");
+    // Through a body at most 36 mm long: less than a 6 mm cylinder of that length.
+    let removed = volume(&import(&file.points, &file.triangles, PI / 6.0).0);
+    let whole = volume(doc.solid(target_id).unwrap().source.mesh(doc.tolerance()).as_ref());
+    let cut = whole - removed;
+    assert!(cut > 0.0 && cut < PI * 9.0 * 36.0, "{cut}");
+    assert!(result.faces.len() > 1, "the hole's wall is a face of its own");
 }
