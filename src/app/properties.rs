@@ -3,7 +3,7 @@
 //! changed in place (`Document::amend`).
 
 use crate::{
-    doc::{Body, BodyId, Command, Recipe, Solid, Source, Space, TransformValue, transformed},
+    doc::{Body, BodyId, Command, Hole, Recipe, Solid, Source, Space, TransformValue, transformed},
     kernel::Shape,
     math::{Quat, Transform, Vec3},
     ui::{Field, Row},
@@ -21,6 +21,12 @@ pub enum LastOp {
     },
     /// A body from the add menu.
     Add { id: BodyId, solid: Solid },
+    /// A hole in `target`, made of the bodies `ids` (`Hole::bodies`).
+    Hole {
+        target: BodyId,
+        ids: [BodyId; 2],
+        hole: Hole,
+    },
 }
 
 impl LastOp {
@@ -32,6 +38,7 @@ impl LastOp {
                 TransformValue::Scale(_) => "Scale",
             },
             LastOp::Add { solid, .. } => solid.source.name(),
+            LastOp::Hole { .. } => "Hole",
         }
     }
 
@@ -59,6 +66,16 @@ impl LastOp {
                 rows.extend(dimension_rows(solid));
                 rows
             }
+            LastOp::Hole { .. } => vec![
+                Row {
+                    caption: "Diameter",
+                    fields: &[Field::Diameter],
+                },
+                Row {
+                    caption: "Depth",
+                    fields: &[Field::Depth],
+                },
+            ],
         }
     }
 
@@ -72,6 +89,9 @@ impl LastOp {
                 _ => 0.0,
             },
             (LastOp::Add { solid, .. }, field) => solid_value(solid, field),
+            (LastOp::Hole { hole, .. }, Field::Diameter) => hole.diameter,
+            (LastOp::Hole { hole, .. }, Field::Depth) => hole.depth,
+            (LastOp::Hole { .. }, _) => 0.0,
         }
     }
 
@@ -88,6 +108,11 @@ impl LastOp {
                 _ => {}
             },
             LastOp::Add { solid, .. } => *solid = solid_with(solid, field, value),
+            LastOp::Hole { hole, .. } => match field {
+                Field::Diameter => hole.diameter = value,
+                Field::Depth => hole.depth = value,
+                _ => {}
+            },
         }
         op
     }
@@ -105,6 +130,7 @@ impl LastOp {
                 id: *id,
                 recipe: Recipe::Solid(solid.clone()),
             }]),
+            LastOp::Hole { target, ids, hole } => Command::AddBodies(hole.bodies(*target, *ids)),
         }
     }
 }
@@ -148,7 +174,7 @@ pub fn solid_value(solid: &Solid, field: Field) -> f64 {
         Field::Rotation(i) => t.rotation.to_euler().to_array()[i],
         Field::Scale(i) => t.scale.to_array()[i],
         Field::Dimension(i) => solid.source.shape().map_or(0.0, |shape| shape.dimensions()[i]),
-        Field::Move(_) | Field::Turn | Field::Factor(_) => 0.0,
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth => 0.0,
     }
 }
 
@@ -165,7 +191,7 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
                 *shape = shape.with_dimension(i, value);
             }
         }
-        Field::Move(_) | Field::Turn | Field::Factor(_) => {}
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth => {}
     }
     solid
 }

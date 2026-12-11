@@ -2,11 +2,13 @@
 //! and every committed command is one undo step.
 
 mod derived;
+mod hole;
 mod selection;
 mod source;
 mod transform;
 
 pub use derived::Derived;
+pub use hole::Hole;
 pub use source::{FaceName, Import, Source};
 pub use selection::{PickMode, Selected, Selection, select_all};
 pub use transform::{Space, TransformValue, transformed};
@@ -108,6 +110,10 @@ impl fmt::Display for Command {
                     Source::Import(import) => write!(f, "Import {}", import.name),
                 },
                 [Body { recipe: Recipe::Boolean { op, .. }, .. }] => write!(f, "{}", op_name(*op)),
+                [
+                    Body { id: tool, recipe: Recipe::Solid(_) },
+                    Body { recipe: Recipe::Boolean { op: Op::Difference, operands: [_, operand] }, .. },
+                ] if operand == tool => write!(f, "Hole"),
                 _ => count(f, "Add", bodies.len()),
             },
             Command::RemoveBodies(ids) => count(f, "Delete", ids.len()),
@@ -277,9 +283,15 @@ impl Document {
     /// A body with a fresh id, not yet in the document: add it with
     /// [`Command::AddBodies`].
     pub fn new_body(&mut self, recipe: Recipe) -> Body {
-        let id = BodyId(self.next_id);
+        Body {
+            id: self.new_id(),
+            recipe,
+        }
+    }
+
+    fn new_id(&mut self) -> BodyId {
         self.next_id += 1;
-        Body { id, recipe }
+        BodyId(self.next_id - 1)
     }
 
     /// A primitive with a fresh id, not yet in the document.
@@ -344,15 +356,27 @@ impl Document {
     /// A boolean of two different top bodies, not yet in the document;
     /// `None` too when a solid of either does not bound a solid (`Source::solid`).
     pub fn combine(&mut self, op: Op, operands: [BodyId; 2]) -> Option<Body> {
-        let top = |id: BodyId| self.body(id).is_some() && !self.owners.contains_key(&id);
-        if operands[0] == operands[1] || !operands.iter().all(|&id| top(id)) {
-            return None;
-        }
-        let solids = operands.iter().flat_map(|&id| self.solids(id));
-        if !solids.filter_map(|id| self.solid(id)).all(|solid| solid.source.solid()) {
+        if operands[0] == operands[1] || !operands.iter().all(|&id| self.operand(id)) {
             return None;
         }
         Some(self.new_body(Recipe::Boolean { op, operands }))
+    }
+
+    /// `hole` in top body `target`: its cylinder and the difference, with
+    /// fresh ids, not yet in the document; `None` when `target` cannot be
+    /// an operand (as for [`Document::combine`]).
+    pub fn new_hole(&mut self, target: BodyId, hole: &Hole) -> Option<Vec<Body>> {
+        if !self.operand(target) {
+            return None;
+        }
+        let ids = [self.new_id(), self.new_id()];
+        Some(hole.bodies(target, ids))
+    }
+
+    /// Whether `id` is a top body whose solids all bound a solid.
+    fn operand(&self, id: BodyId) -> bool {
+        let top = self.body(id).is_some() && !self.owners.contains_key(&id);
+        top && self.solids(id).into_iter().filter_map(|id| self.solid(id)).all(|solid| solid.source.solid())
     }
 
     /// Removes the top bodies of `ids` with everything they are made of.

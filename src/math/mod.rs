@@ -130,6 +130,25 @@ impl Quat {
         }
     }
 
+    /// The shortest rotation that turns unit vector `from` onto unit vector
+    /// `to`; opposite vectors turn half around an axis across `from`.
+    pub fn between(from: Vec3, to: Vec3) -> Self {
+        let axis = from.cross(to);
+        let cos = from.dot(to);
+        if axis.length() < 1e-12 && cos < 0.0 {
+            let across = if from.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+            return Self::from_axis_angle(from.cross(across).normalize(), std::f64::consts::PI);
+        }
+        // Half the angle: the quaternion (1 + cos, axis) normalized.
+        let q = Self {
+            w: 1.0 + cos,
+            x: axis.x,
+            y: axis.y,
+            z: axis.z,
+        };
+        q.normalize()
+    }
+
     pub fn rotate(self, v: Vec3) -> Vec3 {
         let u = Vec3::new(self.x, self.y, self.z);
         let t = u.cross(v) * 2.0;
@@ -262,6 +281,40 @@ pub fn ray_plane(origin: Vec3, direction: Vec3, point: Vec3, normal: Vec3) -> Op
         return None;
     }
     Some(origin + direction * ((point - origin).dot(normal) / along))
+}
+
+/// The point of triangle `[a, b, c]` nearest to `p` (Ericson, Real-Time
+/// Collision Detection, 5.1.5).
+pub fn closest_on_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    a + ab * (vb * denom) + ac * (vc * denom)
 }
 
 /// The space a clip matrix sees, as planes `(n, d)` that hold the points

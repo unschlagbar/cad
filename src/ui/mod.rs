@@ -75,6 +75,7 @@ pub mod menu {
     pub const SAVE_CHANGES: u16 = 41;
     pub const DISCARD_CHANGES: u16 = 42;
     pub const KEEP_CHANGES: u16 = 43;
+    pub const HOLE: u16 = 44;
     /// The pick modes, `PICK_MODE + i` for `PickMode::ALL[i]`.
     pub const PICK_MODE: u16 = 20;
     /// The add menu's shapes, `ADD + i` for `ADD_SHAPES[i]`.
@@ -577,11 +578,14 @@ fn select_menu(selection: &Selection) -> Vec<MenuEntry> {
 
 /// The add menu: one item per shape of `ADD_SHAPES`.
 pub fn add_menu() -> Vec<MenuEntry> {
-    ADD_SHAPES
+    let mut entries: Vec<MenuEntry> = ADD_SHAPES
         .iter()
         .zip(menu::ADD..)
         .map(|(shape, id)| MenuEntry::item(shape.name(), id))
-        .collect()
+        .collect();
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::item("Hole", menu::HOLE));
+    entries
 }
 
 /// What to do with unsaved changes in `name` before going on.

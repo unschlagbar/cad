@@ -1,7 +1,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::app::properties::{LastOp, solid_command, solid_value, solid_with};
-use crate::doc::{Body, BodyId, Command, Recipe, Solid, Source, Space, TransformValue};
+use crate::doc::{Body, BodyId, Command, Hole, Recipe, Solid, Source, Space, TransformValue};
 use crate::kernel::Shape;
 use crate::math::{Transform, Vec3};
 use crate::ui::Field;
@@ -71,5 +71,26 @@ fn a_last_add_changes_its_body() {
             }),
         }])
     );
+    assert_eq!(op.rows().len(), 2);
+}
+
+#[test]
+fn a_last_hole_changes_its_diameter_and_depth() {
+    let hole = Hole {
+        at: Vec3::Z,
+        normal: Vec3::Z,
+        diameter: 0.5,
+        depth: 3.0,
+    };
+    let ids = [BodyId(4), BodyId(5)];
+    let op = LastOp::Hole { target: ID, ids, hole };
+    assert_eq!(op.value(Field::Diameter), 0.5);
+    let op = op.with(Field::Diameter, 5.0).with(Field::Depth, 2.0);
+    let wider = Hole {
+        diameter: 5.0,
+        depth: 2.0,
+        ..hole
+    };
+    assert_eq!(op.command(), Command::AddBodies(wider.bodies(ID, ids)));
     assert_eq!(op.rows().len(), 2);
 }

@@ -316,3 +316,22 @@ fn equal_surfaces_get_equal_points() {
     };
     assert_eq!(ring(&pin), ring(&hole));
 }
+
+#[test]
+fn face_normal_of_a_freeform_face_is_its_nearest_triangle() {
+    // A tetrahedron with one freeform face over all four triangles.
+    let points = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+    let triangles = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+        .map(|points| Triangle { points, face: 0 })
+        .to_vec();
+    let mesh = Mesh::new(points, triangles, vec![Face { surface: Surface::Freeform }]);
+    let normal = |p| mesh.face_normal(0, p).unwrap();
+    assert_eq!(normal(Vec3::new(0.2, 0.2, -0.1)), -Vec3::Z);
+    assert_eq!(normal(Vec3::new(0.2, -0.1, 0.2)), -Vec3::Y);
+    let slanted = Vec3::ONE.normalize();
+    assert!((normal(Vec3::ONE * 0.4) - slanted).length() < 1e-12);
+
+    let cube = Shape::Box { size: Vec3::ONE }.mesh(DEFAULT_TOLERANCE);
+    let top = (0..cube.faces.len() as u32).find(|&f| cube.face_normal(f, Vec3::ZERO) == Some(Vec3::Z));
+    assert!(top.is_some(), "a plane face answers with its plane's normal");
+}

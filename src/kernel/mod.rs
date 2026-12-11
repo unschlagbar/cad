@@ -19,7 +19,7 @@ pub use primitives::{DEFAULT_TOLERANCE, Shape};
 
 use std::collections::HashMap;
 
-use crate::math::{Transform, Vec3};
+use crate::math::{Transform, Vec3, closest_on_triangle};
 
 /// A closed triangle mesh. Points are shared between the triangles of all
 /// faces, so faces meet exactly.
@@ -236,6 +236,21 @@ impl Mesh {
     /// The points of triangle `t`.
     pub fn corners(&self, t: u32) -> [Vec3; 3] {
         self.triangles[t as usize].points.map(|p| self.points[p as usize])
+    }
+
+    /// The outward unit normal of `face` at `p`, a point on it or near it:
+    /// its surface's, or on a freeform face the nearest triangle's.
+    pub fn face_normal(&self, face: u32, p: Vec3) -> Option<Vec3> {
+        let surface = self.faces.get(face as usize)?.surface;
+        if let Some(normal) = surface.normal_at(p) {
+            return Some(normal);
+        }
+        let distance = |t: u32| (closest_on_triangle(p, self.corners(t)) - p).length();
+        let nearest = (0..self.triangles.len() as u32)
+            .filter(|&t| self.triangles[t as usize].face == face)
+            .min_by(|&s, &t| distance(s).total_cmp(&distance(t)))?;
+        let [a, b, c] = self.corners(nearest);
+        Some((b - a).cross(c - a).normalize())
     }
 
     /// The points an element covers: a face's triangles' points, an edge's

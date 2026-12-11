@@ -7,6 +7,7 @@ mod bvh;
 mod doc;
 mod expansion;
 mod files;
+mod hole;
 mod import;
 mod intersect;
 mod io;

@@ -42,11 +42,13 @@ pub struct StatusLine {
 }
 
 impl StatusLine {
-    /// `hover` is what a click would select.
+    /// `hover` is what a click would select, or put a hole in while
+    /// `placing_hole`.
     pub fn update(
         &mut self,
         ui: &mut Ui,
         modal: Option<&Modal>,
+        placing_hole: bool,
         handle: Option<Handle>,
         hover: Option<Hovered>,
         selection: &Selection,
@@ -83,6 +85,13 @@ impl StatusLine {
                 t,
                 "Box select{SEPARATOR}Drag a box{SEPARATOR}Shift deselect{SEPARATOR}Esc cancel"
             ),
+            None if placing_hole => {
+                let _ = write!(t, "Hole{SEPARATOR}");
+                match hover {
+                    Some(hover) => hovered(t, hover),
+                    None => write!(t, "Click a face{SEPARATOR}Esc cancel"),
+                }
+            }
             None => {
                 let _ = write!(t, "{}", selection.mode().name());
                 if !selection.is_empty() {

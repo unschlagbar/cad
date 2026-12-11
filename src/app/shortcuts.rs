@@ -35,7 +35,8 @@ pub enum Action {
     ToggleFullscreen,
     TogglePanel,
     CancelModal,
-    /// Cancels the background work the status line shows.
+    /// Stops the waiting Hole tool, else cancels the background work the
+    /// status line shows.
     CancelWork,
     Undo,
     Redo,

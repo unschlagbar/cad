@@ -42,7 +42,7 @@ use winit::{
 
 use crate::{
     doc::{
-        Body, BodyId, Command, Derived, Document, Mark, Op, PickMode, Recipe, Selected,
+        Body, BodyId, Command, Derived, Document, Hole, Mark, Op, PickMode, Recipe, Selected,
         Selection, Source, op_name, select_all,
     },
     io::{self, project},
@@ -138,6 +138,8 @@ pub struct App {
     picking: bool,
     /// A click on the viewport that waits for the pick under it.
     pending_click: Option<Click>,
+    /// The Hole tool waits for a click on a face: the hover sees faces only.
+    placing_hole: bool,
     /// A view change on its way: from, to, and when it started.
     view_animation: Option<(OrbitCamera, OrbitCamera, Instant)>,
     /// Where the gizmo stands: the selection's centre; none without a selection.
@@ -240,6 +242,7 @@ impl App {
             hover_stale: false,
             picking: false,
             pending_click: None,
+            placing_hole: false,
             computing_from: None,
             view_animation: None,
             gizmo_at: None,
@@ -411,6 +414,7 @@ impl App {
     /// the gizmo first, then the model under it, whose answer comes later
     /// (`apply_pick`).
     fn hover_viewport(&mut self, cursor: Option<PhysicalPosition<f64>>) {
+        let mode = self.pick_mode();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -419,7 +423,6 @@ impl App {
         }
         match cursor {
             Some(cursor) if renderer.gizmo_hovered().is_none() => {
-                let mode = self.selection.mode();
                 if renderer
                     .request_pick(cursor, self.ui.scale_factor, mode)
                     .is_err()
@@ -452,7 +455,7 @@ impl App {
             let shown = |hit: &Hit| self.doc.body(hit.body).is_some() && self.doc.top(hit.body) == hit.body;
             self.set_hover(hit.filter(shown));
             if let Some(click) = self.pending_click.take() {
-                self.select(click);
+                self.apply_click(click);
             }
         }
     }
@@ -465,22 +468,99 @@ impl App {
         }
     }
 
-    /// What a click would select: the hovered element as the pick mode
-    /// takes it.
+    /// What a click would select or place a hole on: the hovered element
+    /// as the pick mode takes it.
     fn hover_target(&self) -> Option<Selected> {
         let hit = self.hover?;
-        self.selection.mode().target(hit.body, hit.element)
+        self.pick_mode().target(hit.body, hit.element)
     }
 
-    /// A left click on the viewport selects what is under it, once the pick
-    /// there has answered.
+    /// The selection's pick mode, or faces while the Hole tool waits.
+    fn pick_mode(&self) -> PickMode {
+        match self.placing_hole {
+            true => PickMode::Faces,
+            false => self.selection.mode(),
+        }
+    }
+
+    /// A left click on the viewport selects what is under it, or places the
+    /// waiting hole there, once the pick there has answered.
     fn click(&mut self, click: Click) {
         if self.hover_stale {
             self.refresh_hover();
         }
         match self.picking {
             true => self.pending_click = Some(click),
+            false => self.apply_click(click),
+        }
+    }
+
+    fn apply_click(&mut self, click: Click) {
+        match self.placing_hole {
+            true => self.place_hole(),
             false => self.select(click),
+        }
+    }
+
+    /// Starts the Hole tool, which waits for a click on a face.
+    fn start_hole(&mut self) {
+        self.placing_hole = true;
+        self.refresh_hover();
+        self.redraw.mark(RedrawFlags::SELECTION);
+    }
+
+    fn stop_hole(&mut self) {
+        if std::mem::take(&mut self.placing_hole) {
+            self.refresh_hover();
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+    }
+
+    /// Places a hole through the hovered face's body at the hovered point,
+    /// as one step, and starts typing its diameter.
+    fn place_hole(&mut self) {
+        let Some(hit) = self.hover else {
+            return;
+        };
+        let Element::Face(face) = hit.element else {
+            return;
+        };
+        let (Some(normal), Some(bounds)) = (self.face_normal(hit.body, face, hit.point), self.doc.bounding_sphere(hit.body))
+        else {
+            return;
+        };
+        let hole = Hole::through(hit.point, normal, bounds);
+        let Some(bodies) = self.doc.new_hole(hit.body, &hole) else {
+            let name = self.doc.body(hit.body).map_or("", Body::name);
+            self.notice = Some(format!("No hole: {name} is not a solid"));
+            return;
+        };
+        self.stop_hole();
+        let ids = [bodies[0].id, bodies[1].id];
+        if self.commit(Command::AddBodies(bodies)) {
+            self.set_last_op(Some(LastOp::Hole {
+                target: hit.body,
+                ids,
+                hole,
+            }));
+            self.adjust.type_into(&mut self.ui, ui::Field::Diameter);
+        }
+    }
+
+    /// The outward unit normal of face `face` of top body `body` at `point`,
+    /// from the solid the face comes from, turned toward the viewer: a
+    /// picked face faces the viewer, and a subtracted solid's faces keep
+    /// the surfaces that face into it.
+    fn face_normal(&self, body: BodyId, face: u32, point: Vec3) -> Option<Vec3> {
+        let (solid_id, face) = self.doc.face_source(body, face)?;
+        let solid = self.doc.solid(solid_id)?;
+        let local = solid.transform.matrix().inverse()?.transform_point(point);
+        let n = solid.source.mesh(self.doc.tolerance()).face_normal(face, local)?;
+        let [x, y, z] = solid.transform.normal_axes();
+        let normal = (x * n.x + y * n.y + z * n.z).normalize();
+        match normal.dot(self.camera.forward()) > 0.0 {
+            true => Some(-normal),
+            false => Some(normal),
         }
     }
 
@@ -690,6 +770,10 @@ impl App {
                     Some(&mode) if mode != self.selection.mode() => Action::PickMode(mode),
                     _ => return,
                 }
+            }
+            ui::menu::HOLE => {
+                self.start_hole();
+                return;
             }
             id => {
                 if let Some(&shape) = ui::ADD_SHAPES.get(id.wrapping_sub(ui::menu::ADD) as usize) {
@@ -1192,6 +1276,7 @@ impl App {
                     self.document_changed(before);
                 }
             }
+            Action::CancelWork if self.placing_hole => self.stop_hole(),
             Action::CancelWork => self.cancel_work(Instant::now()),
             Action::AddMenu => self.open_menu(ui::add_menu()),
             Action::Import => {
@@ -1737,6 +1822,7 @@ impl ApplicationHandler<AppEvent> for App {
         self.status.update(
             &mut self.ui,
             self.modal.as_ref(),
+            self.placing_hole,
             handle,
             hover,
             &self.selection,

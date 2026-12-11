@@ -26,6 +26,10 @@ pub enum Field {
     Turn,
     /// A scale's factor along axis `i` of its space.
     Factor(usize),
+    /// A hole's diameter.
+    Diameter,
+    /// A hole's depth below the surface.
+    Depth,
 }
 
 enum Quantity {
@@ -51,7 +55,9 @@ impl Field {
 
     fn quantity(self) -> Quantity {
         match self {
-            Field::Location(_) | Field::Dimension(_) | Field::Move(_) => Quantity::Length,
+            Field::Location(_) | Field::Dimension(_) | Field::Move(_) | Field::Diameter | Field::Depth => {
+                Quantity::Length
+            }
             Field::Rotation(_) | Field::Turn => Quantity::Angle,
             Field::Scale(_) | Field::Factor(_) => Quantity::Factor,
         }
@@ -66,6 +72,8 @@ impl Field {
             Field::Move(i) => 12 + i as u16,
             Field::Turn => 15,
             Field::Factor(i) => 16 + i as u16,
+            Field::Diameter => 19,
+            Field::Depth => 20,
         }
     }
 
@@ -79,6 +87,8 @@ impl Field {
             12..15 => Field::Move(i(12)),
             15 => Field::Turn,
             16..19 => Field::Factor(i(16)),
+            19 => Field::Diameter,
+            20 => Field::Depth,
             _ => return None,
         })
     }
@@ -105,7 +115,7 @@ impl Field {
     fn number_field(self, base: u16, display: &Display) -> NumberField {
         // Per pixel of drag and per Ctrl step, as shown.
         let (speed, step, min) = match (self, self.quantity()) {
-            (Field::Dimension(_), _) => (0.01, 1.0, 0.001),
+            (Field::Dimension(_) | Field::Diameter | Field::Depth, _) => (0.01, 1.0, 0.001),
             (_, Quantity::Length) => (0.01, 1.0, f64::NEG_INFINITY),
             (_, Quantity::Angle) => (0.5, 15.0, f64::NEG_INFINITY),
             (_, Quantity::Factor) => (0.01, 0.1, 0.001),
@@ -213,6 +223,14 @@ impl FieldPanel {
             if let Some(element) = ui.get_element(id) {
                 NumberField::set_value(ui, element, field.shown(value(field), display));
             }
+        }
+    }
+
+    /// Starts typing into `field`, if the panel shows it.
+    pub fn type_into(&self, ui: &mut Ui, field: Field) {
+        let id = self.fields.iter().find(|&&(f, _)| f == field).map(|&(_, id)| id);
+        if let Some(element) = id.and_then(|id| ui.get_element(id)) {
+            ui.focus(element);
         }
     }
 

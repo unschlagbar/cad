@@ -1,6 +1,6 @@
 use std::f64::consts::FRAC_PI_2;
 
-use crate::math::{Mat4, Quat, Transform, Vec3};
+use crate::math::{Mat4, Quat, Transform, Vec3, closest_on_triangle};
 
 fn close(a: Vec3, b: Vec3) -> bool {
     (a - b).length() < 1e-12
@@ -131,5 +131,31 @@ fn euler_angles_at_the_pole_give_the_same_rotation() {
     let again = Quat::from_euler(q.to_euler());
     for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
         assert!((q.rotate(axis) - again.rotate(axis)).length() < 1e-6);
+    }
+}
+
+#[test]
+fn quat_between_turns_one_direction_onto_another() {
+    let from = Vec3::Z;
+    for to in [Vec3::new(1.0, 2.0, -0.5).normalize(), Vec3::Z, -Vec3::Z, -Vec3::X] {
+        let q = Quat::between(from, to);
+        assert!(close(q.rotate(from), to), "{to:?}");
+    }
+    assert_eq!(Quat::between(Vec3::Z, Vec3::Z), Quat::IDENTITY);
+}
+
+#[test]
+fn closest_on_triangle_finds_each_region() {
+    let triangle = [Vec3::ZERO, Vec3::X * 2.0, Vec3::Y * 2.0];
+    let cases = [
+        (Vec3::new(0.5, 0.5, 3.0), Vec3::new(0.5, 0.5, 0.0)),
+        (Vec3::new(-1.0, -1.0, 0.0), Vec3::ZERO),
+        (Vec3::new(3.0, -1.0, 1.0), Vec3::X * 2.0),
+        (Vec3::new(1.0, -1.0, 0.0), Vec3::X),
+        (Vec3::new(-1.0, 1.0, 0.0), Vec3::Y),
+        (Vec3::new(2.0, 2.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+    ];
+    for (p, nearest) in cases {
+        assert!(close(closest_on_triangle(p, triangle), nearest), "{p:?}");
     }
 }
