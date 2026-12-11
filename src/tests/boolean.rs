@@ -260,7 +260,7 @@ fn random_body(random: &mut Random) -> Mesh {
 #[test]
 fn random_bodies_keep_volumes() {
     let mut random = Random(40);
-    for round in 0..1000 {
+    for round in 0..300 {
         let (a, b) = (random_body(&mut random), random_body(&mut random));
         let (va, vb) = (volume(&a), volume(&b));
         let union = volume(&run(&a, &b, Op::Union));

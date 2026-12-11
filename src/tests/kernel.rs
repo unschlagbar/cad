@@ -293,6 +293,20 @@ fn curved_surfaces_stay_within_the_tolerance() {
 }
 
 #[test]
+fn a_small_circle_still_gets_72_segments() {
+    for radius in [0.01, 0.25, 5.0] {
+        let cylinder = Shape::Cylinder { radius, height: 1.0 }.mesh(0.1);
+        let side = cylinder.triangles.iter().filter(|t| t.face == 0).count();
+        assert_eq!(side, 2 * 72, "cylinder {radius}");
+    }
+    let sphere = Shape::Sphere { radius: 0.25 }.mesh(0.1);
+    let bottom = sphere.points.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    let above = sphere.points.iter().filter(|p| p.z > bottom);
+    let lowest_ring = above.map(|p| p.z).fold(f64::INFINITY, f64::min);
+    assert_eq!(sphere.points.iter().filter(|p| p.z == lowest_ring).count(), 72);
+}
+
+#[test]
 fn a_finer_tolerance_only_adds_triangles() {
     for shape in shapes() {
         let coarse = shape.mesh(0.1);

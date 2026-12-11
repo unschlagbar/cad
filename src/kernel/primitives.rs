@@ -7,6 +7,9 @@ use crate::math::Vec3;
 pub const DEFAULT_TOLERANCE: f64 = 0.01;
 /// Most segments around a curved surface, whatever the tolerance.
 const MAX_SEGMENTS: u32 = 1024;
+/// The largest turn of one segment, in radians (5°), so a small circle
+/// still looks round: at least 72 segments around.
+const MAX_STEP: f64 = TAU / 72.0;
 
 /// Face names, in face order: where each face comes from, the same for any
 /// parameters.
@@ -111,9 +114,10 @@ impl Shape {
     }
 
     /// Its mesh, curved surfaces subdivided so that no point of the mesh
-    /// lies farther than `tolerance` from the surface, up to `MAX_SEGMENTS`
-    /// around, which wins over the tolerance (a sphere of radius 100 at
-    /// 0.001 still meets it). The points depend
+    /// lies farther than `tolerance` from the surface and no segment turns
+    /// more than `MAX_STEP`, up to `MAX_SEGMENTS` around, which wins over
+    /// the tolerance (a sphere of radius 100 at 0.001 still meets it). The
+    /// points depend
     /// only on the parameters and the tolerance, so equal surfaces of two
     /// bodies in the same place get the same points.
     pub fn mesh(&self, tolerance: f64) -> Mesh {
@@ -125,13 +129,10 @@ impl Shape {
     }
 }
 
-/// Segments around a full turn in steps of at most `step` radians.
+/// Segments around a full turn in steps of at most `step` radians and
+/// `MAX_STEP`.
 fn turn_segments(step: f64) -> u32 {
-    let segments = (TAU / step).ceil();
-    if segments.is_nan() {
-        return 3;
-    }
-    (segments as u32).clamp(3, MAX_SEGMENTS)
+    ((TAU / step.min(MAX_STEP)).ceil() as u32).min(MAX_SEGMENTS)
 }
 
 /// A circle's segments: a chord's middle lies `radius (1 - cos(step / 2))`

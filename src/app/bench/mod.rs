@@ -8,7 +8,7 @@
 //! The scenarios, in order: launch until the first frame is on screen, a
 //! second to settle, 5 s idle, a 2 s orbit with raw motion at 1000 Hz, UI
 //! frames (a hover sweep over the panel and panel toggles), then the scene:
-//! 1000 spheres of distinct radii added in one command (about 1M triangles,
+//! 216 spheres of distinct radii added in one command (about 1M triangles,
 //! each sphere its own mesh), a second to settle, a search tree built over
 //! the scene's triangles, picks on a grid over the viewport, a box select over the whole viewport, and the same orbit over
 //! them, then an import: a binary STL of about 1M triangles dropped
@@ -68,15 +68,16 @@ const SWEEP_STEPS: u32 = 30;
 /// Even, so the panel ends as it started.
 const TOGGLES: u32 = 10;
 /// The scene: spheres on a cube grid of this many per side.
-const GRID: u32 = 10;
-const GRID_SPACING: f64 = 0.5 * SCENE_SCALE;
-const SPHERE_RADIUS: f64 = 0.15 * SCENE_SCALE;
+const GRID: u32 = 6;
+const GRID_SPACING: f64 = 0.9 * SCENE_SCALE;
+const SPHERE_RADIUS: f64 = 0.27 * SCENE_SCALE;
 /// Added to the radius per sphere, so no two share a mesh. Every sphere
-/// gets 32 segments at the default tolerance: 960 triangles.
+/// gets the least segments, 72 around, at the default tolerance: 5040
+/// triangles.
 const RADIUS_STEP: f64 = 3e-5;
 /// The scene's size against the view the bench starts with, whose camera
-/// moves away by as much, so the image is that of spheres of radius 0.15.
-const SCENE_SCALE: f64 = 1.0 / 0.15;
+/// moves away by as much, so the image is that of spheres of radius 0.27.
+const SCENE_SCALE: f64 = 1.0 / 0.27;
 /// Picks on a grid of this many columns and rows, one after the other.
 const PICK_GRID: (u32, u32) = (10, 5);
 const PICK_INTERVAL: Duration = Duration::from_millis(10);
