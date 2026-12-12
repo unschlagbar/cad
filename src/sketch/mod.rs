@@ -1,0 +1,381 @@
+//! A 2D sketch: points, lines, circles and arcs in a plane, constraints on
+//! them, and the solver that keeps the constraints satisfied. Coordinates
+//! are millimetres in the sketch's own axes; the origin is a fixed point.
+//! Ids are never given out twice, so references to them survive edits.
+
+mod dual;
+mod solver;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntityId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConstraintId(pub u32);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entity {
+    Point { at: [f64; 2] },
+    Line { start: EntityId, end: EntityId },
+    Circle { center: EntityId, radius: f64 },
+    /// Counter-clockwise from `start` to `end`, both at the same distance
+    /// from `center`.
+    Arc { center: EntityId, start: EntityId, end: EntityId },
+}
+
+impl Entity {
+    /// The points it is built on.
+    pub fn points(&self) -> Vec<EntityId> {
+        match *self {
+            Self::Point { .. } => Vec::new(),
+            Self::Line { start, end } => vec![start, end],
+            Self::Circle { center, .. } => vec![center],
+            Self::Arc { center, start, end } => vec![center, start, end],
+        }
+    }
+}
+
+/// A constraint on entities. Values are millimetres and radians.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Constraint {
+    Coincident(EntityId, EntityId),
+    /// A point on a line's infinite extension.
+    PointOnLine(EntityId, EntityId),
+    /// A point on a circle or an arc's circle.
+    PointOnCurve(EntityId, EntityId),
+    Horizontal(EntityId),
+    Vertical(EntityId),
+    Parallel(EntityId, EntityId),
+    Perpendicular(EntityId, EntityId),
+    /// A line and a curve, or two curves; `inside` for a curve inside the
+    /// other, touching it from within.
+    Tangent { a: EntityId, b: EntityId, inside: bool },
+    Concentric(EntityId, EntityId),
+    /// Two lines of equal length, or two curves of equal radius.
+    Equal(EntityId, EntityId),
+    /// Two points mirrored across a line.
+    Symmetric { a: EntityId, b: EntityId, axis: EntityId },
+    /// A point in the middle of a line.
+    Midpoint(EntityId, EntityId),
+    Distance { a: EntityId, b: EntityId, value: f64 },
+    /// A point's distance from a line's infinite extension.
+    LineDistance { point: EntityId, line: EntityId, value: f64 },
+    Length { line: EntityId, value: f64 },
+    /// The angle from the first line's direction to the second's,
+    /// counter-clockwise.
+    Angle { a: EntityId, b: EntityId, value: f64 },
+    Radius { curve: EntityId, value: f64 },
+    Diameter { curve: EntityId, value: f64 },
+}
+
+impl Constraint {
+    pub fn entities(&self) -> Vec<EntityId> {
+        use Constraint::*;
+        match *self {
+            Horizontal(a) | Vertical(a) => vec![a],
+            Length { line: a, .. } | Radius { curve: a, .. } | Diameter { curve: a, .. } => vec![a],
+            Coincident(a, b)
+            | PointOnLine(a, b)
+            | PointOnCurve(a, b)
+            | Parallel(a, b)
+            | Perpendicular(a, b)
+            | Concentric(a, b)
+            | Equal(a, b)
+            | Midpoint(a, b)
+            | Tangent { a, b, .. }
+            | Distance { a, b, .. }
+            | LineDistance { point: a, line: b, .. }
+            | Angle { a, b, .. } => vec![a, b],
+            Symmetric { a, b, axis } => vec![a, b, axis],
+        }
+    }
+
+    /// The value of a dimension, `None` for a geometric constraint.
+    pub fn value(&self) -> Option<f64> {
+        use Constraint::*;
+        match *self {
+            Distance { value, .. }
+            | LineDistance { value, .. }
+            | Length { value, .. }
+            | Angle { value, .. }
+            | Radius { value, .. }
+            | Diameter { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    fn set_value(&mut self, to: f64) -> bool {
+        use Constraint::*;
+        match self {
+            Distance { value, .. }
+            | LineDistance { value, .. }
+            | Length { value, .. }
+            | Angle { value, .. }
+            | Radius { value, .. }
+            | Diameter { value, .. } => {
+                *value = to;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether its entities exist and are of the kinds it takes.
+    fn fits(&self, sketch: &Sketch) -> bool {
+        use Constraint::*;
+        let point = |id| matches!(sketch.entities.get(&id), Some(Entity::Point { .. }));
+        let line = |id| matches!(sketch.entities.get(&id), Some(Entity::Line { .. }));
+        let curve = |id| matches!(sketch.entities.get(&id), Some(Entity::Circle { .. } | Entity::Arc { .. }));
+        let distinct = |a: EntityId, b: EntityId| a != b;
+        match *self {
+            Coincident(a, b) => point(a) && point(b) && distinct(a, b),
+            PointOnLine(p, l) => point(p) && line(l),
+            PointOnCurve(p, c) => point(p) && curve(c),
+            Horizontal(l) | Vertical(l) => line(l),
+            Parallel(a, b) | Perpendicular(a, b) => line(a) && line(b) && distinct(a, b),
+            Tangent { a, b, .. } => (line(a) || curve(a)) && curve(b) && distinct(a, b),
+            Concentric(a, b) => curve(a) && curve(b) && distinct(a, b),
+            Equal(a, b) => ((line(a) && line(b)) || (curve(a) && curve(b))) && distinct(a, b),
+            Symmetric { a, b, axis } => point(a) && point(b) && line(axis) && distinct(a, b),
+            Midpoint(p, l) => point(p) && line(l),
+            Distance { a, b, value } => point(a) && point(b) && distinct(a, b) && value > 0.0,
+            LineDistance { point: p, line: l, value } => point(p) && line(l) && value >= 0.0,
+            Length { line: l, value } => line(l) && value > 0.0,
+            Angle { a, b, value } => line(a) && line(b) && distinct(a, b) && value.is_finite(),
+            Radius { curve: c, value } | Diameter { curve: c, value } => curve(c) && value > 0.0,
+        }
+    }
+}
+
+/// Why a constraint or a value was not taken; the sketch is left as it was.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    /// Missing entities, entities of the wrong kind, or a value out of range.
+    Invalid,
+    /// It already follows from these constraints.
+    Redundant(Vec<ConstraintId>),
+    /// It contradicts these constraints.
+    Conflicting(Vec<ConstraintId>),
+    /// No solution was found from the current positions.
+    Unsolved,
+}
+
+/// What can still move.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Freedom {
+    /// Degrees of freedom left.
+    pub free: usize,
+    /// Entities that can still move; every other one is fully defined.
+    pub moving: BTreeSet<EntityId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sketch {
+    entities: BTreeMap<EntityId, Entity>,
+    constraints: BTreeMap<ConstraintId, Constraint>,
+    next_entity: u32,
+    next_constraint: u32,
+}
+
+impl Default for Sketch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sketch {
+    /// The fixed point at the sketch's origin.
+    pub const ORIGIN: EntityId = EntityId(0);
+
+    pub fn new() -> Self {
+        Self {
+            entities: BTreeMap::from([(Self::ORIGIN, Entity::Point { at: [0.0, 0.0] })]),
+            constraints: BTreeMap::new(),
+            next_entity: 1,
+            next_constraint: 0,
+        }
+    }
+
+    pub fn entity(&self, id: EntityId) -> Option<&Entity> {
+        self.entities.get(&id)
+    }
+
+    pub fn entities(&self) -> impl Iterator<Item = (EntityId, &Entity)> {
+        self.entities.iter().map(|(&id, e)| (id, e))
+    }
+
+    pub fn constraint(&self, id: ConstraintId) -> Option<&Constraint> {
+        self.constraints.get(&id)
+    }
+
+    pub fn constraints(&self) -> impl Iterator<Item = (ConstraintId, &Constraint)> {
+        self.constraints.iter().map(|(&id, c)| (id, c))
+    }
+
+    pub fn point(&self, id: EntityId) -> Option<[f64; 2]> {
+        match self.entities.get(&id) {
+            Some(Entity::Point { at }) => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// A circle's radius, or the distance of an arc's start from its centre.
+    pub fn radius(&self, id: EntityId) -> Option<f64> {
+        match *self.entities.get(&id)? {
+            Entity::Circle { radius, .. } => Some(radius),
+            Entity::Arc { center, start, .. } => {
+                let (c, s) = (self.point(center)?, self.point(start)?);
+                Some((s[0] - c[0]).hypot(s[1] - c[1]))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn add_point(&mut self, at: [f64; 2]) -> EntityId {
+        self.add(Entity::Point { at })
+    }
+
+    /// A line between two points of the sketch.
+    pub fn add_line(&mut self, start: EntityId, end: EntityId) -> Option<EntityId> {
+        (self.is_point(start) && self.is_point(end) && start != end).then(|| self.add(Entity::Line { start, end }))
+    }
+
+    pub fn add_circle(&mut self, center: EntityId, radius: f64) -> Option<EntityId> {
+        (self.is_point(center) && radius > 0.0).then(|| self.add(Entity::Circle { center, radius }))
+    }
+
+    /// An arc around `center` from `start` to `end`, counter-clockwise; `end`
+    /// is moved along its direction from the centre onto the circle through
+    /// `start`, unless it is fixed.
+    pub fn add_arc(&mut self, center: EntityId, start: EntityId, end: EntityId) -> Option<EntityId> {
+        let distinct = center != start && center != end && start != end;
+        let [c, s, e] = [center, start, end].map(|id| self.point(id));
+        let (Some(c), Some(s), Some(e)) = (c, s, e) else {
+            return None;
+        };
+        let r = (s[0] - c[0]).hypot(s[1] - c[1]);
+        let d = (e[0] - c[0]).hypot(e[1] - c[1]);
+        if !distinct || r == 0.0 || d == 0.0 {
+            return None;
+        }
+        if end != Self::ORIGIN {
+            let at = [c[0] + (e[0] - c[0]) * r / d, c[1] + (e[1] - c[1]) * r / d];
+            self.entities.insert(end, Entity::Point { at });
+        }
+        Some(self.add(Entity::Arc { center, start, end }))
+    }
+
+    /// Adds a constraint and solves the sketch, or refuses it and leaves
+    /// the sketch as it was.
+    pub fn constrain(&mut self, constraint: Constraint) -> Result<ConstraintId, Refused> {
+        if !constraint.fits(self) {
+            return Err(Refused::Invalid);
+        }
+        let id = ConstraintId(self.next_constraint);
+        let before = self.entities.clone();
+        self.constraints.insert(id, constraint);
+        match self.settle(id, &before) {
+            Ok(()) => {
+                self.next_constraint += 1;
+                Ok(id)
+            }
+            Err(refused) => {
+                self.constraints.remove(&id);
+                self.entities = before;
+                Err(refused)
+            }
+        }
+    }
+
+    /// Changes a dimension's value and solves the sketch, or refuses it and
+    /// leaves the sketch as it was.
+    pub fn set_value(&mut self, id: ConstraintId, value: f64) -> Result<(), Refused> {
+        let Some(old) = self.constraints.get(&id).cloned() else {
+            return Err(Refused::Invalid);
+        };
+        let mut changed = old.clone();
+        if !changed.set_value(value) || !changed.fits(self) {
+            return Err(Refused::Invalid);
+        }
+        let before = self.entities.clone();
+        self.constraints.insert(id, changed);
+        self.settle(id, &before).inspect_err(|_| {
+            self.constraints.insert(id, old);
+            self.entities = before.clone();
+        })
+    }
+
+    /// Moves a point toward `to` as far as the constraints let it, moving
+    /// the rest of the sketch as little as they need. False when nothing
+    /// moved: the point is fixed, or no solution was found.
+    pub fn drag(&mut self, point: EntityId, to: [f64; 2]) -> bool {
+        if point == Self::ORIGIN || !self.is_point(point) {
+            return false;
+        }
+        let before = self.entities.clone();
+        for held in [Some(point), None] {
+            self.entities.insert(point, Entity::Point { at: to });
+            if solver::solve(self, held) {
+                return true;
+            }
+            self.entities = before.clone();
+        }
+        false
+    }
+
+    /// Removes entities, the curves on removed points, the points only
+    /// removed curves were on, and the constraints on any of them. The
+    /// origin stays.
+    pub fn remove(&mut self, ids: &[EntityId]) {
+        let mut gone: BTreeSet<EntityId> = ids.iter().copied().filter(|&id| id != Self::ORIGIN).collect();
+        let curves: Vec<(EntityId, Vec<EntityId>)> =
+            self.entities.iter().map(|(&id, e)| (id, e.points())).filter(|(_, p)| !p.is_empty()).collect();
+        for (id, points) in &curves {
+            if points.iter().any(|p| gone.contains(p)) {
+                gone.insert(*id);
+            }
+        }
+        let used_by_kept = |p: &EntityId| curves.iter().any(|(id, points)| !gone.contains(id) && points.contains(p));
+        let orphans: Vec<EntityId> = (curves.iter())
+            .filter(|(id, _)| gone.contains(id))
+            .flat_map(|(_, points)| points.iter().copied())
+            .filter(|p| *p != Self::ORIGIN && !used_by_kept(p))
+            .collect();
+        gone.extend(orphans);
+        self.entities.retain(|id, _| !gone.contains(id));
+        self.constraints.retain(|_, c| c.entities().iter().all(|e| !gone.contains(e)));
+    }
+
+    /// What can still move, at the current positions.
+    pub fn freedom(&self) -> Freedom {
+        solver::freedom(self)
+    }
+
+    fn add(&mut self, entity: Entity) -> EntityId {
+        let id = EntityId(self.next_entity);
+        self.next_entity += 1;
+        self.entities.insert(id, entity);
+        id
+    }
+
+    fn is_point(&self, id: EntityId) -> bool {
+        self.point(id).is_some()
+    }
+
+    /// Solves after constraint `id` was added or changed, from the
+    /// positions `before`.
+    fn settle(&mut self, id: ConstraintId, before: &BTreeMap<EntityId, Entity>) -> Result<(), Refused> {
+        if solver::solve(self, None) {
+            return match solver::dependence(self, id) {
+                Some(on) => Err(Refused::Redundant(on)),
+                None => Ok(()),
+            };
+        }
+        self.entities = before.clone();
+        match solver::dependence(self, id) {
+            Some(on) => Err(Refused::Conflicting(on)),
+            None => Err(Refused::Unsolved),
+        }
+    }
+}

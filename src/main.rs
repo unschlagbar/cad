@@ -4,6 +4,9 @@ mod io;
 mod kernel;
 mod math;
 mod render;
+// Sketch mode is its first caller outside the tests.
+#[cfg_attr(not(test), expect(dead_code))]
+mod sketch;
 #[cfg(test)]
 mod tests;
 mod ui;

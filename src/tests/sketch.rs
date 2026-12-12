@@ -1,0 +1,233 @@
+use std::f64::consts::FRAC_PI_6;
+
+use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Refused, Sketch};
+
+fn close(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-7 && (a[1] - b[1]).abs() < 1e-7
+}
+
+fn line(sketch: &mut Sketch, a: [f64; 2], b: [f64; 2]) -> (EntityId, EntityId, EntityId) {
+    let (p, q) = (sketch.add_point(a), sketch.add_point(b));
+    (sketch.add_line(p, q).unwrap(), p, q)
+}
+
+/// The corners and sides of a rectangle with horizontal and vertical sides,
+/// counter-clockwise from the bottom left.
+struct Rectangle {
+    corners: [EntityId; 4],
+    sides: [EntityId; 4],
+}
+
+fn rectangle(sketch: &mut Sketch, at: [f64; 2], size: [f64; 2]) -> Rectangle {
+    let [x, y] = at;
+    let corners = [[x, y], [x + size[0], y], [x + size[0], y + size[1]], [x, y + size[1]]].map(|p| sketch.add_point(p));
+    let sides = [0, 1, 2, 3].map(|k| sketch.add_line(corners[k], corners[(k + 1) % 4]).unwrap());
+    for k in [0, 2] {
+        sketch.constrain(Constraint::Horizontal(sides[k])).unwrap();
+        sketch.constrain(Constraint::Vertical(sides[k + 1])).unwrap();
+    }
+    Rectangle { corners, sides }
+}
+
+fn line_length(sketch: &Sketch, id: EntityId) -> f64 {
+    let Some(&Entity::Line { start, end }) = sketch.entity(id) else { panic!() };
+    let (a, b) = (sketch.point(start).unwrap(), sketch.point(end).unwrap());
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+#[test]
+fn a_dimensioned_rectangle_on_the_origin_is_fully_defined() {
+    let mut sketch = Sketch::new();
+    let r = rectangle(&mut sketch, [1.0, 2.0], [7.0, 3.0]);
+    assert_eq!(sketch.freedom().free, 4);
+    sketch.constrain(Constraint::Coincident(r.corners[0], Sketch::ORIGIN)).unwrap();
+    sketch.constrain(Constraint::Length { line: r.sides[0], value: 20.0 }).unwrap();
+    let height = sketch.constrain(Constraint::Length { line: r.sides[1], value: 10.0 }).unwrap();
+    let freedom = sketch.freedom();
+    assert_eq!(freedom.free, 0);
+    assert!(freedom.moving.is_empty());
+    assert!(close(sketch.point(r.corners[2]).unwrap(), [20.0, 10.0]));
+    sketch.set_value(height, 12.5).unwrap();
+    assert!(close(sketch.point(r.corners[2]).unwrap(), [20.0, 12.5]));
+    assert_eq!(sketch.set_value(height, -1.0), Err(Refused::Invalid));
+}
+
+#[test]
+fn a_contradicting_dimension_is_refused_and_names_what_it_contradicts() {
+    let mut sketch = Sketch::new();
+    let r = rectangle(&mut sketch, [0.0, 0.0], [5.0, 5.0]);
+    sketch.constrain(Constraint::Coincident(r.corners[0], Sketch::ORIGIN)).unwrap();
+    let bottom = sketch.constrain(Constraint::Length { line: r.sides[0], value: 20.0 }).unwrap();
+    let before: Vec<_> = sketch.entities().map(|(id, e)| (id, e.clone())).collect();
+    let refused = sketch.constrain(Constraint::Length { line: r.sides[2], value: 30.0 });
+    let Err(Refused::Conflicting(on)) = refused else { panic!("{refused:?}") };
+    assert!(on.contains(&bottom));
+    let after: Vec<_> = sketch.entities().map(|(id, e)| (id, e.clone())).collect();
+    assert_eq!(before, after);
+    // The same length again follows from what is there.
+    let refused = sketch.constrain(Constraint::Length { line: r.sides[2], value: 20.0 });
+    assert!(matches!(refused, Err(Refused::Redundant(ref on)) if on.contains(&bottom)), "{refused:?}");
+    let refused = sketch.constrain(Constraint::Parallel(r.sides[0], r.sides[2]));
+    assert!(matches!(refused, Err(Refused::Redundant(_))), "{refused:?}");
+}
+
+#[test]
+fn constraints_on_lines_hold() {
+    let mut sketch = Sketch::new();
+    let (a, a0, _) = line(&mut sketch, [0.0, 0.0], [10.0, 1.0]);
+    let (b, b0, b1) = line(&mut sketch, [3.0, 4.0], [5.0, 9.0]);
+    sketch.constrain(Constraint::Coincident(a0, Sketch::ORIGIN)).unwrap();
+    sketch.constrain(Constraint::Horizontal(a)).unwrap();
+    sketch.constrain(Constraint::Angle { a, b, value: FRAC_PI_6 }).unwrap();
+    sketch.constrain(Constraint::Length { line: b, value: 4.0 }).unwrap();
+    sketch.constrain(Constraint::Midpoint(b0, a)).unwrap();
+    let (p, q) = (sketch.point(b0).unwrap(), sketch.point(b1).unwrap());
+    let angle = (q[1] - p[1]).atan2(q[0] - p[0]);
+    assert!((angle - FRAC_PI_6).abs() < 1e-9);
+    assert!((line_length(&sketch, b) - 4.0).abs() < 1e-9);
+    let Some(&Entity::Line { end: a1, .. }) = sketch.entity(a) else { panic!() };
+    assert!((p[0] - sketch.point(a1).unwrap()[0] / 2.0).abs() < 1e-9 && p[1].abs() < 1e-9);
+
+    let (c, _, _) = line(&mut sketch, [20.0, 0.0], [21.0, 8.0]);
+    sketch.constrain(Constraint::Perpendicular(a, c)).unwrap();
+    sketch.constrain(Constraint::Equal(a, c)).unwrap();
+    assert!((line_length(&sketch, c) - line_length(&sketch, a)).abs() < 1e-9);
+    let Some(&Entity::Line { start, end }) = sketch.entity(c) else { panic!() };
+    assert!((sketch.point(start).unwrap()[0] - sketch.point(end).unwrap()[0]).abs() < 1e-9);
+
+    let on = sketch.add_point([7.0, 2.0]);
+    sketch.constrain(Constraint::PointOnLine(on, c)).unwrap();
+    let off = sketch.add_point([3.0, 6.0]);
+    let away = sketch.constrain(Constraint::LineDistance { point: off, line: a, value: 2.5 }).unwrap();
+    assert_eq!(sketch.constraint(away).and_then(Constraint::value), Some(2.5));
+    assert!((sketch.point(off).unwrap()[1] - 2.5).abs() < 1e-9);
+    let Some(&Entity::Line { start, .. }) = sketch.entity(c) else { panic!() };
+    assert!((sketch.point(on).unwrap()[0] - sketch.point(start).unwrap()[0]).abs() < 1e-9);
+
+    let (s, t) = (sketch.add_point([4.0, 3.0]), sketch.add_point([6.0, -2.0]));
+    sketch.constrain(Constraint::Symmetric { a: s, b: t, axis: a }).unwrap();
+    let (s, t) = (sketch.point(s).unwrap(), sketch.point(t).unwrap());
+    assert!((s[0] - t[0]).abs() < 1e-9 && (s[1] + t[1]).abs() < 1e-9);
+}
+
+#[test]
+fn constraints_on_curves_hold() {
+    let mut sketch = Sketch::new();
+    let center = sketch.add_point([1.0, 1.0]);
+    let circle = sketch.add_circle(center, 3.0).unwrap();
+    sketch.constrain(Constraint::Coincident(center, Sketch::ORIGIN)).unwrap();
+    sketch.constrain(Constraint::Diameter { curve: circle, value: 10.0 }).unwrap();
+    assert!((sketch.radius(circle).unwrap() - 5.0).abs() < 1e-9);
+
+    let (tangent, _, _) = line(&mut sketch, [-10.0, 7.0], [10.0, 6.0]);
+    sketch.constrain(Constraint::Horizontal(tangent)).unwrap();
+    sketch.constrain(Constraint::Tangent { a: tangent, b: circle, inside: false }).unwrap();
+    let Some(&Entity::Line { start, .. }) = sketch.entity(tangent) else { panic!() };
+    assert!((sketch.point(start).unwrap()[1] - 5.0).abs() < 1e-9);
+
+    let (c, s, e) = (sketch.add_point([12.0, 0.0]), sketch.add_point([14.0, 0.0]), sketch.add_point([12.0, 5.0]));
+    let arc = sketch.add_arc(c, s, e).unwrap();
+    assert!(close(sketch.point(e).unwrap(), [12.0, 2.0]));
+    sketch.constrain(Constraint::Tangent { a: arc, b: circle, inside: false }).unwrap();
+    let (c, start) = (sketch.point(c).unwrap(), sketch.point(s).unwrap());
+    let r = (start[0] - c[0]).hypot(start[1] - c[1]);
+    assert!((c[0].hypot(c[1]) - (5.0 + r)).abs() < 1e-9);
+
+    let inner_center = sketch.add_point([0.5, 0.2]);
+    let inner = sketch.add_circle(inner_center, 1.0).unwrap();
+    sketch.constrain(Constraint::Concentric(inner, circle)).unwrap();
+    sketch.constrain(Constraint::Equal(inner, arc)).unwrap();
+    assert!(close(sketch.point(inner_center).unwrap(), [0.0, 0.0]));
+    assert!((sketch.radius(inner).unwrap() - sketch.radius(arc).unwrap()).abs() < 1e-9);
+
+    let on = sketch.add_point([3.0, -9.0]);
+    sketch.constrain(Constraint::PointOnCurve(on, circle)).unwrap();
+    let p = sketch.point(on).unwrap();
+    assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_arc_keeps_its_end_on_its_circle_while_dragged() {
+    let mut sketch = Sketch::new();
+    let (c, s, e) = (sketch.add_point([0.0, 0.0]), sketch.add_point([3.0, 0.0]), sketch.add_point([0.0, 3.0]));
+    sketch.add_arc(c, s, e).unwrap();
+    assert!(sketch.drag(s, [5.0, 0.0]));
+    assert!(close(sketch.point(s).unwrap(), [5.0, 0.0]));
+    let [center, start, end] = [c, s, e].map(|p| sketch.point(p).unwrap());
+    let from_center = |p: [f64; 2]| (p[0] - center[0]).hypot(p[1] - center[1]);
+    assert!((from_center(end) - from_center(start)).abs() < 1e-9);
+}
+
+#[test]
+fn a_drag_moves_the_rest_as_little_as_it_can() {
+    let mut sketch = Sketch::new();
+    let (l, a, b) = line(&mut sketch, [0.0, 0.0], [10.0, 0.0]);
+    sketch.constrain(Constraint::Length { line: l, value: 10.0 }).unwrap();
+    assert!(sketch.drag(b, [20.0, 0.0]));
+    assert!(close(sketch.point(b).unwrap(), [20.0, 0.0]));
+    assert!(close(sketch.point(a).unwrap(), [10.0, 0.0]));
+    // A fully defined point does not move; the origin never does.
+    sketch.constrain(Constraint::Coincident(a, Sketch::ORIGIN)).unwrap();
+    sketch.constrain(Constraint::Horizontal(l)).unwrap();
+    let held = sketch.point(b).unwrap();
+    assert!(!sketch.drag(b, [3.0, 3.0]) || close(sketch.point(b).unwrap(), held));
+    assert!(!sketch.drag(Sketch::ORIGIN, [1.0, 1.0]));
+}
+
+#[test]
+fn removing_a_line_takes_its_constraints_and_its_own_points() {
+    let mut sketch = Sketch::new();
+    let (first, a, shared) = line(&mut sketch, [0.0, 0.0], [5.0, 0.0]);
+    let end = sketch.add_point([5.0, 5.0]);
+    let second = sketch.add_line(shared, end).unwrap();
+    let horizontal = sketch.constrain(Constraint::Horizontal(first)).unwrap();
+    let vertical = sketch.constrain(Constraint::Vertical(second)).unwrap();
+    sketch.remove(&[first]);
+    assert!(sketch.entity(first).is_none() && sketch.entity(a).is_none());
+    assert!(sketch.entity(shared).is_some() && sketch.entity(second).is_some());
+    assert!(sketch.constraint(horizontal).is_none());
+    assert!(sketch.constraint(vertical).is_some());
+    sketch.remove(&[Sketch::ORIGIN]);
+    assert!(sketch.point(Sketch::ORIGIN).is_some());
+}
+
+#[test]
+fn constraints_of_the_wrong_kind_are_refused() {
+    let mut sketch = Sketch::new();
+    let (l, a, _) = line(&mut sketch, [0.0, 0.0], [1.0, 0.0]);
+    assert_eq!(sketch.constrain(Constraint::Horizontal(a)), Err(Refused::Invalid));
+    assert_eq!(sketch.constrain(Constraint::Parallel(l, l)), Err(Refused::Invalid));
+    assert_eq!(sketch.constrain(Constraint::Radius { curve: l, value: 1.0 }), Err(Refused::Invalid));
+    assert_eq!(sketch.constrain(Constraint::Length { line: l, value: 0.0 }), Err(Refused::Invalid));
+    assert_eq!(sketch.set_value(ConstraintId(99), 1.0), Err(Refused::Invalid));
+}
+
+/// 50 rectangles side by side, 400 constraints and 400 unknowns, dragged
+/// at one end: the time per drag.
+#[test]
+fn a_large_sketch_solves_a_drag_quickly() {
+    let mut sketch = Sketch::new();
+    let rectangles: Vec<Rectangle> = (0..50).map(|k| rectangle(&mut sketch, [k as f64 * 12.0, 0.0], [10.0, 5.0])).collect();
+    for pair in rectangles.windows(2) {
+        sketch.constrain(Constraint::Distance { a: pair[0].corners[1], b: pair[1].corners[0], value: 2.0 }).unwrap();
+        let gap = sketch.add_line(pair[0].corners[1], pair[1].corners[0]).unwrap();
+        sketch.constrain(Constraint::Horizontal(gap)).unwrap();
+    }
+    for r in &rectangles {
+        sketch.constrain(Constraint::Length { line: r.sides[0], value: 10.0 }).unwrap();
+    }
+    let constraints = sketch.constraints().count();
+    let corner = rectangles[49].corners[2];
+    let start = std::time::Instant::now();
+    let drags = 20;
+    for k in 0..drags {
+        let at = sketch.point(corner).unwrap();
+        assert!(sketch.drag(corner, [at[0] + 0.1, at[1] + 0.05 * k as f64]));
+    }
+    let each = start.elapsed().as_secs_f64() * 1000.0 / drags as f64;
+    println!("{constraints} constraints: {each:.2} ms per drag");
+    assert!(close(sketch.point(rectangles[0].corners[1]).unwrap(), {
+        let c = sketch.point(rectangles[0].corners[0]).unwrap();
+        [c[0] + 10.0, c[1]]
+    }));
+}

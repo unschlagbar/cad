@@ -14,6 +14,7 @@ mod intersect;
 mod interval;
 mod io;
 mod kernel;
+mod linear;
 mod math;
 mod mesh_index;
 mod pacing;
@@ -25,6 +26,7 @@ mod selection;
 mod self_intersect;
 mod soup;
 mod shortcuts;
+mod sketch;
 mod transform;
 
 use iron_oxide::rand::hash;
