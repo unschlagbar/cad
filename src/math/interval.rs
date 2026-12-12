@@ -26,11 +26,13 @@ impl Interval {
         (self.lo, self.hi)
     }
 
-    /// A rounded-to-nearest result is within one ulp of the exact one.
-    fn around(lo: f64, hi: f64) -> Self {
+    /// A rounded-to-nearest sum is within one ulp of the exact one, and
+    /// exact when it is zero. Zero stays zero: one step off it is subnormal,
+    /// and arithmetic on subnormals is about a hundred times slower.
+    fn around_sum(lo: f64, hi: f64) -> Self {
         Self {
-            lo: lo.next_down(),
-            hi: hi.next_up(),
+            lo: if lo == 0.0 { lo } else { lo.next_down() },
+            hi: if hi == 0.0 { hi } else { hi.next_up() },
         }
     }
 }
@@ -41,22 +43,26 @@ impl Number for Interval {
     }
 
     fn plus(&self, other: &Self) -> Self {
-        Self::around(self.lo + other.lo, self.hi + other.hi)
+        Self::around_sum(self.lo + other.lo, self.hi + other.hi)
     }
 
     fn minus(&self, other: &Self) -> Self {
-        Self::around(self.lo - other.hi, self.hi - other.lo)
+        Self::around_sum(self.lo - other.hi, self.hi - other.lo)
     }
 
+    /// Each product within one ulp, exact with a zero factor; one that
+    /// underflows to zero without one is widened.
     fn times(&self, other: &Self) -> Self {
-        let products = [
-            self.lo * other.lo,
-            self.lo * other.hi,
-            self.hi * other.lo,
-            self.hi * other.hi,
-        ];
-        let lo = products.into_iter().fold(f64::INFINITY, f64::min);
-        let hi = products.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        Self::around(lo, hi)
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (a, b) in [(self.lo, other.lo), (self.lo, other.hi), (self.hi, other.lo), (self.hi, other.hi)] {
+            let p = a * b;
+            let (down, up) = match a == 0.0 || b == 0.0 {
+                true => (0.0, 0.0),
+                false => (p.next_down(), p.next_up()),
+            };
+            lo = lo.min(down);
+            hi = hi.max(up);
+        }
+        Self { lo, hi }
     }
 }

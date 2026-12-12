@@ -11,6 +11,7 @@ mod files;
 mod hole;
 mod import;
 mod intersect;
+mod interval;
 mod io;
 mod kernel;
 mod math;

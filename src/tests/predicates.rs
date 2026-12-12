@@ -361,3 +361,53 @@ fn mixed_orientations_flip_under_swaps() {
         assert_eq!(orient2d_points(1, [&points[1], &points[3], &points[0]]), s2);
     }
 }
+
+/// Edges of a quad whose corners lie exactly in one plane cross a face on
+/// the line where the quad's plane meets it, and so does an edge of the face
+/// crossing the quad's triangles; a corner off the plane breaks that.
+#[test]
+fn edges_of_a_planar_quad_cross_a_face_in_line() {
+    let mut random = Random(12);
+    let mut zero = 0;
+    for round in 0..200 {
+        // Integer corners on the plane z = 2x - y + 3, far from the face's.
+        let corner = |random: &mut Random| {
+            let (x, y) = (random.integer(50) as f64, random.integer(50) as f64);
+            Vec3::new(x, y, 2.0 * x - y + 3.0)
+        };
+        let [a, b, c, mut d] = [0; 4].map(|_| corner(&mut random));
+        let planar = round % 2 == 0;
+        if !planar {
+            d.z += 1.0;
+        }
+        let face = [Vec3::new(-100.0, -100.0, 0.5), Vec3::new(100.0, -100.0, 0.5), Vec3::new(0.0, 100.0, 0.5)];
+        let crossings = [[a, b], [d, c], [b, d]].map(|line| Point::lpi(line, face));
+        let edge = Point::lpi([face[0], face[1]], [b, d, a]);
+        let [Some(p), Some(q), Some(r)] = &crossings else {
+            continue;
+        };
+        for drop in 0..3 {
+            let rule = orient2d_points(drop, [p, q, r]);
+            let rounded = [p, q, r].map(|x| x.to_vec3().to_array());
+            if planar {
+                assert_eq!(rule, Sign::Zero);
+                zero += 1;
+            } else {
+                // Off the plane, the corners make the crossings bend by far more than rounding.
+                let axes = [(drop + 1) % 3, (drop + 2) % 3];
+                let [u, v, w] = rounded.map(|x| axes.map(|k| x[k]));
+                let det = (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0]);
+                if det.abs() > 1e-6 {
+                    assert_eq!(rule, Sign::of(det));
+                }
+            }
+        }
+        if let (true, Some(e)) = (planar, &edge) {
+            let on_face = [[a, b], [b, d]].map(|line| Point::lpi(line, face));
+            if let [Some(x), Some(y)] = &on_face {
+                assert_eq!(orient2d_points(2, [e, x, y]), Sign::Zero);
+            }
+        }
+    }
+    assert!(zero > 100);
+}

@@ -250,6 +250,10 @@ struct Arrangement<'a> {
     /// Each operand's first id; the last entry is the first made point's.
     offsets: Vec<u32>,
     created: Vec<Point>,
+    /// Each made point's box (`Point::approx`), which decides most tests of
+    /// it: computed once, because a point is tested in every triangle it
+    /// lies in.
+    boxes: Vec<(Vec3, f64)>,
     keys: HashMap<Key, u32>,
     works: Vec<BTreeMap<u32, Work>>,
     /// Union-find over ids: equal points share a root, the smallest id.
@@ -270,6 +274,7 @@ impl<'a> Arrangement<'a> {
             operands,
             offsets,
             created: Vec::new(),
+            boxes: Vec::new(),
             keys: HashMap::new(),
             works: operands.iter().map(|_| BTreeMap::new()).collect(),
             parent: Vec::new(),
@@ -304,7 +309,16 @@ impl<'a> Arrangement<'a> {
         }
     }
 
+    /// The box around point `id`.
+    fn point_box(&self, id: u32) -> (Vec3, f64) {
+        match id.checked_sub(self.explicit_count()) {
+            Some(made) => self.boxes[made as usize],
+            None => (self.point(id).to_vec3(), 0.0),
+        }
+    }
+
     fn create(&mut self, point: Point) -> u32 {
+        self.boxes.push(point.approx());
         self.created.push(point);
         self.explicit_count() + self.created.len() as u32 - 1
     }
@@ -469,7 +483,7 @@ impl<'a> Arrangement<'a> {
         let mut boxes: Vec<(Vec3, f64, u32)> = ids
             .iter()
             .map(|&id| {
-                let (center, radius) = self.point(id).approx();
+                let (center, radius) = self.point_box(id);
                 (center, radius, id)
             })
             .collect();
@@ -488,7 +502,6 @@ impl<'a> Arrangement<'a> {
             }
         }
 
-        let approx: HashMap<u32, (Vec3, f64)> = boxes.iter().map(|&(center, radius, id)| (id, (center, radius))).collect();
         for m in 0..self.operands.len() {
             let tris: Vec<u32> = self.works[m].keys().copied().collect();
             for t in tris {
@@ -499,7 +512,7 @@ impl<'a> Arrangement<'a> {
                     if corners.iter().any(|&c| self.find(c) == root) {
                         continue;
                     }
-                    let around = approx.get(&root).copied().unwrap_or_else(|| self.point(root).approx());
+                    let around = self.point_box(root);
                     let mesh = self.mesh(m);
                     let corner = |c: u32| mesh.points[(c - self.offsets[m]) as usize];
                     if let Some(&c) = corners.iter().find(|&&c| near(around, corner(c)) && self.same(root, c)) {
@@ -544,7 +557,7 @@ impl<'a> Arrangement<'a> {
                 }
                 let triangulation = Triangulation::new(self.corner_roots(m, t).map(|c| (c, self.point(c))));
                 for &p in &work.points {
-                    if let Some(e) = triangulation.border_edge(&self.point(p)) {
+                    if let Some(e) = triangulation.border_edge(&self.point(p), self.point_box(p)) {
                         spread.push((neighbours[t as usize][e], p));
                     }
                 }
@@ -578,7 +591,7 @@ impl<'a> Arrangement<'a> {
             let corners = self.corner_roots(m, t);
             let mut triangulation = Triangulation::new(corners.map(|c| (c, self.point(c))));
             for &p in &work.points {
-                triangulation.insert_point(p, self.point(p));
+                triangulation.insert_point(p, self.point(p), self.point_box(p));
             }
             for segment in &work.segments {
                 let [p, q] = segment.ends;

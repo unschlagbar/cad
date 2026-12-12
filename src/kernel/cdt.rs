@@ -70,10 +70,11 @@ impl Triangulation {
         self.front
     }
 
-    /// The edge of the input triangle that `p`, a point in it, lies on:
-    /// edge `i` runs from corner `i` to corner `i + 1`.
-    pub fn border_edge(&self, p: &Point) -> Option<usize> {
-        let (c, near) = (&self.points[..3], p.approx());
+    /// The edge of the input triangle that `p`, a point in it with the box
+    /// `near` (`Point::approx`), lies on: edge `i` runs from corner `i` to
+    /// corner `i + 1`.
+    pub fn border_edge(&self, p: &Point, near: (Vec3, f64)) -> Option<usize> {
+        let c = &self.points[..3];
         (0..3).find(|&e| {
             let f = (e + 1) % 3;
             orient2d_approx(self.axis, [self.boxes[e], self.boxes[f], near])
@@ -204,14 +205,15 @@ impl Triangulation {
         }
     }
 
-    /// Adds a point inside the triangle or on its border; one with an id
-    /// already here is skipped. Points with different ids must differ.
-    pub fn insert_point(&mut self, id: u32, point: Point) {
+    /// Adds a point, with its box `near` (`Point::approx`), inside the
+    /// triangle or on its border; one with an id already here is skipped.
+    /// Points with different ids must differ.
+    pub fn insert_point(&mut self, id: u32, point: Point, near: (Vec3, f64)) {
         if self.local.contains_key(&id) {
             return;
         }
         let p = self.points.len() as u32;
-        self.boxes.push(point.approx());
+        self.boxes.push(near);
         self.points.push(point);
         self.ids.push(id);
         self.local.insert(id, p);
@@ -275,8 +277,8 @@ impl Triangulation {
             };
             let (q, w) = (third(self.triangles[t], i, j), third(self.triangles[n], j, i));
             let made = [[i, w, q], [w, j, q]];
-            let smallest = |tris: [[u32; 3]; 2]| tris.map(|t| self.smallest_angle(t)).into_iter().fold(f64::INFINITY, f64::min);
-            if smallest(made) <= smallest([self.triangles[t], self.triangles[n]])
+            let sharpest = |tris: [[u32; 3]; 2]| tris.map(|t| self.sharpest(t)).into_iter().fold(f64::NEG_INFINITY, f64::max);
+            if sharpest(made) >= sharpest([self.triangles[t], self.triangles[n]])
                 || made.iter().any(|&[a, b, c]| self.orient(a, b, c) != Sign::Positive)
             {
                 continue;
@@ -291,16 +293,16 @@ impl Triangulation {
         }
     }
 
-    /// The smallest angle of a triangle, in radians, the same for any order
-    /// of its points.
-    fn smallest_angle(&self, t: [u32; 3]) -> f64 {
+    /// The cosine of a triangle's smallest angle, the same for any order of
+    /// its points: larger for a sharper triangle.
+    fn sharpest(&self, t: [u32; 3]) -> f64 {
         let p = t.map(|i| self.boxes[i as usize].0);
         (0..3)
             .map(|k| {
                 let (u, v) = (p[(k + 1) % 3] - p[k], p[(k + 2) % 3] - p[k]);
-                u.cross(v).length().atan2(u.dot(v))
+                u.dot(v) / (u.length() * v.length())
             })
-            .fold(f64::INFINITY, f64::min)
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// Makes the segment from `u` toward `v` an edge up to the first vertex on

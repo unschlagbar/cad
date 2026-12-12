@@ -338,7 +338,7 @@ pub fn orient2d_points(drop: usize, points: [&Point; 3]) -> Sign {
         let [a, b, c] = [a, b, c].map(|p| axes.map(|k| p.to_array()[k]));
         return orient2d(a, b, c);
     }
-    if collinear_by_construction(&points) {
+    if collinear_by_construction(&points) || on_two_planes_by_construction(&points) {
         return Sign::Zero;
     }
     let w = w_signs(&points);
@@ -395,6 +395,43 @@ fn collinear_by_construction(points: &[&Point]) -> bool {
     points.iter().any(|p| match p {
         Point::Lpi(lpi) => points.iter().all(|q| on(&lpi.line, q)),
         _ => false,
+    })
+}
+
+/// Whether three lines crossing planes do so on one line because two
+/// planes hold every point: each holds one point's line or plane and the
+/// other its plane or line, and is spanned by at most four explicit points.
+/// The planes differ, since no line lies in the plane it crosses, so the
+/// points are on the line where they meet. Edges of a planar quad crossing
+/// a face are common, and only the slow exact path finds them zero.
+fn on_two_planes_by_construction(points: &[&Point; 3]) -> bool {
+    let [Point::Lpi(a), Point::Lpi(b), Point::Lpi(c)] = *points else {
+        return false;
+    };
+    let lpis = [a, b, c];
+    let in_one_plane = |groups: [&[Vec3]; 3]| {
+        let mut spanning = [Vec3::ZERO; 4];
+        let mut count = 0;
+        for &x in groups.iter().copied().flatten() {
+            if !spanning[..count].contains(&x) {
+                if count == 4 {
+                    return false;
+                }
+                spanning[count] = x;
+                count += 1;
+            }
+        }
+        let [p, q, r, s] = spanning;
+        count < 4 || orient3d(p, q, r, s) == Sign::Zero
+    };
+    // Which points give their line to the first plane; the swap is the same split.
+    (0..4).any(|lines_first: usize| {
+        let first = |k: usize| lines_first >> k & 1 == 1;
+        let group = |k: usize, line: bool| -> &[Vec3] {
+            if line { &lpis[k].line } else { &lpis[k].plane }
+        };
+        in_one_plane([0, 1, 2].map(|k| group(k, first(k))))
+            && in_one_plane([0, 1, 2].map(|k| group(k, !first(k))))
     })
 }
 

@@ -26,7 +26,7 @@ fn points_nearly_in_line_make_no_sliver() {
         let mut points: Vec<Point> = corners.iter().map(|(_, p)| p.clone()).collect();
         let row = (0..7).map(|i| at(2.0 + i as f64, 1.0 + bend * (i as f64 - 3.0).abs()));
         for p in row.chain([at(1.5, 2.0), at(8.5, 2.0)]) {
-            triangulation.insert_point(points.len() as u32, p.clone());
+            triangulation.insert_point(points.len() as u32, p.clone(), p.approx());
             points.push(p);
         }
         let (from, to) = (points.len() as u32 - 2, points.len() as u32 - 1);

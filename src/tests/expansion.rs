@@ -39,3 +39,16 @@ fn long_products_agree() {
     assert!((product.estimate() - product_f64).abs() <= 4.0 * f64::EPSILON * product_f64.abs());
     assert_eq!(product.sign(), Sign::Negative);
 }
+
+/// A sum of more components than are kept inline, and back to zero.
+#[test]
+fn long_expansions_stay_exact() {
+    let terms: Vec<f64> = (0..40).map(|k| 2f64.powi(k * 25 - 500) * if k % 3 == 1 { -1.0 } else { 1.0 }).collect();
+    let total = terms.iter().fold(exact(0.0), |s, &t| s.plus(&exact(t)));
+    let square = total.times(&total);
+    assert_eq!(total.sign(), Sign::Positive);
+    let back = terms.iter().fold(total.clone(), |s, &t| s.minus(&exact(t)));
+    assert_eq!(back.sign(), Sign::Zero);
+    let again = terms.iter().fold(exact(0.0), |s, &t| s.plus(&total.times(&exact(t))));
+    assert_eq!(square.minus(&again).sign(), Sign::Zero);
+}
