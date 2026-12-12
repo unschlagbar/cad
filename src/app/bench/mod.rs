@@ -15,8 +15,9 @@
 //! on the window, until a frame drew it, and a second to settle. Last come
 //! two hole drags, in a box and in an imported mesh of about 100,000
 //! triangles: the Hole tool clicked at the viewport's centre, then the
-//! diameter stepped through the adjust panel, each step from its preview to
-//! the frame that drew its result. Times on screen
+//! diameter dragged through the adjust panel at the rate of raw motion,
+//! each result timed from the step that asked for it to the frame that drew
+//! it. Times on screen
 //! come from the renderer's [`Shown`] reports, which arrive a frame or more
 //! after the frame was drawn.
 
@@ -86,12 +87,14 @@ const IMPORT_RADIUS: f64 = 20.0;
 const IMPORT_TOLERANCE: f64 = 2e-4;
 /// The hole drags' mesh: the import's sphere, about 100,000 triangles.
 const HOLE_MESH_TOLERANCE: f64 = 2e-3;
-/// A drag's steps, each a hundredth of its first diameter wider.
-const HOLE_STEPS: u32 = 20;
+/// A drag's steps, one per raw motion of a 1000 Hz mouse, a fifth of its
+/// first diameter wider in all.
+const HOLE_STEPS: u32 = 1000;
 /// The first diameter in the box and in the mesh, as `5 Enter` would type it.
 const HOLE_DIAMETERS: [f64; 2] = [0.5, 5.0];
 /// From the document's change until the hover pick of the drawn frame answered.
 const HOLE_AIM: Duration = Duration::from_millis(300);
+/// From the click until the hole's first result is drawn.
 const HOLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Task Manager's MB.
 const MB: f64 = 1024.0 * 1024.0;
@@ -157,16 +160,9 @@ enum HoleState {
     Aim,
     /// Clicked; until the hole's first result is drawn.
     Clicked,
-    /// The difference `hole` was drawn, and `step` is the next.
-    Ready { hole: BodyId, step: u32 },
-    /// Step `step` was previewed at `at`; until a frame draws a result
-    /// other than `generation`.
-    Stepping {
-        hole: BodyId,
-        step: u32,
-        at: Instant,
-        generation: u64,
-    },
+    /// The difference `hole` is dragged, `step` is the next, and
+    /// `generation` the result drawn last.
+    Dragging { hole: BodyId, step: u32, generation: u64 },
 }
 
 struct OrbitFrame {
@@ -219,8 +215,8 @@ pub struct Bench {
     import_triangles: Option<usize>,
     import_load: Option<Duration>,
     import_working_set: Option<u64>,
-    /// Per hole drag (box, mesh), each step's time in ms, and the mesh's
-    /// triangles.
+    /// Per hole drag (box, mesh), how old each result was when a frame drew
+    /// it, in ms from the step that asked for it, and the mesh's triangles.
     hole_steps: [Vec<f64>; 2],
     hole_mesh_triangles: Option<usize>,
     refresh_hz: Option<f64>,
@@ -590,14 +586,18 @@ impl Bench {
             self.phase = Phase::Failed("a hole could not be computed");
             return event_loop.exit();
         }
-        let diameter = |step: u32| HOLE_DIAMETERS[mesh as usize] * (1.0 + (step + 1) as f64 / 100.0);
-        let state = match state {
+        let diameter = |step: u32| HOLE_DIAMETERS[mesh as usize] * (1.0 + 0.2 * (step + 1) as f64 / HOLE_STEPS as f64);
+        let (state, next) = match state {
             HoleState::Aim if now >= next => {
                 app.window_input(event_loop, left_button(ElementState::Pressed));
                 app.window_input(event_loop, left_button(ElementState::Released));
-                HoleState::Clicked
+                (HoleState::Clicked, now + HOLE_TIMEOUT)
             }
-            HoleState::Ready { step, .. } if step == HOLE_STEPS => {
+            HoleState::Dragging { step, .. } if step == HOLE_STEPS && now >= next => {
+                if self.hole_steps[mesh as usize].is_empty() {
+                    self.phase = Phase::Failed("a hole drag drew no result");
+                    return event_loop.exit();
+                }
                 // The drag ends where it is, as a release commits it.
                 let shown = Field::Diameter.shown(diameter(step - 1), &app.display);
                 app.adjust_last_op(Field::Diameter, ValueChange::Commit(shown));
@@ -610,29 +610,23 @@ impl Bench {
                 }
                 return;
             }
-            HoleState::Ready { hole, step } => {
-                let generation = app.derived.shown(hole).map_or(0, |shown| shown.generation);
+            HoleState::Dragging { hole, step, generation } if now >= next => {
                 let shown = Field::Diameter.shown(diameter(step), &app.display);
-                let at = Instant::now();
                 app.adjust_last_op(Field::Diameter, ValueChange::Preview(shown));
-                HoleState::Stepping {
+                let state = HoleState::Dragging {
                     hole,
-                    step,
-                    at,
+                    step: step + 1,
                     generation,
-                }
+                };
+                (state, next + MOTION_INTERVAL)
             }
-            _ if now >= next => {
-                self.phase = Phase::Failed("a hole drag waited too long");
+            HoleState::Clicked if now >= next => {
+                self.phase = Phase::Failed("a hole waited too long for its first result");
                 return event_loop.exit();
             }
-            state => return self.phase = Phase::Hole { mesh, state, next },
+            state => (state, next),
         };
-        self.phase = Phase::Hole {
-            mesh,
-            state,
-            next: now + HOLE_TIMEOUT,
-        };
+        self.phase = Phase::Hole { mesh, state, next };
     }
 
     /// Called after every drawn frame, with the id of its present.
@@ -673,29 +667,32 @@ impl Bench {
                     until: now + SETTLE,
                 };
             }
-            Phase::Hole { mesh, state, .. } if flags.contains(RedrawFlags::GEOMETRY) => {
+            Phase::Hole { mesh, state, next } if flags.contains(RedrawFlags::GEOMETRY) => {
                 let now = Instant::now();
-                let shown = |hole: BodyId| app.derived.shown(hole).map(|shown| shown.generation);
-                let ready = match state {
+                let state = match state {
                     HoleState::Clicked => match app.last_op {
-                        Some(LastOp::Hole { ids: [_, hole], .. }) if shown(hole).is_some() => {
-                            Some(HoleState::Ready { hole, step: 0 })
-                        }
+                        Some(LastOp::Hole { ids: [_, hole], .. }) => app.derived.shown(hole).map(|shown| {
+                            let state = HoleState::Dragging {
+                                hole,
+                                step: 0,
+                                generation: shown.generation,
+                            };
+                            (state, now)
+                        }),
                         _ => None,
                     },
-                    HoleState::Stepping {
-                        hole,
-                        step,
-                        at,
-                        generation,
-                    } if shown(hole).is_some_and(|g| g != generation) => {
-                        self.hole_steps[mesh as usize].push(ms(now - at));
-                        Some(HoleState::Ready { hole, step: step + 1 })
-                    }
-                    _ => None,
+                    HoleState::Dragging { hole, step, generation } => app
+                        .derived
+                        .shown(hole)
+                        .filter(|shown| shown.generation != generation)
+                        .map(|shown| {
+                            self.hole_steps[mesh as usize].push(ms(now - shown.asked));
+                            (HoleState::Dragging { hole, step, generation: shown.generation }, next)
+                        }),
+                    HoleState::Aim => None,
                 };
-                if let Some(state) = ready {
-                    self.phase = Phase::Hole { mesh, state, next: now };
+                if let Some((state, next)) = state {
+                    self.phase = Phase::Hole { mesh, state, next };
                 }
             }
             Phase::Import { dropped } if flags.contains(RedrawFlags::GEOMETRY) => {
@@ -1134,16 +1131,16 @@ impl Bench {
             .watched(3.0)
             .of("import_triangles"),
             measure(
-                "hole_box_step_median_ms",
-                "hole in a box: step, median",
+                "hole_box_drag_median_ms",
+                "hole in a box: result age, median",
                 "ms",
                 report::median(&mut self.hole_steps[0]),
                 Limit::None,
             )
             .watched(0.5),
             measure(
-                "hole_box_step_max_ms",
-                "hole in a box: step, max",
+                "hole_box_drag_max_ms",
+                "hole in a box: result age, max",
                 "ms",
                 report::max(&self.hole_steps[0]),
                 Limit::AtMost(16.0),
@@ -1156,8 +1153,8 @@ impl Bench {
                 Limit::None,
             ),
             measure(
-                "hole_mesh_step_median_ms",
-                "hole in a mesh: step, median",
+                "hole_mesh_drag_median_ms",
+                "hole in a mesh: result age, median",
                 "ms",
                 report::median(&mut self.hole_steps[1]),
                 Limit::None,
@@ -1165,8 +1162,8 @@ impl Bench {
             .watched(3.0)
             .of("hole_mesh_triangles"),
             measure(
-                "hole_mesh_step_max_ms",
-                "hole in a mesh: step, max",
+                "hole_mesh_drag_max_ms",
+                "hole in a mesh: result age, max",
                 "ms",
                 report::max(&self.hole_steps[1]),
                 Limit::AtMost(100.0),

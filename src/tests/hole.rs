@@ -64,3 +64,32 @@ fn a_hole_runs_along_its_normal() {
     assert!((top - (hole.at + normal)).length() < 1e-12);
     assert!((bottom - (hole.at - normal * 5.0)).length() < 1e-12);
 }
+
+/// A drag changes the hole faster than its results come: the ones already
+/// computing still show, and the last one follows.
+#[test]
+fn a_drag_shows_results_while_it_runs() {
+    let mut doc = Document::default();
+    let target = doc.bodies()[0].id;
+    let hole = Hole::through(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, doc.bounding_sphere(target).unwrap());
+    let bodies = doc.new_hole(target, &hole).unwrap();
+    let ids = [bodies[0].id, bodies[1].id];
+    doc.commit(Command::AddBodies(bodies));
+    let mut derived = Derived::new(|| {});
+    derived.update(&doc);
+    derived.wait();
+    let start = std::time::Instant::now();
+    let (mut step, mut shown) = (0, 0);
+    while start.elapsed().as_millis() < 300 {
+        step += 1;
+        let wider = Hole { diameter: 0.5 + step as f64 * 1e-4, ..hole };
+        doc.amend(Command::AddBodies(wider.bodies(target, ids)));
+        derived.update(&doc);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        shown += derived.receive() as u32;
+    }
+    assert!(shown >= 3, "{shown} results in {step} steps");
+    derived.wait();
+    let last = derived.shown(ids[1]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&last.mesh, derived.current(ids[1]).unwrap()), "the last step's result");
+}

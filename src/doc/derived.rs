@@ -1,7 +1,9 @@
 //! Geometry derived from the document: the meshes of top booleans, computed
 //! on worker threads, cached by recipe and never part of the history. A
-//! body keeps showing its last result until a newer one is ready, and a
-//! newer request stops the one still running for the same body.
+//! body shows its newest result until a newer one is ready. A newer request
+//! replaces the one still queued for the same body, but one already running
+//! finishes, so a drag shows results as fast as they come; a job stops only
+//! once its result could no longer be shown.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +28,8 @@ type Key = Vec<u64>;
 pub struct Shown {
     pub mesh: Arc<Mesh>,
     pub generation: u64,
+    /// When the document asked for the recipe it is of.
+    pub asked: Instant,
     key: Key,
 }
 
@@ -35,6 +39,8 @@ pub struct Derived {
     workers: Vec<JoinHandle<()>>,
     bodies: HashMap<BodyId, Entry>,
     next_generation: u64,
+    /// Numbers requests in the order the document made them.
+    next_request: u64,
 }
 
 struct Shared {
@@ -60,15 +66,31 @@ struct Placed {
 struct Job {
     body: BodyId,
     key: Key,
+    request: u64,
+    asked: Instant,
     solids: Vec<(Key, Solid)>,
     tolerance: f64,
     csg: Csg,
-    stop: Arc<AtomicBool>,
+    state: Arc<JobState>,
+}
+
+#[derive(Default)]
+struct JobState {
+    started: AtomicBool,
+    stop: AtomicBool,
+}
+
+impl JobState {
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 struct Done {
     body: BodyId,
     key: Key,
+    request: u64,
+    asked: Instant,
     result: Result<Mesh, Error>,
 }
 
@@ -76,13 +98,41 @@ struct Done {
 struct Entry {
     /// The recipe the document has now.
     wanted: Key,
-    /// The stop flag of the job computing `wanted`, and when it was asked
-    /// for, while it runs.
-    running: Option<(Arc<AtomicBool>, Instant)>,
+    /// When the document asked for a recipe whose result is not shown yet.
+    waiting_since: Option<Instant>,
     /// `wanted` could not be computed.
     failed: bool,
     shown: Option<Shown>,
+    /// The request whose result is shown: an older one's never replaces it.
+    shown_request: u64,
+    /// The jobs asked for and not answered yet, by request.
+    jobs: Vec<(u64, Arc<JobState>)>,
     recent: VecDeque<(Key, Arc<Mesh>)>,
+}
+
+impl Entry {
+    fn stop_jobs(&self, stop: impl Fn(u64, &JobState) -> bool) {
+        for (request, state) in &self.jobs {
+            if stop(*request, state) {
+                state.stop();
+            }
+        }
+    }
+
+    fn show(&mut self, key: Key, mesh: Arc<Mesh>, (request, asked): (u64, Instant), generation: u64) {
+        if key == self.wanted {
+            self.waiting_since = None;
+        }
+        self.shown = Some(Shown {
+            mesh,
+            generation,
+            asked,
+            key,
+        });
+        self.shown_request = request;
+        // Their results would be older than this one.
+        self.stop_jobs(|older, _| older < request);
+    }
 }
 
 impl Derived {
@@ -110,6 +160,7 @@ impl Derived {
             workers,
             bodies: HashMap::new(),
             next_generation: 0,
+            next_request: 1,
         }
     }
 
@@ -123,9 +174,7 @@ impl Derived {
     /// another document follow, whose ids may name other recipes.
     pub fn reset(&mut self) {
         for entry in self.bodies.values() {
-            if let Some((stop, _)) = &entry.running {
-                stop.store(true, Ordering::Relaxed);
-            }
+            entry.stop_jobs(|_, _| true);
         }
         self.bodies.clear();
         self.shared.queue.lock().unwrap().jobs.clear();
@@ -165,10 +214,7 @@ impl Derived {
 
     /// Since when the oldest result still being computed was asked for.
     pub fn running_since(&self) -> Option<Instant> {
-        self.bodies
-            .values()
-            .filter_map(|entry| Some(entry.running.as_ref()?.1))
-            .min()
+        self.bodies.values().filter_map(|entry| entry.waiting_since).min()
     }
 
     /// Asks for the meshes `doc` needs now, after a change to it. Returns
@@ -184,9 +230,7 @@ impl Derived {
         self.bodies.retain(|id, entry| {
             let keep = tops.contains(id);
             if !keep {
-                if let Some((stop, _)) = &entry.running {
-                    stop.store(true, Ordering::Relaxed);
-                }
+                entry.stop_jobs(|_, _| true);
                 changed |= entry.shown.is_some();
             }
             keep
@@ -199,39 +243,39 @@ impl Derived {
             if entry.wanted == key {
                 continue;
             }
-            // A newer request keeps the start of the one it replaces: the
-            // shown mesh is as old as that.
-            let since = match entry.running.take() {
-                Some((stop, since)) => {
-                    stop.store(true, Ordering::Relaxed);
-                    since
-                }
-                None => Instant::now(),
-            };
+            let request = (self.next_request, Instant::now());
+            self.next_request += 1;
             entry.wanted = key.clone();
             entry.failed = false;
-            if entry.shown.as_ref().is_some_and(|shown| shown.key == key) {
+            // A newer request keeps the start of the one it replaces: the
+            // shown mesh is as old as that.
+            entry.waiting_since.get_or_insert(request.1);
+            if let Some(shown) = entry.shown.as_ref().filter(|shown| shown.key == key) {
+                let (mesh, generation) = (shown.mesh.clone(), shown.generation);
+                entry.show(key, mesh, request, generation);
                 continue;
             }
             if let Some((_, mesh)) = entry.recent.iter().find(|(k, _)| *k == key) {
-                entry.shown = Some(Shown {
-                    mesh: mesh.clone(),
-                    generation: self.next_generation,
-                    key,
-                });
+                let mesh = mesh.clone();
+                entry.show(key, mesh, request, self.next_generation);
                 self.next_generation += 1;
                 changed = true;
                 continue;
             }
-            let stop = Arc::new(AtomicBool::new(false));
-            entry.running = Some((stop.clone(), since));
+            // Stopped before they start, they never answer.
+            entry.stop_jobs(|_, state| !state.started.load(Ordering::Relaxed));
+            entry.jobs.retain(|(_, state)| state.started.load(Ordering::Relaxed));
+            let state = Arc::new(JobState::default());
+            entry.jobs.push((request.0, state.clone()));
             let job = Job {
                 body: id,
                 key,
+                request: request.0,
+                asked: request.1,
                 solids,
                 tolerance: doc.tolerance(),
                 csg,
-                stop,
+                state,
             };
             self.shared.queue.lock().unwrap().jobs.push_back(job);
             self.shared.work.notify_one();
@@ -262,10 +306,7 @@ impl Derived {
         let Some(entry) = self.bodies.get_mut(&done.body) else {
             return false;
         };
-        let current = done.key == entry.wanted;
-        if current {
-            entry.running = None;
-        }
+        entry.jobs.retain(|(request, _)| *request != done.request);
         match done.result {
             Ok(mesh) => {
                 let mesh = Arc::new(mesh);
@@ -273,20 +314,19 @@ impl Derived {
                     entry.recent.pop_front();
                 }
                 entry.recent.push_back((done.key.clone(), mesh.clone()));
-                if !current {
+                if done.request < entry.shown_request {
                     return false;
                 }
-                entry.shown = Some(Shown {
-                    mesh,
-                    generation: self.next_generation,
-                    key: done.key,
-                });
+                entry.show(done.key, mesh, (done.request, done.asked), self.next_generation);
                 self.next_generation += 1;
                 true
             }
             Err(Error::Stopped) => false,
             Err(Error::Unclassified) => {
-                entry.failed |= current;
+                if done.key == entry.wanted {
+                    entry.failed = true;
+                    entry.waiting_since = None;
+                }
                 false
             }
         }
@@ -318,7 +358,8 @@ impl Shared {
                     queue = self.work.wait(queue).unwrap();
                 }
             };
-            if job.stop.load(Ordering::Relaxed) {
+            job.state.started.store(true, Ordering::Relaxed);
+            if job.state.stop.load(Ordering::Relaxed) {
                 continue;
             }
             let placed: Vec<Arc<Placed>> = job.solids.iter().map(|(key, solid)| self.placed(key, solid, job.tolerance)).collect();
@@ -329,10 +370,12 @@ impl Shared {
                     index: &p.index,
                 })
                 .collect();
-            let result = evaluate(&operands, &job.csg, &job.stop);
+            let result = evaluate(&operands, &job.csg, &job.state.stop);
             let sent = done.send(Done {
                 body: job.body,
                 key: job.key,
+                request: job.request,
+                asked: job.asked,
                 result,
             });
             if sent.is_ok() {
