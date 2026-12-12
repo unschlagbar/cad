@@ -52,7 +52,7 @@ pub fn self_intersections(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<[u32; 
 const BLOCK: usize = 4096;
 
 /// Whether triangles `a` and `b` meet anywhere but at their shared points.
-fn crosses(points: &[Vec3], a: [u32; 3], b: [u32; 3]) -> bool {
+pub fn crosses(points: &[Vec3], a: [u32; 3], b: [u32; 3]) -> bool {
     let mut shared = [(0, 0); 3];
     let mut count = 0;
     for (i, p) in a.iter().enumerate() {

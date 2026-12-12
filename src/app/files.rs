@@ -11,7 +11,7 @@ use crate::doc::{Body, BodyId, Derived, Document, Mark, Recipe};
 use crate::io::{project, read_mesh, write_stl};
 use crate::kernel::Mesh;
 use crate::kernel::import::{Report, import};
-use crate::kernel::soup::{Check, check, rounding_unit, untip};
+use crate::kernel::soup::{Check, check, clean, rounding_unit, separate, untip, weld};
 use crate::math::{Transform, Vec3};
 
 /// Faces of an import split where neighbouring triangles turn by more.
@@ -201,6 +201,13 @@ pub(crate) fn write(path: &Path, bodies: &[ExportBody]) -> Result<usize, String>
         let mut flipped = body.mesh.triangles.clone();
         untip(&written, &mut flipped, rounding_unit(&written, f32::EPSILON as f64));
         let own: Vec<[u32; 3]> = flipped.iter().map(|t| t.points).collect();
+        let (mut written, welded, ..) = weld(&written, &own);
+        let own: Vec<[u32; 3]> = clean(&written, &welded).into_iter().map(|t| welded[t]).collect();
+        // It also leaves triangles that lie within a step of each other crossing.
+        separate(&mut written, &own, |x| {
+            let x = x as f32;
+            [x.next_down(), x.next_up()].map(f64::from)
+        });
         let found = check(&written, &own);
         if !found.solid() {
             return Err(format!("{} is not a solid ({}), so nothing was written", body.name, problems(&found)));

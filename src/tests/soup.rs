@@ -1,4 +1,5 @@
-use crate::kernel::soup::{Check, check, rounding_unit, untip};
+use crate::kernel::self_intersect::self_intersections;
+use crate::kernel::soup::{Check, check, rounding_unit, separate, untip};
 use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Triangle};
 use crate::math::{Transform, Vec3};
 
@@ -80,4 +81,44 @@ fn a_triangle_above_the_rounding_is_not_flat() {
     let (mut points, mut triangles) = flat_pair([0, 0]);
     points[2].y = 1e-9;
     assert_eq!(untip(&points, &mut triangles, rounding_unit(&points, f64::EPSILON)), 0);
+}
+
+fn f32_steps(x: f64) -> [f64; 2] {
+    let x = x as f32;
+    [x.next_down(), x.next_up()].map(f64::from)
+}
+
+/// A tilted triangle and one whose corner lies half an f32 step under it:
+/// one step up, it lies above.
+fn poking(depth_in_steps: f64) -> Vec<Vec3> {
+    let step = f64::powi(2.0, -23);
+    vec![
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(0.0, 1.0, 1.0 + 2.0 * step),
+        Vec3::new(0.25, 0.25, 1.0 + step / 2.0 - depth_in_steps * step),
+        Vec3::new(0.5, 0.25, 2.0),
+        Vec3::new(0.25, 0.5, 2.0),
+    ]
+}
+
+#[test]
+fn triangles_crossing_by_less_than_a_step_are_moved_apart() {
+    let triangles = [[0, 1, 2], [3, 4, 5]];
+    let mut points = poking(0.5);
+    assert_eq!(self_intersections(&points, &triangles).len(), 1);
+    let before = points.clone();
+    assert_eq!(separate(&mut points, &triangles, f32_steps), 0);
+    assert!(self_intersections(&points, &triangles).is_empty());
+    let moved: Vec<usize> = (0..points.len()).filter(|&p| points[p] != before[p]).collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+}
+
+#[test]
+fn a_deeper_crossing_stays_and_nothing_moves() {
+    let triangles = [[0, 1, 2], [3, 4, 5]];
+    let mut points = poking(4.0);
+    let before = points.clone();
+    assert_eq!(separate(&mut points, &triangles, f32_steps), 1);
+    assert_eq!(points, before);
 }

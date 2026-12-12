@@ -1,10 +1,10 @@
 //! Triangles over points before they are a mesh: welded, cleaned, how they
 //! meet at their sides, and whether they bound a solid.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::Triangle;
-use super::self_intersect::self_intersections;
+use super::self_intersect::{crosses, self_intersections};
 use crate::math::Vec3;
 use crate::math::predicates::{Point, Sign, orient2d_points};
 
@@ -83,15 +83,11 @@ pub fn weld(points: &[Vec3], triangles: &[[u32; 3]]) -> (Vec<Vec3>, Vec<[u32; 3]
 /// the doubled ones (copies facing the same way become one, copies facing
 /// each other cancel).
 pub fn clean(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<usize> {
-    let flat = |[a, b, c]: [u32; 3]| {
-        let [a, b, c] = [a, b, c].map(|p| Point::Explicit(points[p as usize]));
-        (0..3).all(|axis| orient2d_points(axis, [&a, &b, &c]) == Sign::Zero)
-    };
     // By point set, then facing: rotated to start at the smallest point.
     let mut keyed: Vec<([u32; 3], bool, usize)> = triangles
         .iter()
         .enumerate()
-        .filter(|(_, t)| t[0] != t[1] && t[1] != t[2] && t[2] != t[0] && !flat(**t))
+        .filter(|(_, t)| t[0] != t[1] && t[1] != t[2] && t[2] != t[0] && !without_area(points, **t))
         .map(|(i, &t)| {
             let first = (0..3).min_by_key(|&k| t[k]).unwrap();
             let [a, b, c] = [t[first], t[(first + 1) % 3], t[(first + 2) % 3]];
@@ -110,6 +106,70 @@ pub fn clean(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<usize> {
     }
     kept.sort_unstable();
     kept
+}
+
+/// Whether the triangle's points lie on one line, exactly.
+fn without_area(points: &[Vec3], triangle: [u32; 3]) -> bool {
+    let [a, b, c] = triangle.map(|p| Point::Explicit(points[p as usize]));
+    (0..3).all(|axis| orient2d_points(axis, [&a, &b, &c]) == Sign::Zero)
+}
+
+/// Most passes of [`separate`], each over the pairs still crossing.
+const SEPARATE_PASSES: usize = 4;
+
+/// Moves a point of each crossing pair to a neighbouring coordinate
+/// (`steps`: the next value down and up, such as f32's) where that ends the
+/// crossing, keeps every triangle at the point with an area and the points
+/// apart. Rounding leaves triangles that lie within a rounding step of each
+/// other crossing by less than a step. Points must be welded and triangles
+/// have an area. Returns the crossings left.
+pub fn separate(points: &mut [Vec3], triangles: &[[u32; 3]], steps: impl Fn(f64) -> [f64; 2]) -> usize {
+    let mut pairs = self_intersections(points, triangles);
+    if pairs.is_empty() {
+        return 0;
+    }
+    let key = |p: Vec3| p.to_array().map(f64::to_bits);
+    let mut taken: HashSet<[u64; 3]> = points.iter().map(|&p| key(p)).collect();
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (t, triangle) in triangles.iter().enumerate() {
+        for &p in triangle {
+            at.entry(p).or_default().push(t);
+        }
+    }
+    for _ in 0..SEPARATE_PASSES {
+        for &[a, b] in &pairs {
+            let (ta, tb) = (triangles[a as usize], triangles[b as usize]);
+            if !crosses(points, ta, tb) {
+                continue;
+            }
+            let own = |p: &&u32| !(ta.contains(p) && tb.contains(p));
+            'points: for &p in ta.iter().chain(&tb).filter(own) {
+                let old = points[p as usize];
+                for axis in 0..3 {
+                    for value in steps(old.to_array()[axis]) {
+                        let mut moved = old.to_array();
+                        moved[axis] = value;
+                        let moved = Vec3::from(moved);
+                        if taken.contains(&key(moved)) {
+                            continue;
+                        }
+                        points[p as usize] = moved;
+                        if !crosses(points, ta, tb) && at[&p].iter().all(|&t| !without_area(points, triangles[t])) {
+                            taken.remove(&key(old));
+                            taken.insert(key(moved));
+                            break 'points;
+                        }
+                        points[p as usize] = old;
+                    }
+                }
+            }
+        }
+        pairs = self_intersections(points, triangles);
+        if pairs.is_empty() {
+            break;
+        }
+    }
+    pairs.len()
 }
 
 /// How triangles meet at their sides, from the points they join only, so
