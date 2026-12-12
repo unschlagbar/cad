@@ -819,6 +819,7 @@ impl Bench {
             unit,
             value: value.map_or(Value::Unmeasured, Value::Number),
             limit,
+            judged: true,
             watch: None,
             workload: None,
         };
@@ -868,6 +869,7 @@ impl Bench {
                 self.private_working_set.map(|bytes| bytes as f64 / MB),
                 Limit::AtMost(100.0),
             )
+            .driver_decided()
             .watched(3.0),
             measure(
                 "orbit_frames_per_vblank",
@@ -875,7 +877,8 @@ impl Bench {
                 "",
                 orbit.frames_per_vblank,
                 Limit::AtLeast(0.95),
-            ),
+            )
+            .driver_decided(),
             measure(
                 "orbit_cpu_median_ms",
                 "orbit frame CPU, median",
@@ -955,7 +958,8 @@ impl Bench {
                 "frames",
                 latency_max.zip(period_ms).map(|(max, period)| max / period),
                 Limit::AtMost(2.0),
-            ),
+            )
+            .driver_decided(),
             measure(
                 "scene_triangles",
                 "scene: triangles",
@@ -977,6 +981,7 @@ impl Bench {
                 self.scene_working_set.map(|bytes| bytes as f64 / MB),
                 Limit::AtMost(100.0),
             )
+            .driver_decided()
             .watched(3.0)
             .of("scene_triangles"),
             measure(
@@ -1065,7 +1070,8 @@ impl Bench {
                 "",
                 scene.frames_per_vblank,
                 Limit::AtLeast(0.95),
-            ),
+            )
+            .driver_decided(),
             measure(
                 "scene_orbit_cpu_median_ms",
                 "scene: orbit frame CPU, median",
@@ -1128,6 +1134,7 @@ impl Bench {
                 self.import_working_set.map(|bytes| bytes as f64 / MB),
                 Limit::AtMost(100.0),
             )
+            .driver_decided()
             .watched(3.0)
             .of("import_triangles"),
             measure(

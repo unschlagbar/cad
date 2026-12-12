@@ -26,6 +26,9 @@ pub struct Measure {
     pub unit: &'static str,
     pub value: Value,
     pub limit: Limit,
+    /// Whether a value past the limit breaks the budget here; else it is
+    /// only shown, and watched for regressions if it is watched.
+    pub judged: bool,
     /// Watched for regressions against earlier runs: how far, in `unit`, a
     /// value may rise over their median before it counts as worse.
     pub watch: Option<f64>,
@@ -42,6 +45,15 @@ impl Measure {
         }
     }
 
+    /// A budget the graphics driver decides on Windows (memory, frame
+    /// pacing): judged against its limit only elsewhere (`PLAN_M1.md`).
+    pub fn driver_decided(self) -> Self {
+        Self {
+            judged: !cfg!(windows),
+            ..self
+        }
+    }
+
     pub fn of(self, workload: &'static str) -> Self {
         Self {
             workload: Some(workload),
@@ -49,9 +61,15 @@ impl Measure {
         }
     }
 
-    /// Whether the value breaks its budget. A value that was not measured
-    /// breaks nothing.
+    /// Whether the value breaks its budget: past its limit, where it is
+    /// judged.
     pub fn broken(&self) -> bool {
+        self.judged && self.past_limit()
+    }
+
+    /// Whether the value lies past its limit. A value that was not measured
+    /// lies past none.
+    pub fn past_limit(&self) -> bool {
         match (self.value, self.limit) {
             (Value::Number(value), Limit::AtMost(max)) => value > max,
             (Value::Number(value), Limit::AtLeast(min)) => value < min,
@@ -82,6 +100,7 @@ pub fn table(measures: &[Measure]) -> String {
         };
         let status = match (m.broken(), m.limit, m.value) {
             (true, ..) => "BROKEN",
+            (false, ..) if m.past_limit() => "over, not judged here",
             (false, Limit::None, _) | (false, _, Value::Unmeasured) => "",
             (false, ..) => "ok",
         };

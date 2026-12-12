@@ -9,6 +9,7 @@ fn measure(value: Value, limit: Limit) -> Measure {
         unit: "",
         value,
         limit,
+        judged: true,
         watch: None,
         workload: None,
     }
@@ -22,6 +23,17 @@ fn budgets_break_only_past_their_limit() {
     assert!(measure(Value::Number(0.9), Limit::AtLeast(0.95)).broken());
     assert!(!measure(Value::Number(1e9), Limit::None).broken());
     assert!(!measure(Value::Unmeasured, Limit::AtMost(0.0)).broken());
+}
+
+/// A budget not judged here is past its limit without breaking it.
+#[test]
+fn a_budget_not_judged_here_breaks_nothing() {
+    let over = Measure {
+        judged: false,
+        ..measure(Value::Number(2.1), Limit::AtMost(2.0))
+    };
+    assert!(over.past_limit());
+    assert!(!over.broken());
 }
 
 #[test]
