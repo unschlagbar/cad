@@ -22,3 +22,4 @@ pub const DIMENSION: char = '\u{e662}';
 pub const CONSTRAIN: char = '\u{e102}';
 pub const FINISH: char = '\u{e06c}';
 pub const SEARCH: char = '\u{e151}';
+pub const SELECT: char = '\u{e1c3}';

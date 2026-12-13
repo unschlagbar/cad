@@ -3,7 +3,7 @@
 
 use iron_oxide::{
     node, rect,
-    ui::{Absolute, Align, Container, ElementFlags, FlexAxis, Layer, ToolButton, Ui, UiElement, UiUnit},
+    ui::{Absolute, Align, Container, ElementFlags, FlexAxis, Layer, ToolButton, ToolIcon, Ui, UiElement, UiUnit},
 };
 use iron_oxide::primitives::Vec2;
 
@@ -18,7 +18,7 @@ const BUTTON_GAP: f32 = 2.0;
 
 /// One button: its icon, and its name and key for the tooltip.
 pub struct ToolbarButton {
-    pub icon: char,
+    pub icon: ToolIcon,
     pub name: &'static str,
     pub key: String,
 }
@@ -77,7 +77,7 @@ impl Toolbar {
                     ui.add_child(space(BUTTON_GAP), row);
                 }
                 let message = TOOLBAR_BUTTONS + self.buttons.len() as u16;
-                let element = node!(ToolButton::new(button.icon, message))
+                let element = node!(ToolButton::new(button.icon.clone(), message))
                     .with_tooltip(button.name, button.key.clone());
                 if let Some(element) = ui.add_child(element, row) {
                     self.buttons.push(element.id());

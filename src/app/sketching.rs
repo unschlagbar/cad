@@ -23,7 +23,7 @@ use crate::{
     math::{Transform, Vec3, ray_plane},
     render::{EditedSketch, Renderer, sketch_marks},
     ui,
-    sketch::{Anchor, Constraint, ConstraintId, Entity, EntityId, Item, Reference, Refused, Sketch},
+    sketch::{Anchor, Constraint, ConstraintId, ConstraintKind, Entity, EntityId, Item, Picked, Reference, Refused, Sketch},
 };
 
 /// Two clicks on one item within this are a double click.
@@ -61,13 +61,32 @@ impl SketchTool {
     }
 }
 
+/// What clicks do while sketching, instead of selecting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Draw(SketchTool),
+    /// Each click picks an entity, and the constraint applies once the
+    /// picks (the selection) make it.
+    Constrain(ConstraintKind),
+}
+
+/// What a click in sketch mode came to.
+pub enum Clicked {
+    Nothing,
+    /// A finished curve or an applied constraint, to commit.
+    Done(Sketch),
+    Refused(Refused),
+    /// A pick the running constraint can never take.
+    Wrong(ConstraintKind),
+}
+
 pub struct SketchMode {
     /// The sketch's feature; `None` until its first curve is drawn.
     pub feature: Option<FeatureId>,
     pub plane: SketchPlane,
     /// From the sketch's plane to the world.
     pub frame: Transform,
-    pub tool: Option<SketchTool>,
+    pub tool: Option<Tool>,
     /// The points the running tool has placed.
     placed: Vec<Anchor>,
     /// The sketch as the document evaluates it, and what of the model its
@@ -232,9 +251,13 @@ impl SketchMode {
         match at {
             Some(at) => {
                 let mut anchor = self.base.anchor(at, reach, &[]);
-                self.hovered = (mark.map(Item::Constraint)).or(self.base.nearest(at, reach, &[]).map(Item::Entity));
+                let entity = self.base.nearest(at, reach, &[]).map(Item::Entity);
+                self.hovered = match self.tool {
+                    Some(Tool::Constrain(_)) => entity,
+                    _ => mark.map(Item::Constraint).or(entity),
+                };
                 self.guides.clear();
-                if self.tool.is_some()
+                if self.drawing().is_some()
                     && let Anchor::Free(free) = anchor
                 {
                     anchor = Anchor::Free(self.align(free, reach));
@@ -250,7 +273,7 @@ impl SketchMode {
                 self.guides.clear();
             }
         }
-        if self.tool.is_some() {
+        if self.drawing().is_some() {
             self.update_shown();
             return true;
         }
@@ -282,7 +305,7 @@ impl SketchMode {
 
     /// Draws the running tool's curve from the placed points to the cursor.
     fn update_shown(&mut self) {
-        let next = match (self.tool, self.cursor_anchor) {
+        let next = match (self.drawing(), self.cursor_anchor) {
             (Some(tool), Some(cursor)) if !self.placed.is_empty() => {
                 let mut anchors = self.placed.clone();
                 anchors.push(cursor);
@@ -297,25 +320,89 @@ impl SketchMode {
         self.shown = next;
     }
 
-    pub fn set_tool(&mut self, tool: Option<SketchTool>) {
+    pub fn set_tool(&mut self, tool: Option<Tool>) {
         self.tool = tool;
         self.placed.clear();
         self.update_shown();
+    }
+
+    /// The running drawing tool.
+    pub fn drawing(&self) -> Option<SketchTool> {
+        match self.tool {
+            Some(Tool::Draw(tool)) => Some(tool),
+            _ => None,
+        }
+    }
+
+    /// A constraint button: applies `kind` to the selection when it makes
+    /// one, else runs its tool with the selection as the first picks (none
+    /// when they can never make it). The same button again ends the tool.
+    pub fn start_constraint(&mut self, kind: ConstraintKind) -> Option<Result<Sketch, Refused>> {
+        if self.tool == Some(Tool::Constrain(kind)) {
+            self.set_tool(None);
+            self.selected.clear();
+            return None;
+        }
+        let picked = self.selected_entities();
+        match self.base.pick(kind, &picked) {
+            Picked::Complete(constraint) => return Some(self.constrained(constraint)),
+            Picked::Partial => self.selected = picked.into_iter().map(Item::Entity).collect(),
+            Picked::Wrong => self.selected.clear(),
+        }
+        self.set_tool(Some(Tool::Constrain(kind)));
+        None
+    }
+
+    /// A click while a constraint's tool runs: picks the hovered entity
+    /// (again: drops it), and applies the constraint once the picks make it.
+    /// A pick that cannot belong with the others starts the picks over.
+    fn pick(&mut self, kind: ConstraintKind) -> Clicked {
+        let Some(Item::Entity(id)) = self.hovered else { return Clicked::Nothing };
+        let mut picked = self.selected_entities();
+        match picked.iter().position(|&p| p == id) {
+            Some(i) => drop(picked.remove(i)),
+            None => picked.push(id),
+        }
+        let mut result = self.base.pick(kind, &picked);
+        if result == Picked::Wrong {
+            picked = vec![id];
+            result = self.base.pick(kind, &picked);
+        }
+        self.selected = picked.iter().copied().map(Item::Entity).collect();
+        match result {
+            Picked::Partial => Clicked::Nothing,
+            Picked::Complete(constraint) => match self.constrained(constraint) {
+                Ok(sketch) => Clicked::Done(sketch),
+                Err(refused) => {
+                    self.selected.clear();
+                    Clicked::Refused(refused)
+                }
+            },
+            Picked::Wrong => {
+                self.selected.clear();
+                Clicked::Wrong(kind)
+            }
+        }
     }
 
     /// A left click at `now`: the running tool places a point, else what is
     /// hovered is selected (`toggle` adds or removes it), and a double click
     /// on a dimension starts typing its value. Returns a finished curve's
     /// sketch to commit.
-    pub fn click(&mut self, toggle: bool, now: Instant) -> Option<Sketch> {
-        let Some(tool) = self.tool else {
+    pub fn click(&mut self, toggle: bool, now: Instant) -> Clicked {
+        let tool = match self.tool {
+            Some(Tool::Constrain(kind)) => return self.pick(kind),
+            Some(Tool::Draw(tool)) => Some(tool),
+            None => None,
+        };
+        let Some(tool) = tool else {
             let double = matches!((self.hovered, self.last_click), (Some(item), Some((last, at))) if item == last && now - at <= DOUBLE_CLICK);
             self.last_click = self.hovered.map(|item| (item, now));
             if let (true, Some(Item::Constraint(id))) = (double, self.hovered)
                 && self.base.constraint(id).is_some_and(|c| c.value().is_some())
             {
                 self.editing = Some((id, String::new()));
-                return None;
+                return Clicked::Nothing;
             }
             match (self.hovered, toggle) {
                 (Some(id), true) => match self.selected.iter().position(|&s| s == id) {
@@ -326,24 +413,24 @@ impl SketchMode {
                 (None, true) => {}
                 (None, false) => self.selected.clear(),
             }
-            return None;
+            return Clicked::Nothing;
         };
-        let anchor = self.cursor_anchor?;
+        let Some(anchor) = self.cursor_anchor else { return Clicked::Nothing };
         self.placed.push(anchor);
         if self.placed.len() < tool.clicks() {
             self.update_shown();
-            return None;
+            return Clicked::Nothing;
         }
         let drawn = draw(&self.base, tool, &self.placed);
         self.placed.clear();
-        let sketch = drawn?;
+        let Some(sketch) = drawn else { return Clicked::Nothing };
         // A line goes on from where it ended.
         if tool == SketchTool::Line
             && let Some(end) = last_point(&sketch)
         {
             self.placed.push(Anchor::Point(end));
         }
-        Some(sketch)
+        Clicked::Done(sketch)
     }
 
     /// A press without a tool on the hovered point or dimension label,
@@ -536,10 +623,10 @@ impl SketchMode {
             moving: &self.moving,
             hovered: self.hovered,
             selected: &self.selected,
-            cursor: self.cursor.filter(|_| self.tool.is_some()),
+            cursor: self.cursor.filter(|_| self.drawing().is_some()),
             editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_str())),
             conflicts: &self.conflicts,
-            guides: if self.tool.is_some() { &self.guides } else { &[] },
+            guides: if self.drawing().is_some() { &self.guides } else { &[] },
         }
     }
 
@@ -550,7 +637,14 @@ impl SketchMode {
             return write!(t, "{}{separator}Type the value{separator}Enter set{separator}Esc keep", constraint.name());
         }
         match self.tool {
-            Some(tool) => {
+            Some(Tool::Constrain(kind)) => {
+                write!(t, "{}{separator}Click {}", kind.name(), kind.takes())?;
+                if !self.selected.is_empty() {
+                    write!(t, "{separator}{} picked", self.selected.len())?;
+                }
+                write!(t, "{separator}Esc ends the tool")
+            }
+            Some(Tool::Draw(tool)) => {
                 let step = match (tool, self.placed.len()) {
                     (SketchTool::Line, 0) => "Click the start",
                     (SketchTool::Line, _) => "Click the next point",
@@ -819,10 +913,13 @@ impl App {
         if !toggle && mode.start_drag() {
             return;
         }
-        let drawn = mode.click(toggle, Instant::now());
+        let clicked = mode.click(toggle, Instant::now());
         self.redraw.mark(RedrawFlags::OVERLAY);
-        if let Some(sketch) = drawn {
-            self.commit_sketch(sketch);
+        match clicked {
+            Clicked::Nothing => {}
+            Clicked::Done(sketch) => self.commit_sketch(sketch),
+            Clicked::Refused(refused) => self.notice = Some(refusal(mode.shown(), "constraint", &refused)),
+            Clicked::Wrong(kind) => self.notice = Some(format!("{} takes {}", kind.name(), kind.takes())),
         }
     }
 
@@ -871,11 +968,27 @@ impl App {
         self.redraw.mark(RedrawFlags::OVERLAY);
     }
 
-    pub(super) fn sketch_tool(&mut self, tool: SketchTool) {
+    /// A drawing tool's button or key: starts it, or ends it when it runs.
+    /// `None` is the select button, which ends any tool.
+    pub(super) fn sketch_tool(&mut self, tool: Option<SketchTool>) {
         let Some(mode) = &mut self.sketching else { return };
-        let running = mode.tool == Some(tool);
-        mode.set_tool((!running).then_some(tool));
-        mode.selected.clear();
+        let tool = tool.map(Tool::Draw).filter(|&tool| mode.tool != Some(tool));
+        if tool.is_some() || mode.tool.is_some() {
+            mode.selected.clear();
+        }
+        mode.set_tool(tool);
+        self.redraw.mark(RedrawFlags::OVERLAY);
+    }
+
+    /// A constraint's button: applies it to a selection that makes it, else
+    /// runs its tool.
+    pub(super) fn sketch_constraint_tool(&mut self, kind: ConstraintKind) {
+        let Some(mode) = &mut self.sketching else { return };
+        match mode.start_constraint(kind) {
+            Some(Ok(sketch)) => self.commit_sketch(sketch),
+            Some(Err(refused)) => self.notice = Some(refusal(mode.shown(), "constraint", &refused)),
+            None => {}
+        }
         self.redraw.mark(RedrawFlags::OVERLAY);
     }
 

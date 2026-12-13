@@ -1,7 +1,7 @@
 use std::f64::consts::FRAC_PI_6;
 
 use super::region::area;
-use crate::sketch::{Anchor, Constraint, ConstraintId, Entity, EntityId, Refused, Sketch};
+use crate::sketch::{Anchor, Constraint, ConstraintId, ConstraintKind, Entity, EntityId, Picked, Refused, Sketch};
 
 fn close(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < 1e-7 && (a[1] - b[1]).abs() < 1e-7
@@ -454,4 +454,24 @@ fn references_never_move_and_go_when_nothing_uses_them() {
     let p = sketch.point(p).unwrap();
     assert!(p[0].abs() < 1e-9 && (p[1] - level).abs() < 1e-9, "a free point stays where it is: {p:?}");
     assert!(!sketch.place_reference(edge, Reference::Point([0.0, 0.0])), "of its own kind");
+}
+
+#[test]
+fn picks_make_a_constraint_in_any_order() {
+    let mut sketch = Sketch::new();
+    let (a, p, _) = line(&mut sketch, [0.0, 0.0], [4.0, 0.0]);
+    let (b, q, _) = line(&mut sketch, [0.0, 3.0], [3.0, 5.0]);
+    let circle = sketch.draw_circle(Anchor::Free([8.0, 8.0]), 1.0).unwrap();
+    let pick = |kind, picked: &[EntityId]| sketch.pick(kind, picked);
+    assert_eq!(pick(ConstraintKind::Horizontal, &[a]), Picked::Complete(Constraint::Horizontal(a)));
+    assert_eq!(pick(ConstraintKind::Parallel, &[a]), Picked::Partial);
+    assert!(matches!(pick(ConstraintKind::Parallel, &[b, a]), Picked::Complete(Constraint::Parallel(..))));
+    assert_eq!(pick(ConstraintKind::Coincident, &[circle, p]), Picked::Complete(Constraint::PointOnCurve(p, circle)));
+    assert_eq!(pick(ConstraintKind::Coincident, &[p, b]), Picked::Complete(Constraint::PointOnLine(p, b)));
+    assert_eq!(pick(ConstraintKind::Symmetric, &[p, q]), Picked::Partial);
+    assert!(matches!(pick(ConstraintKind::Symmetric, &[p, b, q]), Picked::Complete(Constraint::Symmetric { .. })));
+    // A point is no part of a parallel, and nothing is picked twice.
+    assert_eq!(pick(ConstraintKind::Parallel, &[a, p]), Picked::Wrong);
+    assert_eq!(pick(ConstraintKind::Parallel, &[a, a]), Picked::Wrong);
+    assert_eq!(pick(ConstraintKind::Horizontal, &[a, b]), Picked::Wrong);
 }

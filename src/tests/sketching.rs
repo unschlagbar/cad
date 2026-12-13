@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
-use crate::app::sketching::{SketchMode, SketchTool};
+use crate::app::sketching::{Clicked, SketchMode, SketchTool, Tool};
 use crate::doc::{Document, FaceKey, FaceRef, FeatureId, FeatureKind, ModelRef, SketchPlane};
 use crate::math::Transform;
-use crate::sketch::{Constraint, Entity, EntityId, Item, Reference, Sketch};
+use crate::sketch::{Constraint, ConstraintKind, Entity, EntityId, Item, Reference, Sketch};
 
 const REACH: f64 = 0.2;
 
@@ -14,7 +14,7 @@ fn new_sketch(doc: &Document) -> SketchMode {
 /// Moves the cursor to `at` and clicks; commits what the click finished.
 fn click(doc: &mut Document, mode: &mut SketchMode, at: [f64; 2]) -> bool {
     mode.hover(Some(at), REACH, None);
-    let Some(sketch) = mode.click(false, Instant::now()) else { return false };
+    let Clicked::Done(sketch) = mode.click(false, Instant::now()) else { return false };
     let command = mode.command(doc, sketch);
     assert!(doc.commit(command));
     assert!(mode.refresh(doc));
@@ -36,7 +36,7 @@ fn lines(sketch: &Sketch) -> usize {
 fn a_new_sketch_becomes_a_feature_with_its_first_curve() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     assert!(!click(&mut doc, &mut mode, [1.0, 1.0]));
     assert_eq!(doc.features().len(), 1);
     // The line to the cursor shows before the second click.
@@ -60,7 +60,7 @@ fn a_new_sketch_becomes_a_feature_with_its_first_curve() {
 fn a_rectangle_snapped_to_the_origin_is_one_step() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Rectangle));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Rectangle)));
     click(&mut doc, &mut mode, [0.05, -0.05]);
     assert!(click(&mut doc, &mut mode, [4.0, 3.0]));
     let sketch = sketch_of(&doc, &mode);
@@ -76,7 +76,7 @@ fn a_rectangle_snapped_to_the_origin_is_one_step() {
 fn a_dragged_point_moves_and_a_selected_line_is_deleted() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 3.0]);
     mode.set_tool(None);
@@ -100,7 +100,7 @@ fn a_dragged_point_moves_and_a_selected_line_is_deleted() {
 fn a_drag_shows_where_the_point_is_before_the_release() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 3.0]);
     mode.set_tool(None);
@@ -114,7 +114,7 @@ fn a_drag_shows_where_the_point_is_before_the_release() {
 fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 1.0]);
     mode.set_tool(None);
@@ -157,7 +157,7 @@ fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
 fn a_selection_is_constrained_as_offered() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 3.0]);
     mode.set_tool(None);
@@ -192,7 +192,7 @@ fn a_line_drawn_from_an_edge_to_a_corner_of_the_model_is_constrained_to_them() {
         (corner, Reference::Point([1.0, 1.0])),
         (other, Reference::Line([-1.0, -1.0], [-1.0, 1.0])),
     ]);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     // On the edge, away from its ends: a place on it.
     mode.hover(Some([0.3, 1.06]), REACH, None);
     let (at, snapped) = mode.cursor.unwrap();
@@ -224,7 +224,7 @@ fn a_line_drawn_from_an_edge_to_a_corner_of_the_model_is_constrained_to_them() {
 fn a_label_is_dragged_and_a_press_that_stays_is_a_click() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 1.0]);
     mode.set_tool(None);
@@ -258,10 +258,10 @@ fn a_label_is_dragged_and_a_press_that_stays_is_a_click() {
 fn a_point_lines_up_with_the_points_it_is_level_with_or_upright_from() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_tool(Some(SketchTool::Circle));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Circle)));
     click(&mut doc, &mut mode, [2.0, 4.0]);
     click(&mut doc, &mut mode, [2.5, 4.0]);
-    mode.set_tool(Some(SketchTool::Line));
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     click(&mut doc, &mut mode, [1.0, 1.0]);
     // Level with the line's start, upright from the circle's centre: both guides.
     mode.hover(Some([2.1, 1.1]), REACH, None);
@@ -275,4 +275,57 @@ fn a_point_lines_up_with_the_points_it_is_level_with_or_upright_from() {
     // Away from every point, no guide.
     mode.hover(Some([5.0, 7.0]), REACH, None);
     assert!(mode.edited().guides.is_empty());
+}
+
+/// Two lines drawn apart, committed, the second slanted.
+fn two_lines(doc: &mut Document, mode: &mut SketchMode) -> (EntityId, EntityId) {
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
+    for at in [[0.0, 0.0], [4.0, 0.0]] {
+        click(doc, mode, at);
+    }
+    mode.back();
+    for at in [[0.0, 3.0], [3.0, 5.0]] {
+        click(doc, mode, at);
+    }
+    mode.set_tool(None);
+    let sketch = sketch_of(doc, mode);
+    let mut ids = sketch.entities().filter(|(_, e)| matches!(e, Entity::Line { .. })).map(|(id, _)| id);
+    (ids.next().unwrap(), ids.next().unwrap())
+}
+
+#[test]
+fn a_constraint_button_applies_to_a_selection_that_makes_it() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    let (_, slanted) = two_lines(&mut doc, &mut mode);
+    mode.selected = vec![Item::Entity(slanted)];
+    let Some(Ok(sketch)) = mode.start_constraint(ConstraintKind::Horizontal) else { panic!("not applied") };
+    assert!(sketch.constraints().any(|(_, c)| *c == Constraint::Horizontal(slanted)));
+    assert!(mode.tool.is_none());
+    assert!(mode.selected.is_empty());
+}
+
+#[test]
+fn a_constraint_tool_applies_once_the_picks_make_it_and_stays() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    let (level, slanted) = two_lines(&mut doc, &mut mode);
+    assert!(mode.start_constraint(ConstraintKind::Parallel).is_none());
+    assert_eq!(mode.tool, Some(Tool::Constrain(ConstraintKind::Parallel)));
+    // The middle of each line, away from its points.
+    mode.hover(Some([2.0, 0.0]), REACH, None);
+    assert!(matches!(mode.click(false, Instant::now()), Clicked::Nothing));
+    assert_eq!(mode.selected, [Item::Entity(level)]);
+    mode.hover(Some([1.5, 4.0]), REACH, None);
+    let Clicked::Done(sketch) = mode.click(false, Instant::now()) else { panic!("not applied") };
+    assert!(sketch.constraints().any(|(_, c)| matches!(*c, Constraint::Parallel(a, b) if [a, b] == [level, slanted] || [a, b] == [slanted, level])));
+    assert!(mode.selected.is_empty());
+    assert_eq!(mode.tool, Some(Tool::Constrain(ConstraintKind::Parallel)));
+    // A point is no part of a parallel: the picks start over, and say so.
+    mode.hover(Some([0.0, 0.0]), REACH, None);
+    assert!(matches!(mode.click(false, Instant::now()), Clicked::Wrong(ConstraintKind::Parallel)));
+    assert!(mode.selected.is_empty());
+    // The same button again ends the tool.
+    assert!(mode.start_constraint(ConstraintKind::Parallel).is_none());
+    assert!(mode.tool.is_none());
 }

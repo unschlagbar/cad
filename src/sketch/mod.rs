@@ -12,6 +12,7 @@ mod solver;
 
 pub use draw::Anchor;
 pub use label::Measured;
+pub use offer::{ConstraintKind, Picked};
 pub use reference::Reference;
 
 use std::collections::{BTreeMap, BTreeSet};

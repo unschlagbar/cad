@@ -1,6 +1,6 @@
 //! What a selection of entities can be constrained by: the geometric
-//! constraints that fit it and would hold, and the dimension that measures
-//! it at its current size.
+//! constraints that fit it and would hold, the constraint a tool's picks
+//! make, and the dimension that measures it at its current size.
 
 use std::f64::consts::TAU;
 
@@ -16,6 +16,92 @@ enum Kind {
     Curve,
 }
 
+/// A geometric constraint as a tool applies it: by what it holds, picked
+/// one entity after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstraintKind {
+    Horizontal,
+    Vertical,
+    /// Two points, or a point on a line or curve.
+    Coincident,
+    Parallel,
+    Perpendicular,
+    Tangent,
+    Equal,
+    Concentric,
+    Midpoint,
+    Symmetric,
+}
+
+/// What picked entities make of a constraint.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Picked {
+    /// Not yet the constraint, but they can become it.
+    Partial,
+    Complete(Constraint),
+    /// They can never be this constraint.
+    Wrong,
+}
+
+impl ConstraintKind {
+    pub const ALL: [Self; 10] = [
+        Self::Horizontal,
+        Self::Vertical,
+        Self::Coincident,
+        Self::Parallel,
+        Self::Perpendicular,
+        Self::Tangent,
+        Self::Equal,
+        Self::Concentric,
+        Self::Midpoint,
+        Self::Symmetric,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
+            Self::Coincident => "Coincident",
+            Self::Parallel => "Parallel",
+            Self::Perpendicular => "Perpendicular",
+            Self::Tangent => "Tangent",
+            Self::Equal => "Equal",
+            Self::Concentric => "Concentric",
+            Self::Midpoint => "Midpoint",
+            Self::Symmetric => "Symmetric",
+        }
+    }
+
+    /// What it holds, as the status line asks for it.
+    pub fn takes(self) -> &'static str {
+        match self {
+            Self::Horizontal | Self::Vertical => "a line",
+            Self::Coincident => "two points, or a point and a line or curve",
+            Self::Parallel | Self::Perpendicular => "two lines",
+            Self::Tangent => "a line and a curve, or two curves",
+            Self::Equal => "two lines or two curves",
+            Self::Concentric => "two curves",
+            Self::Midpoint => "a point and a line",
+            Self::Symmetric => "two points and the line between them",
+        }
+    }
+
+    /// The selections it is made of, each sorted points, lines, curves.
+    fn patterns(self) -> &'static [&'static [Kind]] {
+        use Kind::*;
+        match self {
+            Self::Horizontal | Self::Vertical => &[&[Line]],
+            Self::Coincident => &[&[Point, Point], &[Point, Line], &[Point, Curve]],
+            Self::Parallel | Self::Perpendicular => &[&[Line, Line]],
+            Self::Tangent => &[&[Line, Curve], &[Curve, Curve]],
+            Self::Equal => &[&[Line, Line], &[Curve, Curve]],
+            Self::Concentric => &[&[Curve, Curve]],
+            Self::Midpoint => &[&[Point, Line]],
+            Self::Symmetric => &[&[Point, Point, Line]],
+        }
+    }
+}
+
 impl Sketch {
     fn kind(&self, id: EntityId) -> Option<Kind> {
         Some(match self.entities.get(&id)? {
@@ -28,32 +114,55 @@ impl Sketch {
     /// The geometric constraints that fit `selected` and that the sketch
     /// takes as it is: none that follows from the others or contradicts them.
     pub fn offered(&self, selected: &[EntityId]) -> Vec<Constraint> {
-        use Constraint::*;
-        let kinds: Option<Vec<Kind>> = selected.iter().map(|&id| self.kind(id)).collect();
-        let Some(kinds) = kinds else { return Vec::new() };
-        // The selection sorted by kind: points, then lines, then curves.
-        let mut by_kind: Vec<(Kind, EntityId)> = kinds.into_iter().zip(selected.iter().copied()).collect();
-        by_kind.sort_by_key(|&(kind, _)| kind as u8);
-        let candidates = match by_kind[..] {
-            [(Kind::Line, l)] => vec![Horizontal(l), Vertical(l)],
-            [(Kind::Point, a), (Kind::Point, b)] => vec![Coincident(a, b)],
-            [(Kind::Point, p), (Kind::Line, l)] => vec![PointOnLine(p, l), Midpoint(p, l)],
-            [(Kind::Point, p), (Kind::Curve, c)] => vec![PointOnCurve(p, c)],
-            [(Kind::Line, a), (Kind::Line, b)] => vec![Parallel(a, b), Perpendicular(a, b), Equal(a, b)],
-            [(Kind::Line, l), (Kind::Curve, c)] => vec![Tangent { a: l, b: c, inside: false }],
-            [(Kind::Curve, a), (Kind::Curve, b)] => {
-                vec![self.tangent(a, b), Concentric(a, b), Equal(a, b)]
-            }
-            [(Kind::Point, a), (Kind::Point, b), (Kind::Line, axis)] => vec![Symmetric { a, b, axis }],
-            _ => Vec::new(),
-        };
-        candidates
-            .into_iter()
+        (ConstraintKind::ALL.into_iter())
+            .filter_map(|kind| match self.pick(kind, selected) {
+                Picked::Complete(constraint) => Some(constraint),
+                _ => None,
+            })
             .filter(|c| {
                 let mut taken = self.clone();
                 taken.constrain(c.clone()).is_ok() && !taken.collapsed(selected)
             })
             .collect()
+    }
+
+    /// What `picked` makes of a `kind` constraint, in any order.
+    pub fn pick(&self, kind: ConstraintKind, picked: &[EntityId]) -> Picked {
+        use Constraint::*;
+        let Some(mut by_kind) = picked.iter().map(|&id| Some((self.kind(id)?, id))).collect::<Option<Vec<_>>>() else {
+            return Picked::Wrong;
+        };
+        by_kind.sort_by_key(|&(kind, _)| kind as u8);
+        let kinds: Vec<Kind> = by_kind.iter().map(|&(kind, _)| kind).collect();
+        let doubled = (1..picked.len()).any(|i| picked[..i].contains(&picked[i]));
+        let within = |pattern: &[Kind]| {
+            let mut left = pattern.to_vec();
+            kinds.iter().all(|k| left.iter().position(|p| p == k).map(|i| left.remove(i)).is_some())
+        };
+        let patterns = kind.patterns();
+        if doubled || !patterns.iter().any(|p| within(p)) {
+            return Picked::Wrong;
+        }
+        if !patterns.iter().any(|p| p.len() == kinds.len()) {
+            return Picked::Partial;
+        }
+        let ids: Vec<EntityId> = by_kind.iter().map(|&(_, id)| id).collect();
+        Picked::Complete(match (kind, &kinds[..], &ids[..]) {
+            (ConstraintKind::Horizontal, _, &[l]) => Horizontal(l),
+            (ConstraintKind::Vertical, _, &[l]) => Vertical(l),
+            (ConstraintKind::Coincident, [_, Kind::Point], &[a, b]) => Coincident(a, b),
+            (ConstraintKind::Coincident, [_, Kind::Line], &[p, l]) => PointOnLine(p, l),
+            (ConstraintKind::Coincident, _, &[p, c]) => PointOnCurve(p, c),
+            (ConstraintKind::Parallel, _, &[a, b]) => Parallel(a, b),
+            (ConstraintKind::Perpendicular, _, &[a, b]) => Perpendicular(a, b),
+            (ConstraintKind::Tangent, [Kind::Line, _], &[l, c]) => Tangent { a: l, b: c, inside: false },
+            (ConstraintKind::Tangent, _, &[a, b]) => self.tangent(a, b),
+            (ConstraintKind::Equal, _, &[a, b]) => Equal(a, b),
+            (ConstraintKind::Concentric, _, &[a, b]) => Concentric(a, b),
+            (ConstraintKind::Midpoint, _, &[p, l]) => Midpoint(p, l),
+            (ConstraintKind::Symmetric, _, &[a, b, axis]) => Symmetric { a, b, axis },
+            _ => return Picked::Partial,
+        })
     }
 
     /// Whether a line of `ids` lost its length or a curve its radius, which

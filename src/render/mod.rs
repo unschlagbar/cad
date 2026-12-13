@@ -54,7 +54,7 @@ use annotations::Annotations;
 pub use annotations::ToolGuide;
 use bodies::{Bodies, Part, ScenePush};
 use gizmo::Gizmo;
-pub use sketch::{EditedSketch, marks as sketch_marks};
+pub use sketch::{EditedSketch, constraint_kind_icon, marks as sketch_marks};
 use sketch::SketchOverlay;
 pub use gizmo::Handle;
 use gpu_time::GpuTimer;

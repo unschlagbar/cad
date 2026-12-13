@@ -2,17 +2,18 @@
 //! buttons for each mode. Keys come from the bindings (`Shortcuts::key`), so
 //! every place that names a command reads it from here.
 
-use iron_oxide::ui::ListRow;
+use iron_oxide::ui::{ListRow, ToolIcon};
 
 use super::{
     App,
     shortcuts::{Action, Context},
-    sketching::SketchTool,
+    sketching::{self, SketchTool},
     transform::Tool,
 };
 use crate::{
     doc::{Op, PickMode},
-    render::ViewPreset,
+    render::{ViewPreset, constraint_kind_icon},
+    sketch::ConstraintKind,
     ui::{self, ToolbarButton, icons},
 };
 
@@ -31,13 +32,26 @@ const SCENE_TOOLBAR: &[&[Action]] = &[
 
 /// The toolbar's groups in sketch mode.
 const SKETCH_TOOLBAR: &[&[Action]] = &[
+    &[Action::SelectTool],
     &[
         Action::SketchTool(SketchTool::Line),
         Action::SketchTool(SketchTool::Circle),
         Action::SketchTool(SketchTool::Arc),
         Action::SketchTool(SketchTool::Rectangle),
     ],
-    &[Action::Dimension, Action::ConstrainMenu],
+    &[Action::Dimension],
+    &[
+        Action::ConstraintTool(ConstraintKind::Horizontal),
+        Action::ConstraintTool(ConstraintKind::Vertical),
+        Action::ConstraintTool(ConstraintKind::Coincident),
+        Action::ConstraintTool(ConstraintKind::Parallel),
+        Action::ConstraintTool(ConstraintKind::Perpendicular),
+        Action::ConstraintTool(ConstraintKind::Tangent),
+        Action::ConstraintTool(ConstraintKind::Equal),
+        Action::ConstraintTool(ConstraintKind::Concentric),
+        Action::ConstraintTool(ConstraintKind::Midpoint),
+        Action::ConstraintTool(ConstraintKind::Symmetric),
+    ],
     &[Action::ToggleSketch],
     &[Action::Search],
 ];
@@ -60,7 +74,7 @@ const SCENE_SEARCH: &[Action] = &[
 ];
 
 /// What the command search offers in sketch mode, besides the toolbar.
-const SKETCH_SEARCH: &[Action] = &[Action::DeleteSelected];
+const SKETCH_SEARCH: &[Action] = &[Action::ConstrainMenu, Action::DeleteSelected];
 
 /// What the command search offers in every mode.
 const GLOBAL_SEARCH: &[Action] = &[
@@ -186,6 +200,8 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
             SketchTool::Arc => "Arc",
             SketchTool::Rectangle => "Rectangle",
         },
+        Action::ConstraintTool(kind) => kind.name(),
+        Action::SelectTool => "Select",
         Action::SketchBack => "Back",
         Action::Dimension => "Dimension",
         Action::ConstrainMenu => "Constrain",
@@ -194,8 +210,11 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
 }
 
 /// The icon of `action`, where it has one.
-pub fn icon(action: Action, sketching: bool) -> Option<char> {
-    Some(match action {
+pub fn icon(action: Action, sketching: bool) -> Option<ToolIcon> {
+    if let Action::ConstraintTool(kind) = action {
+        return Some(ToolIcon::Lines(constraint_kind_icon(kind)));
+    }
+    Some(ToolIcon::Glyph(match action {
         Action::FrameAll => icons::HOUSE,
         Action::Undo => icons::UNDO,
         Action::Redo => icons::REDO,
@@ -214,9 +233,10 @@ pub fn icon(action: Action, sketching: bool) -> Option<char> {
         Action::SketchTool(SketchTool::Rectangle) => icons::RECTANGLE,
         Action::Dimension => icons::DIMENSION,
         Action::ConstrainMenu => icons::CONSTRAIN,
+        Action::SelectTool => icons::SELECT,
         Action::Search => icons::SEARCH,
         _ => return None,
-    })
+    }))
 }
 
 impl App {
@@ -230,9 +250,13 @@ impl App {
             self.toolbar.build(&mut self.ui, &buttons);
             self.toolbar_for = Some(sketching);
         }
+        let running = self.sketching.as_ref().map(|mode| mode.tool);
+        let tool_running = |tool| running == Some(tool);
         for (i, &action) in groups.iter().flat_map(|group| group.iter()).enumerate() {
             let active = match action {
-                Action::SketchTool(tool) => self.sketching.as_ref().is_some_and(|mode| mode.tool == Some(tool)),
+                Action::SketchTool(tool) => tool_running(Some(sketching::Tool::Draw(tool))),
+                Action::ConstraintTool(kind) => tool_running(Some(sketching::Tool::Constrain(kind))),
+                Action::SelectTool => tool_running(None),
                 Action::Hole => self.placing_hole,
                 _ => false,
             };

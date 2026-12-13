@@ -9,6 +9,7 @@ use super::{sketching::SketchTool, transform::Tool};
 use crate::{
     doc::{Op, PickMode},
     render::ViewPreset,
+    sketch::ConstraintKind,
 };
 
 /// Where a binding applies. Lookups go from the most specific active context
@@ -82,6 +83,11 @@ pub enum Action {
     ToggleSketch,
     /// Starts a drawing tool, or ends it if it runs.
     SketchTool(SketchTool),
+    /// Applies a constraint to the selection if it fits, else starts its
+    /// tool, which applies it to what is picked; ends it if it runs.
+    ConstraintTool(ConstraintKind),
+    /// Ends the running sketch tool, so clicks select.
+    SelectTool,
     /// Ends the running curve, the tool, the selection, else the sketch.
     SketchBack,
     /// Dimensions the selected sketch entities and starts typing the value.

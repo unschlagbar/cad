@@ -1,4 +1,4 @@
-use iron_oxide::ui::ArteryFont;
+use iron_oxide::ui::{ArteryFont, ToolIcon};
 
 use crate::{
     app::{FONT, FONT_NAME, ICON_FONT, commands},
@@ -29,15 +29,17 @@ fn font_covers_cad_text() {
     assert!(missing.is_empty(), "missing glyphs: {missing}");
 }
 
-/// Every toolbar button's icon, in both modes.
+/// Every toolbar button's glyph, in both modes.
 fn toolbar_icons() -> Vec<char> {
     let mut icons = Vec::new();
     for sketching in [false, true] {
         let (groups, _) = commands::toolbar(sketching);
         for &action in groups.iter().flat_map(|group| group.iter()) {
-            let icon = commands::icon(action, sketching);
-            assert!(icon.is_some(), "{action:?} has no icon");
-            icons.extend(icon);
+            match commands::icon(action, sketching) {
+                Some(ToolIcon::Glyph(glyph)) => icons.push(glyph),
+                Some(ToolIcon::Lines(strokes)) => assert!(!strokes.is_empty(), "{action:?} draws nothing"),
+                None => panic!("{action:?} has no icon"),
+            }
         }
     }
     icons

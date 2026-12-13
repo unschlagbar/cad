@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, f64::consts::TAU, fmt::Write};
 use iron_oxide::{
     graphics::formats::RGBA,
     primitives::Vec2,
-    ui::{FontSize, Overlay, OverlayText, Stroke},
+    ui::{FontSize, IconStroke, Overlay, OverlayText, Stroke},
 };
 use pyronyx::vk::Rect2D;
 
@@ -17,7 +17,7 @@ use super::{Display, OrbitCamera};
 use crate::{
     doc::{Document, FeatureId, FeatureKind},
     math::{Mat4, Transform, Vec3},
-    sketch::{Constraint, ConstraintId, Entity, EntityId, Item, Measured, Sketch},
+    sketch::{Constraint, ConstraintId, ConstraintKind, Entity, EntityId, Item, Measured, Sketch},
 };
 
 /// Sketches not being edited.
@@ -546,59 +546,91 @@ fn value_text(text: &mut String, constraint: &Constraint, display: &Display) {
     };
 }
 
-/// A geometric constraint's icon around `at`, drawn in strokes.
+/// A geometric constraint's icon around `at`.
 fn icon(overlay: &mut Overlay, constraint: &Constraint, at: Vec2<f32>, color: RGBA, scale_factor: f32) {
-    let s = ICON * scale_factor;
-    let p = |x: f32, y: f32| at + Vec2::new(x * s, y * s);
-    let stroke = Stroke::solid(color, 1.5);
-    let line = |overlay: &mut Overlay, a: Vec2<f32>, b: Vec2<f32>| overlay.line(a, b, stroke);
-    match constraint {
-        Constraint::Horizontal(_) => line(overlay, p(-1.0, 0.0), p(1.0, 0.0)),
-        Constraint::Vertical(_) => line(overlay, p(0.0, -1.0), p(0.0, 1.0)),
-        Constraint::Coincident(..) => overlay.arc(at, s * 0.5, 0.0, TAU as f32, Stroke::solid(color, s)),
-        Constraint::PointOnLine(..) => {
-            line(overlay, p(-1.0, 0.6), p(1.0, 0.6));
-            overlay.arc(p(0.0, -0.1), s * 0.35, 0.0, TAU as f32, Stroke::solid(color, s * 0.7));
-        }
-        Constraint::PointOnCurve(..) => {
-            overlay.arc(p(0.0, 1.6), s * 1.4, -2.3, 1.6, stroke);
-            overlay.arc(p(0.0, 0.0), s * 0.35, 0.0, TAU as f32, Stroke::solid(color, s * 0.7));
-        }
-        Constraint::Parallel(..) => {
-            line(overlay, p(-0.9, 1.0), p(-0.1, -1.0));
-            line(overlay, p(0.1, 1.0), p(0.9, -1.0));
-        }
-        Constraint::Perpendicular(..) => {
-            line(overlay, p(-1.0, 1.0), p(1.0, 1.0));
-            line(overlay, p(0.0, 1.0), p(0.0, -1.0));
-        }
-        Constraint::Tangent { .. } => {
-            overlay.arc(p(0.0, -0.2), s * 0.8, 0.0, TAU as f32, stroke);
-            line(overlay, p(-1.0, 0.6), p(1.0, 0.6));
-        }
-        Constraint::Concentric(..) => {
-            overlay.arc(at, s, 0.0, TAU as f32, stroke);
-            overlay.arc(at, s * 0.4, 0.0, TAU as f32, stroke);
-        }
-        Constraint::Equal(..) => {
-            line(overlay, p(-1.0, -0.4), p(1.0, -0.4));
-            line(overlay, p(-1.0, 0.4), p(1.0, 0.4));
-        }
-        Constraint::Symmetric { .. } => {
-            line(overlay, p(-0.3, -1.0), p(-1.0, 0.0));
-            line(overlay, p(-1.0, 0.0), p(-0.3, 1.0));
-            line(overlay, p(0.3, -1.0), p(1.0, 0.0));
-            line(overlay, p(1.0, 0.0), p(0.3, 1.0));
-        }
-        Constraint::Midpoint(..) => {
-            line(overlay, p(-1.0, 0.0), p(1.0, 0.0));
-            line(overlay, p(-1.0, -0.6), p(-1.0, 0.6));
-            line(overlay, p(1.0, -0.6), p(1.0, 0.6));
-            overlay.arc(at, s * 0.3, 0.0, TAU as f32, Stroke::solid(color, s * 0.6));
-        }
-        _ => {}
+    if let Some(shape) = constraint_icon(constraint) {
+        overlay.icon(shape, at, ICON * scale_factor, color);
     }
 }
+
+/// The icon a geometric constraint's mark shows; none for a dimension.
+fn constraint_icon(constraint: &Constraint) -> Option<&'static [IconStroke]> {
+    Some(match constraint {
+        Constraint::Horizontal(_) => HORIZONTAL,
+        Constraint::Vertical(_) => VERTICAL,
+        Constraint::Coincident(..) => COINCIDENT,
+        Constraint::PointOnLine(..) => POINT_ON_LINE,
+        Constraint::PointOnCurve(..) => POINT_ON_CURVE,
+        Constraint::Parallel(..) => PARALLEL,
+        Constraint::Perpendicular(..) => PERPENDICULAR,
+        Constraint::Tangent { .. } => TANGENT,
+        Constraint::Concentric(..) => CONCENTRIC,
+        Constraint::Equal(..) => EQUAL,
+        Constraint::Symmetric { .. } => SYMMETRIC,
+        Constraint::Midpoint(..) => MIDPOINT,
+        _ => return None,
+    })
+}
+
+/// The icon of a constraint tool: its constraint's mark.
+pub fn constraint_kind_icon(kind: ConstraintKind) -> &'static [IconStroke] {
+    match kind {
+        ConstraintKind::Horizontal => HORIZONTAL,
+        ConstraintKind::Vertical => VERTICAL,
+        ConstraintKind::Coincident => COINCIDENT,
+        ConstraintKind::Parallel => PARALLEL,
+        ConstraintKind::Perpendicular => PERPENDICULAR,
+        ConstraintKind::Tangent => TANGENT,
+        ConstraintKind::Equal => EQUAL,
+        ConstraintKind::Concentric => CONCENTRIC,
+        ConstraintKind::Midpoint => MIDPOINT,
+        ConstraintKind::Symmetric => SYMMETRIC,
+    }
+}
+
+const HORIZONTAL: &[IconStroke] = &[IconStroke::Line([-1.0, 0.0], [1.0, 0.0])];
+const VERTICAL: &[IconStroke] = &[IconStroke::Line([0.0, -1.0], [0.0, 1.0])];
+const COINCIDENT: &[IconStroke] = &[IconStroke::Dot { center: [0.0, 0.0], radius: 1.0 }];
+const POINT_ON_LINE: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 0.6], [1.0, 0.6]),
+    IconStroke::Dot { center: [0.0, -0.1], radius: 0.7 },
+];
+const POINT_ON_CURVE: &[IconStroke] = &[
+    IconStroke::Arc { center: [0.0, 1.6], radius: 1.4, start: -2.3, sweep: 1.6 },
+    IconStroke::Dot { center: [0.0, 0.0], radius: 0.7 },
+];
+const PARALLEL: &[IconStroke] = &[
+    IconStroke::Line([-0.9, 1.0], [-0.1, -1.0]),
+    IconStroke::Line([0.1, 1.0], [0.9, -1.0]),
+];
+const PERPENDICULAR: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 1.0], [1.0, 1.0]),
+    IconStroke::Line([0.0, 1.0], [0.0, -1.0]),
+];
+const TANGENT: &[IconStroke] = &[
+    IconStroke::Ring { center: [0.0, -0.2], radius: 0.8 },
+    IconStroke::Line([-1.0, 0.6], [1.0, 0.6]),
+];
+const CONCENTRIC: &[IconStroke] = &[
+    IconStroke::Ring { center: [0.0, 0.0], radius: 1.0 },
+    IconStroke::Ring { center: [0.0, 0.0], radius: 0.4 },
+];
+const EQUAL: &[IconStroke] = &[
+    IconStroke::Line([-1.0, -0.4], [1.0, -0.4]),
+    IconStroke::Line([-1.0, 0.4], [1.0, 0.4]),
+];
+const SYMMETRIC: &[IconStroke] = &[
+    IconStroke::Line([-0.3, -1.0], [-1.0, 0.0]),
+    IconStroke::Line([-1.0, 0.0], [-0.3, 1.0]),
+    IconStroke::Line([0.3, -1.0], [1.0, 0.0]),
+    IconStroke::Line([1.0, 0.0], [0.3, 1.0]),
+];
+const MIDPOINT: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 0.0], [1.0, 0.0]),
+    IconStroke::Line([-1.0, -0.6], [-1.0, 0.6]),
+    IconStroke::Line([1.0, -0.6], [1.0, 0.6]),
+    IconStroke::Dot { center: [0.0, 0.0], radius: 0.6 },
+];
 
 /// From a sketch's plane to the screen.
 struct Projection<'a> {
