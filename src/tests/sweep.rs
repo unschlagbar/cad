@@ -231,3 +231,18 @@ fn a_region_across_the_axis_is_refused() {
     let across = only(&rectangle(0, -1.0, 0.0, 1.0, 1.0));
     assert_eq!(revolve(&across, Y_AXIS, TAU, DEFAULT_TOLERANCE).err(), Some(RevolveError::CrossesAxis));
 }
+
+#[test]
+fn a_hole_nearly_touching_its_outline() {
+    // Within a chord's depth of the outer circle, between two of its points.
+    let beta = PI / 72.0;
+    let (s, c) = beta.sin_cos();
+    let found = regions(&[
+        (0, Curve::Circle { center: [0.0, 0.0], radius: 5.0 }),
+        (1, Curve::Circle { center: [3.9999 * c, 3.9999 * s], radius: 1.0 }),
+    ]);
+    let ring = found.iter().find(|r| !r.holes.is_empty()).unwrap();
+    let swept = extrude(ring, 0.0, 1.0, DEFAULT_TOLERANCE);
+    assert_solid(&swept.mesh);
+    assert_volume(&swept, 24.0 * PI, 12.0 * PI, 1.0);
+}

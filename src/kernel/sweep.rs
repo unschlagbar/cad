@@ -213,16 +213,15 @@ impl<'a> Profile<'a> {
     fn new(region: &'a Region, tolerance: f64) -> Self {
         let mut points = Vec::new();
         let mut index: HashMap<[u64; 2], u32> = HashMap::new();
-        let loops = region
-            .loops()
-            .map(|l| {
-                (l.polygon(tolerance).into_iter())
+        let loops = (region.polygons(tolerance).into_iter())
+            .map(|polygon| {
+                (polygon.into_iter())
                     .map(|(p, piece)| {
                         let i = *index.entry(p.map(f64::to_bits)).or_insert_with(|| {
                             points.push(p);
                             points.len() as u32 - 1
                         });
-                        (i, &l.pieces[piece])
+                        (i, piece)
                     })
                     .collect()
             })

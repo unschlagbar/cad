@@ -69,7 +69,49 @@ impl Region {
     pub fn area(&self) -> f64 {
         self.loops().map(Loop::area).sum()
     }
+
+    /// Its loops tessellated: each point with the piece that leaves it. An
+    /// arc's points lie at the angles a full circle of its radius takes (`k`
+    /// turns of `TAU / n` from the sketch's X axis), so equal circles share
+    /// points. Chords that cross, as they do where curves touch or nearly
+    /// do, cross within the tolerance of both curves: two loops are joined
+    /// at such a crossing, and the fold between two crossing chords of one
+    /// loop is cut off there, keeping the part that winds the loop's way.
+    /// The polygons are simple, but for points they pass twice.
+    pub fn polygons(&self, tolerance: f64) -> Vec<Polygon<'_>> {
+        // Each polygon with the sign of the area it bounds.
+        let mut polygons: Vec<(Polygon, f64)> = self.loops().map(|l| (l.chords(tolerance), l.area().signum())).collect();
+        loop {
+            let shapes: Vec<&[([f64; 2], &Piece)]> = polygons.iter().map(|(p, _)| &p[..]).collect();
+            let Some(((a, i), (b, j), at)) = first_crossing(&shapes) else {
+                return polygons.into_iter().map(|(p, _)| p).collect();
+            };
+            if a == b {
+                // Between chords `i` and `j` lies one loop, around the rest the other.
+                let (points, sign) = &polygons[a];
+                let inside: Polygon = std::iter::once((at, points[i].1)).chain(points[i + 1..=j].iter().copied()).collect();
+                let mut outside: Polygon = points[j + 1..].iter().chain(&points[..=i]).copied().collect();
+                outside.push((at, points[j].1));
+                let keep = if sign * polygon_area(&inside) > sign * polygon_area(&outside) { inside } else { outside };
+                polygons[a].0 = keep;
+            } else {
+                let (second, _) = polygons.remove(b);
+                let (first, _) = &polygons[a];
+                let sign = (polygon_area(first) + polygon_area(&second)).signum();
+                let mut joined: Polygon = first[..=i].to_vec();
+                joined.push((at, second[j].1));
+                joined.extend(&second[j + 1..]);
+                joined.extend(&second[..=j]);
+                joined.push((at, first[i].1));
+                joined.extend(&first[i + 1..]);
+                polygons[a] = (joined, sign);
+            }
+        }
+    }
 }
+
+/// Points in order around a loop, each with the piece that leaves it.
+pub type Polygon<'a> = Vec<([f64; 2], &'a Piece)>;
 
 impl Loop {
     /// Signed: positive counter-clockwise.
@@ -77,31 +119,13 @@ impl Loop {
         self.pieces.iter().map(Piece::area_term).sum()
     }
 
-    /// Its points in order, each with the index of the piece that leaves
-    /// it: the pieces' ends, and on an arc the points between them at the
-    /// angles a full circle of its radius takes (`k` turns of `TAU / n`
-    /// from the sketch's X axis), so equal circles share points. Where
-    /// chords cross, as they do near curves touching, the fold between
-    /// them is cut off at the crossing, which lies within the tolerance of
-    /// both curves: the polygon is simple, but for points it passes twice.
-    pub fn polygon(&self, tolerance: f64) -> Vec<([f64; 2], usize)> {
-        let mut points = self.chords(tolerance);
-        let sign = self.area().signum();
-        while let Some((i, j, at)) = first_crossing(&points) {
-            // Between the crossing chords `i` and `j` lies one loop, around the
-            // rest the other; the fold winds the wrong way.
-            let inside: Vec<_> = std::iter::once((at, points[i].1)).chain(points[i + 1..=j].iter().copied()).collect();
-            let mut outside: Vec<_> = points[j + 1..].iter().chain(&points[..=i]).copied().collect();
-            outside.push((at, points[j].1));
-            points = if sign * polygon_area(&inside) > sign * polygon_area(&outside) { inside } else { outside };
-        }
-        points
-    }
-
-    fn chords(&self, tolerance: f64) -> Vec<([f64; 2], usize)> {
+    /// Its points in order, each with the piece that leaves it: the
+    /// pieces' ends, and on an arc the points between them at the angles a
+    /// full circle of its radius takes.
+    fn chords(&self, tolerance: f64) -> Polygon<'_> {
         let mut points = Vec::new();
-        for (i, piece) in self.pieces.iter().enumerate() {
-            points.push((piece.from, i));
+        for piece in &self.pieces {
+            points.push((piece.from, piece));
             let PieceShape::Arc { center, radius, start, sweep } = piece.shape else {
                 continue;
             };
@@ -118,7 +142,7 @@ impl Loop {
             }
             for k in ks {
                 let angle = TAU * k.rem_euclid(n) as f64 / n as f64;
-                points.push((Piece::on_circle(center, radius, angle), i));
+                points.push((Piece::on_circle(center, radius, angle), piece));
             }
         }
         points
@@ -192,38 +216,51 @@ impl Piece {
     }
 }
 
-fn polygon_area(points: &[([f64; 2], usize)]) -> f64 {
+fn polygon_area(points: &[([f64; 2], &Piece)]) -> f64 {
     (0..points.len()).map(|k| cross(points[k].0, points[(k + 1) % points.len()].0)).sum::<f64>() / 2.0
 }
 
-/// The first two chords of a closed polygon that cross or touch, other than
-/// at a point they share, and where.
-fn first_crossing(points: &[([f64; 2], usize)]) -> Option<(usize, usize, [f64; 2])> {
-    let n = points.len();
-    let chord = |k: usize| (points[k].0, points[(k + 1) % n].0);
+/// Two chords of closed polygons, as (polygon, chord) with the first the
+/// lower, that cross or touch other than at a point they share, and where.
+/// A sweep along X tests only chords whose spans overlap.
+fn first_crossing(polygons: &[&[([f64; 2], &Piece)]]) -> Option<((usize, usize), (usize, usize), [f64; 2])> {
+    let chord = |(l, k): (usize, usize)| {
+        let points = polygons[l];
+        (points[k].0, points[(k + 1) % points.len()].0)
+    };
+    let mut chords: Vec<(usize, usize)> =
+        polygons.iter().enumerate().flat_map(|(l, p)| (0..p.len()).map(move |k| (l, k))).collect();
+    let low = |c| {
+        let (a, b): ([f64; 2], [f64; 2]) = chord(c);
+        a[0].min(b[0])
+    };
+    chords.sort_by(|&c, &d| low(c).total_cmp(&low(d)));
     let lifted = |p: [f64; 2]| Point::Explicit(Vec3::new(p[0], p[1], 0.0));
     let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| orient2d_points(2, [&lifted(a), &lifted(b), &lifted(c)]);
-    let apart = |(a, b): ([f64; 2], [f64; 2]), (c, d): ([f64; 2], [f64; 2])| {
-        a[0].max(b[0]) < c[0].min(d[0])
-            || c[0].max(d[0]) < a[0].min(b[0])
-            || a[1].max(b[1]) < c[1].min(d[1])
-            || c[1].max(d[1]) < a[1].min(b[1])
-    };
-    for i in 0..n {
-        let (a, b) = chord(i);
-        for j in i + 2..n {
-            let (c, d) = chord(j);
-            if apart((a, b), (c, d)) || [a, b].iter().any(|p| *p == c || *p == d) {
+    let mut active: Vec<(usize, usize)> = Vec::new();
+    for c in chords {
+        let (a, b) = chord(c);
+        let left = a[0].min(b[0]);
+        active.retain(|&d| {
+            let (p, q) = chord(d);
+            p[0].max(q[0]) >= left
+        });
+        for &d in &active {
+            let (p, q) = chord(d);
+            let apart = a[1].max(b[1]) < p[1].min(q[1]) || p[1].max(q[1]) < a[1].min(b[1]);
+            if apart || [a, b].iter().any(|x| *x == p || *x == q) {
                 continue;
             }
-            let (s, t) = (orient(a, b, c), orient(a, b, d));
-            let (u, v) = (orient(c, d, a), orient(c, d, b));
+            let (s, t) = (orient(a, b, p), orient(a, b, q));
+            let (u, v) = (orient(p, q, a), orient(p, q, b));
             if s != t && u != v && !(s == Sign::Zero && t == Sign::Zero) {
-                let (e, f) = (sub(b, a), sub(d, c));
-                let along = cross(sub(c, a), f) / cross(e, f);
-                return Some((i, j, [a[0] + along * e[0], a[1] + along * e[1]]));
+                let (e, f) = (sub(b, a), sub(q, p));
+                let along = cross(sub(p, a), f) / cross(e, f);
+                let at = [a[0] + along * e[0], a[1] + along * e[1]];
+                return Some((c.min(d), c.max(d), at));
             }
         }
+        active.push(c);
     }
     None
 }
