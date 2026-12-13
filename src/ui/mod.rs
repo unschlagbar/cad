@@ -583,11 +583,7 @@ pub fn add_menu() -> Vec<MenuEntry> {
 
 /// The constraints a sketch selection can take, by name.
 pub fn constrain_menu<'a>(names: impl Iterator<Item = &'a str>) -> Vec<MenuEntry> {
-    let mut entries: Vec<MenuEntry> = names.zip(menu::CONSTRAIN..).map(|(name, id)| MenuEntry::item(name, id)).collect();
-    if entries.is_empty() {
-        entries.push(MenuEntry::item("No constraint fits the selection", 0).enabled(false));
-    }
-    entries
+    names.zip(menu::CONSTRAIN..).map(|(name, id)| MenuEntry::item(name, id)).collect()
 }
 
 /// What to do with unsaved changes in `name` before going on.

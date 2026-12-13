@@ -2034,6 +2034,12 @@ impl App {
         self.ui.open_menu(entries, at, ui::MENU);
     }
 
+    /// A pie of `entries` around the cursor, its items chosen as a menu's.
+    fn open_pie(&mut self, entries: Vec<MenuEntry>) {
+        let at = Vec2::new(self.cursor.x as f32, self.cursor.y as f32);
+        self.ui.open_pie(entries, at, ui::MENU);
+    }
+
     /// Raw pointer motion, real or from the budget run.
     fn mouse_motion(&mut self, dx: f64, dy: f64) {
         if let Some(Modal::Camera { drag, .. }) = self.modal {

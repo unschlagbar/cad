@@ -913,13 +913,17 @@ impl App {
         self.redraw.mark(RedrawFlags::OVERLAY);
     }
 
-    /// `Shift+C`: the constraints the selection can take, in a menu at the cursor.
+    /// `Shift+C`: the constraints the selection can take, in a pie at the cursor.
     pub(super) fn sketch_constrain_menu(&mut self) {
         let Some(mode) = &self.sketching else { return };
         let offered = mode.offered();
+        if offered.is_empty() {
+            self.notice = Some("No constraint fits the selection".into());
+            return;
+        }
         let entries = ui::constrain_menu(offered.iter().map(Constraint::name));
         self.sketch_offered = offered;
-        self.open_menu(entries);
+        self.open_pie(entries);
     }
 
     /// The `i`-th constraint the menu offered.
