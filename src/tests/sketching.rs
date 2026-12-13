@@ -114,7 +114,7 @@ fn a_drag_shows_where_the_point_is_before_the_release() {
 fn a_point_drawn_near_a_vertex_of_the_model_goes_onto_it() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
-    mode.set_model_points(vec![[1.0, 1.0], [-1.0, 1.0]]);
+    mode.set_model_snaps(vec![[1.0, 1.0], [-1.0, 1.0]], Vec::new());
     mode.set_tool(Some(SketchTool::Line));
     mode.hover(Some([0.95, 1.08]), REACH, None);
     assert_eq!(mode.cursor, Some(([1.0, 1.0], true)));
@@ -156,7 +156,7 @@ fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
     // Its mark under the cursor, clicked twice: typing again.
     let id = sketch_of(&doc, &mode).constraints().find(|(_, c)| c.value().is_some()).unwrap().0;
     let now = Instant::now();
-    mode.hover(Some([9.0, 9.0]), REACH, Some(id));
+    mode.hover(Some([9.0, 9.0]), REACH, Some((id, None)));
     mode.click(false, now);
     assert!(mode.editing().is_none());
     mode.click(false, now + Duration::from_millis(200));
@@ -185,4 +185,51 @@ fn a_selection_is_constrained_as_offered() {
     let sketch = mode.constrained(offered[0].clone()).unwrap();
     assert!(sketch.constraints().any(|(_, c)| matches!(c, Constraint::Horizontal(_))));
     assert!(mode.selected.is_empty());
+}
+
+#[test]
+fn a_point_drawn_near_an_edge_of_the_model_goes_onto_it() {
+    let mut mode = new_sketch(&Document::default());
+    mode.set_model_snaps(Vec::new(), vec![[[-1.0, 1.0], [1.0, 1.0]]]);
+    mode.set_tool(Some(SketchTool::Line));
+    mode.hover(Some([0.3, 1.06]), REACH, None);
+    let (at, snapped) = mode.cursor.unwrap();
+    assert!(snapped && (at[0] - 0.3).abs() < 1e-12 && at[1] == 1.0, "{at:?}");
+    // Away from it, the cursor stays where it is.
+    mode.hover(Some([0.3, 1.5]), REACH, None);
+    assert_eq!(mode.cursor, Some(([0.3, 1.5], false)));
+}
+
+#[test]
+fn a_label_is_dragged_and_a_press_that_stays_is_a_click() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Line));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    click(&mut doc, &mut mode, [4.0, 1.0]);
+    mode.set_tool(None);
+    mode.hover(Some([2.5, 1.0]), REACH, None);
+    mode.click(false, Instant::now());
+    let sketch = mode.dimensioned().unwrap().unwrap();
+    let command = mode.command(&mut doc, sketch);
+    doc.commit(command);
+    mode.refresh(&doc);
+    mode.back();
+    let id = sketch_of(&doc, &mode).constraints().find(|(_, c)| c.value().is_some()).unwrap().0;
+    // Pressed on the label standing at (2.5, 1.3), a little off its middle.
+    mode.hover(Some([2.6, 1.3]), REACH, Some((id, Some([2.5, 1.3]))));
+    assert!(mode.start_drag());
+    assert!(mode.drag_to([2.62, 1.3]).is_none(), "not yet a drag");
+    assert!(!mode.drag_moved());
+    let moved = mode.drag_to([3.1, 2.0]).unwrap();
+    let at = moved.label(id).unwrap();
+    assert!((at[0] - 3.0).abs() < 1e-9 && (at[1] - 2.0).abs() < 1e-9, "{at:?}");
+    assert!(!mode.drags_point());
+    // A press on the line that never moves selects it.
+    mode.end_drag(&doc);
+    mode.hover(Some([2.0, 1.0]), REACH, None);
+    assert!(!mode.start_drag(), "a line is not dragged");
+    mode.hover(Some([4.0, 1.0]), REACH, None);
+    assert!(mode.start_drag());
+    assert!(!mode.drag_moved());
 }

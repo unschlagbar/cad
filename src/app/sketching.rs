@@ -76,8 +76,10 @@ pub struct SketchMode {
     base_moving: BTreeSet<EntityId>,
     /// `base` with the tool's next curve drawn to the cursor.
     shown: Option<Sketch>,
-    /// The model's vertices on the sketch's plane, which points snap to.
+    /// What points snap to of the model on the sketch's plane: vertices
+    /// and straight edges' middles, then the edges' segments.
     model_points: Vec<[f64; 2]>,
+    model_edges: Vec<[[f64; 2]; 2]>,
     /// Where a click would put a point, and whether it snapped.
     pub cursor: Option<([f64; 2], bool)>,
     cursor_anchor: Option<Anchor>,
@@ -88,10 +90,31 @@ pub struct SketchMode {
     editing: Option<(ConstraintId, String)>,
     /// The last click without a tool, for double clicks.
     last_click: Option<(Item, Instant)>,
+    /// Where the hovered dimension's label stands.
+    hovered_label: Option<[f64; 2]>,
+    /// The pointer in the plane, unsnapped, and how near snaps.
+    pointer: Option<[f64; 2]>,
+    reach: f64,
     /// What can still move in what is shown.
     pub moving: BTreeSet<EntityId>,
-    /// A point being dragged, and the sketch before the drag.
-    drag: Option<(EntityId, Sketch)>,
+    drag: Option<Drag>,
+}
+
+/// A press on a point or a dimension's label, which drags it once the
+/// pointer moves.
+struct Drag {
+    what: Dragged,
+    /// The sketch before the drag.
+    start: Sketch,
+    /// Where the press was, and whether the pointer has left it.
+    from: [f64; 2],
+    moved: bool,
+}
+
+enum Dragged {
+    Point(EntityId),
+    /// A label, held at `grab` from the pointer.
+    Label { constraint: ConstraintId, grab: [f64; 2] },
 }
 
 impl SketchMode {
@@ -107,12 +130,16 @@ impl SketchMode {
             base_moving: BTreeSet::new(),
             shown: None,
             model_points: Vec::new(),
+            model_edges: Vec::new(),
             cursor: None,
             cursor_anchor: None,
             hovered: None,
             selected: Vec::new(),
             editing: None,
             last_click: None,
+            hovered_label: None,
+            pointer: None,
+            reach: 0.0,
             moving: BTreeSet::new(),
             drag: None,
         };
@@ -165,20 +192,31 @@ impl SketchMode {
 
     /// The cursor at `at` in the sketch's plane, `None` off the viewport;
     /// `reach` is how near a point or curve snaps, and `mark` the constraint
-    /// whose mark is under it. True when what is shown changed.
-    pub fn hover(&mut self, at: Option<[f64; 2]>, reach: f64, mark: Option<ConstraintId>) -> bool {
+    /// whose mark is under it, with where its label stands if it is a
+    /// dimension. True when what is shown changed.
+    pub fn hover(&mut self, at: Option<[f64; 2]>, reach: f64, mark: Option<(ConstraintId, Option<[f64; 2]>)>) -> bool {
         let before = (self.cursor, self.hovered);
+        self.pointer = at;
+        self.reach = reach;
+        self.hovered_label = mark.and_then(|(_, place)| place);
+        let mark = mark.map(|(id, _)| id);
         match at {
             Some(at) => {
                 let mut anchor = self.base.anchor(at, reach, &[]);
                 self.hovered = (mark.map(Item::Constraint)).or(self.base.nearest(at, reach, &[]).map(Item::Entity));
-                // A vertex of the model before a curve of the sketch.
+                // A point of the model before a curve of the sketch, an edge of it after.
+                let distance = |p: &[f64; 2]| (p[0] - at[0]).hypot(p[1] - at[1]);
+                let nearest = |points: &mut dyn Iterator<Item = [f64; 2]>| {
+                    points.filter(|p| distance(p) <= reach).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                };
                 if !matches!(anchor, Anchor::Point(_))
-                    && let Some(&vertex) = (self.model_points.iter())
-                        .filter(|p| (p[0] - at[0]).hypot(p[1] - at[1]) <= reach)
-                        .min_by(|a, b| (a[0] - at[0]).hypot(a[1] - at[1]).total_cmp(&(b[0] - at[0]).hypot(b[1] - at[1])))
+                    && let Some(vertex) = nearest(&mut self.model_points.iter().copied())
                 {
                     anchor = Anchor::Free(vertex);
+                } else if anchor == Anchor::Free(at)
+                    && let Some(on) = nearest(&mut self.model_edges.iter().map(|&[a, b]| closest_on_segment(a, b, at)))
+                {
+                    anchor = Anchor::Free(on);
                 }
                 let snapped = !matches!(anchor, Anchor::Free(p) if p == at);
                 self.cursor = Some((self.base.anchor_at(anchor).unwrap_or(at), snapped));
@@ -263,37 +301,62 @@ impl SketchMode {
         Some(sketch)
     }
 
-    /// Starts dragging the hovered point, without a tool; false when no
-    /// point is hovered.
+    /// A press without a tool on the hovered point or dimension label,
+    /// which drags it once the pointer moves; false when neither is hovered.
     pub fn start_drag(&mut self) -> bool {
-        match self.hovered {
-            Some(Item::Entity(id)) if self.tool.is_none() && id != Sketch::ORIGIN && self.base.point(id).is_some() => {
-                self.drag = Some((id, self.base.clone()));
-                true
-            }
-            _ => false,
-        }
+        let Some(from) = self.pointer.filter(|_| self.tool.is_none()) else { return false };
+        let what = match self.hovered {
+            Some(Item::Entity(id)) if id != Sketch::ORIGIN && self.base.point(id).is_some() => Dragged::Point(id),
+            Some(Item::Constraint(constraint)) => match self.hovered_label {
+                Some(place) => Dragged::Label { constraint, grab: [place[0] - from[0], place[1] - from[1]] },
+                None => return false,
+            },
+            _ => return false,
+        };
+        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false });
+        true
     }
 
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
 
-    /// The sketch with the dragged point moved toward `at`.
+    /// Whether the drag moves a point, which the features on the sketch follow.
+    pub fn drags_point(&self) -> bool {
+        matches!(self.drag, Some(Drag { what: Dragged::Point(_), .. }))
+    }
+
+    /// Whether the pointer has moved since the press: a press it never left
+    /// is a click.
+    pub fn drag_moved(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.moved)
+    }
+
+    /// The sketch with the dragged point or label moved toward `at`; `None`
+    /// while the pointer stays within half the snap reach of the press.
     pub fn drag_to(&mut self, at: [f64; 2]) -> Option<Sketch> {
-        let (point, start) = self.drag.as_ref()?;
-        let mut sketch = start.clone();
-        if !sketch.drag(*point, at) {
+        let drag = self.drag.as_mut()?;
+        if !drag.moved && (at[0] - drag.from[0]).hypot(at[1] - drag.from[1]) < self.reach * 0.5 {
+            return None;
+        }
+        drag.moved = true;
+        let mut sketch = drag.start.clone();
+        let moved = match drag.what {
+            Dragged::Point(point) => sketch.drag(point, at),
+            Dragged::Label { constraint, grab } => sketch.place_label(constraint, [at[0] + grab[0], at[1] + grab[1]]),
+        };
+        if !moved {
             return None;
         }
         self.shown = Some(sketch.clone());
         Some(sketch)
     }
 
-    /// The model's vertices that lie on the sketch's plane, in its
-    /// coordinates, for points to snap to.
-    pub fn set_model_points(&mut self, points: Vec<[f64; 2]>) {
+    /// What of the model lies on the sketch's plane, in its coordinates,
+    /// for points to snap to: points, then segments of edges.
+    pub fn set_model_snaps(&mut self, points: Vec<[f64; 2]>, edges: Vec<[[f64; 2]; 2]>) {
         self.model_points = points;
+        self.model_edges = edges;
     }
 
     /// Ends a drag; the document then holds the result, or the sketch as it was.
@@ -450,14 +513,17 @@ impl SketchMode {
                 };
                 write!(t, "{}{separator}{step}{separator}{back}", tool.name())
             }
-            None if self.dragging() => write!(t, "Drag the point{separator}Esc cancel"),
+            None if self.drag_moved() => match self.drags_point() {
+                true => write!(t, "Drag the point{separator}Esc cancel"),
+                false => write!(t, "Drag the label{separator}Esc cancel"),
+            },
             None => {
                 if !self.selected.is_empty() {
                     write!(t, "{} selected{separator}X delete{separator}", self.selected.len())?;
                 }
                 write!(
                     t,
-                    "L line{separator}C circle{separator}A arc{separator}R rectangle{separator}D dimension{separator}Shift+C constrain{separator}Click select{separator}Drag a point{separator}Double-click a dimension to type it{separator}Tab or Esc leave"
+                    "L line{separator}C circle{separator}A arc{separator}R rectangle{separator}D dimension{separator}Shift+C constrain{separator}Click select{separator}Drag a point or label{separator}Double-click a dimension to type it{separator}Tab or Esc leave"
                 )
             }
         }
@@ -489,6 +555,17 @@ fn draw(base: &Sketch, tool: SketchTool, anchors: &[Anchor]) -> Option<Sketch> {
         }
     }
     Some(sketch)
+}
+
+/// The point nearest `at` on the segment from `a` to `b`.
+fn closest_on_segment(a: [f64; 2], b: [f64; 2], at: [f64; 2]) -> [f64; 2] {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let length = d[0] * d[0] + d[1] * d[1];
+    if length == 0.0 {
+        return a;
+    }
+    let t = (((at[0] - a[0]) * d[0] + (at[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0);
+    [a[0] + d[0] * t, a[1] + d[1] * t]
 }
 
 /// The end point of the newest line.
@@ -546,13 +623,15 @@ impl App {
         self.refresh_hover();
     }
 
-    /// Gives the sketch being edited the model's vertices on its plane.
+    /// Gives the sketch being edited what of the model lies on its plane:
+    /// vertices, straight edges' middles and edges.
     pub(super) fn refresh_sketch_snaps(&mut self) {
         let Some(mode) = &self.sketching else { return };
         let Some(to_plane) = mode.frame.matrix().inverse() else { return };
         // Points of the model's faces on the plane, within a hundredth of the meshing tolerance.
         let near = self.doc.tolerance() * 0.01;
         let mut points = Vec::new();
+        let mut edges = Vec::new();
         for body in self.doc.tops() {
             let (mesh, placement) = match &body.recipe {
                 Recipe::Solid(solid) => (solid.source.mesh(self.doc.tolerance()), solid.transform.matrix()),
@@ -561,15 +640,24 @@ impl App {
                     None => continue,
                 },
             };
-            for vertex in &mesh.vertices {
-                let local = to_plane.transform_point(placement.transform_point(mesh.points[vertex.point as usize]));
-                if local.z.abs() <= near {
-                    points.push([local.x, local.y]);
+            let on_plane = |point: u32| {
+                let local = to_plane.transform_point(placement.transform_point(mesh.points[point as usize]));
+                (local.z.abs() <= near).then_some([local.x, local.y])
+            };
+            points.extend(mesh.vertices.iter().filter_map(|vertex| on_plane(vertex.point)));
+            for edge in &mesh.edges {
+                let Some(line) = edge.points.iter().map(|&p| on_plane(p)).collect::<Option<Vec<_>>>() else { continue };
+                if let [a, b] = line[..] {
+                    points.push([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                }
+                edges.extend(line.windows(2).map(|w| [w[0], w[1]]));
+                if edge.closed && line.len() > 2 {
+                    edges.push([line[line.len() - 1], line[0]]);
                 }
             }
         }
         if let Some(mode) = &mut self.sketching {
-            mode.set_model_points(points);
+            mode.set_model_snaps(points, edges);
         }
     }
 
@@ -601,6 +689,10 @@ impl App {
         let Some(mode) = &mut self.sketching else { return };
         if mode.dragging() {
             let Some(sketch) = at.and_then(|(at, _)| mode.drag_to(at)) else { return };
+            if !mode.drags_point() {
+                self.redraw.mark(RedrawFlags::OVERLAY);
+                return;
+            }
             let command = mode.command(&mut self.doc, sketch);
             let before = self.doc.mark();
             self.doc.preview(command);
@@ -615,7 +707,8 @@ impl App {
     }
 
     /// A left press on the viewport while sketching: the tool places a
-    /// point, else a point starts a drag or the hovered entity is selected.
+    /// point, else a point or a dimension's label starts a drag, or the
+    /// hovered item is selected.
     pub(super) fn sketch_press(&mut self, toggle: bool) {
         let Some(mode) = &mut self.sketching else { return };
         if !toggle && mode.start_drag() {
@@ -628,14 +721,22 @@ impl App {
         }
     }
 
-    /// The release that ends a drag commits where the point went.
+    /// The release that ends a drag commits where the point or label went;
+    /// after a press that never moved, it is a click.
     pub(super) fn sketch_release(&mut self) {
         let at = self.sketch_cursor(Some(self.cursor));
         let Some(mode) = &mut self.sketching else { return };
         if !mode.dragging() {
             return;
         }
-        let moved = at.and_then(|(at, _)| mode.drag_to(at)).filter(|_| self.doc.previewing());
+        if !mode.drag_moved() {
+            mode.end_drag(&self.doc);
+            mode.click(false, Instant::now());
+            self.redraw.mark(RedrawFlags::OVERLAY);
+            return;
+        }
+        let previewed = !mode.drags_point() || self.doc.previewing();
+        let moved = at.and_then(|(at, _)| mode.drag_to(at)).filter(|_| previewed);
         match moved {
             Some(sketch) => {
                 let command = mode.command(&mut self.doc, sketch);
@@ -649,18 +750,20 @@ impl App {
         self.redraw.mark(RedrawFlags::OVERLAY);
     }
 
-    /// Puts a dragged point back where it was.
+    /// Puts a dragged point or label back where it was.
     pub(super) fn cancel_sketch_drag(&mut self) {
-        if !self.sketching.as_ref().is_some_and(SketchMode::dragging) {
+        let Some(mode) = &self.sketching else { return };
+        if !mode.dragging() {
             return;
         }
         let before = self.doc.mark();
-        if self.doc.cancel() {
+        if mode.drags_point() && self.doc.cancel() {
             self.document_previewed(before);
         }
         if let Some(mode) = &mut self.sketching {
             mode.end_drag(&self.doc);
         }
+        self.redraw.mark(RedrawFlags::OVERLAY);
     }
 
     pub(super) fn sketch_tool(&mut self, tool: SketchTool) {
@@ -683,14 +786,15 @@ impl App {
         }
     }
 
-    /// The constraint whose mark lies under `cursor`.
-    fn sketch_mark(&self, cursor: Option<PhysicalPosition<f64>>) -> Option<ConstraintId> {
+    /// The constraint whose mark lies under `cursor`, with where its label
+    /// stands if it is a dimension.
+    fn sketch_mark(&self, cursor: Option<PhysicalPosition<f64>>) -> Option<(ConstraintId, Option<[f64; 2]>)> {
         let (mode, cursor) = (self.sketching.as_ref()?, cursor?);
         let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;
         let scale = self.ui.scale_factor;
         let marks = sketch_marks(mode.shown(), mode.frame, &self.camera, viewport, scale);
         let pixel = iron_oxide::primitives::Vec2::new(cursor.x as f32, cursor.y as f32);
-        marks.iter().find(|mark| mark.contains(pixel, scale)).map(|mark| mark.constraint)
+        marks.iter().find(|mark| mark.contains(pixel, scale)).map(|mark| (mark.constraint, mark.place()))
     }
 
     /// `D`: dimensions the selection as it measures, and starts typing the value.

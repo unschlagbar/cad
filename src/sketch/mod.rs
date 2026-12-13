@@ -5,10 +5,12 @@
 
 mod draw;
 mod dual;
+mod label;
 mod offer;
 mod solver;
 
 pub use draw::Anchor;
+pub use label::Measured;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
@@ -212,6 +214,8 @@ pub struct Freedom {
 pub struct Sketch {
     entities: BTreeMap<EntityId, Entity>,
     constraints: BTreeMap<ConstraintId, Constraint>,
+    /// Where dimensions' labels were placed, each in its dimension's frame.
+    labels: BTreeMap<ConstraintId, [f64; 2]>,
     next_entity: u32,
     next_constraint: u32,
 }
@@ -230,6 +234,7 @@ impl Sketch {
         Self {
             entities: BTreeMap::from([(Self::ORIGIN, Entity::Point { at: [0.0, 0.0] })]),
             constraints: BTreeMap::new(),
+            labels: BTreeMap::new(),
             next_entity: 1,
             next_constraint: 0,
         }
@@ -242,12 +247,14 @@ impl Sketch {
     pub fn restore(
         entities: Vec<(EntityId, Entity)>,
         constraints: Vec<(ConstraintId, Constraint)>,
+        labels: Vec<(ConstraintId, [f64; 2])>,
         next_entity: u32,
         next_constraint: u32,
     ) -> Result<Self, &'static str> {
         let sketch = Self {
             entities: entities.into_iter().collect(),
             constraints: constraints.into_iter().collect(),
+            labels: labels.into_iter().collect(),
             next_entity,
             next_constraint,
         };
@@ -273,6 +280,10 @@ impl Sketch {
         }
         if !sketch.constraints.values().all(|c| c.fits(&sketch)) {
             return Err("a sketch's constraints");
+        }
+        let dimension = |id| sketch.constraints.get(id).is_some_and(|c: &Constraint| c.value().is_some());
+        if !sketch.labels.iter().all(|(id, at)| dimension(id) && at.iter().all(|x| x.is_finite())) {
+            return Err("a sketch's labels");
         }
         Ok(sketch)
     }
@@ -430,11 +441,13 @@ impl Sketch {
         gone.extend(orphans);
         self.entities.retain(|id, _| !gone.contains(id));
         self.constraints.retain(|_, c| c.entities().iter().all(|e| !gone.contains(e)));
+        self.labels.retain(|id, _| self.constraints.contains_key(id));
     }
 
     /// Removes constraints; what they held keeps its place.
     pub fn unconstrain(&mut self, ids: &[ConstraintId]) {
         self.constraints.retain(|id, _| !ids.contains(id));
+        self.labels.retain(|id, _| !ids.contains(id));
     }
 
     /// The closed regions its curves bound; a piece's tag is its curve's id.

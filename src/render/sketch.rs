@@ -17,7 +17,7 @@ use super::{Display, OrbitCamera};
 use crate::{
     doc::{Document, FeatureId, FeatureKind},
     math::{Mat4, Transform, Vec3},
-    sketch::{Constraint, ConstraintId, Entity, EntityId, Item, Sketch},
+    sketch::{Constraint, ConstraintId, Entity, EntityId, Item, Measured, Sketch},
 };
 
 /// Sketches not being edited.
@@ -45,6 +45,8 @@ const ICON_OFFSET: f32 = 12.0;
 const DIMENSION_OFFSET: f32 = 22.0;
 /// Arrow head length, in logical pixels.
 const ARROW: f32 = 7.0;
+/// Space kept free around a label's text, in logical pixels.
+const GAP: f32 = 3.0;
 
 /// The sketch being edited, as it is to be shown.
 pub struct EditedSketch<'a> {
@@ -76,9 +78,9 @@ pub struct Mark {
 pub enum MarkShape {
     /// A geometric constraint's icon.
     Icon,
-    /// A dimension's label, with its dimension line between two points
-    /// (a length or distance) or its leader from a point (a radius).
-    Label { line: Option<[Vec2<f32>; 2]>, leader: Option<Vec2<f32>> },
+    /// A dimension's label at `place` in the sketch, where it was placed or
+    /// where it stands until it is.
+    Label { measured: Measured, place: [f64; 2] },
 }
 
 impl Mark {
@@ -91,6 +93,14 @@ impl Mark {
         };
         d.x.abs() <= half_width * scale_factor && d.y.abs() <= half_height * scale_factor
     }
+
+    /// Where a dimension's label stands in the sketch.
+    pub fn place(&self) -> Option<[f64; 2]> {
+        match self.shape {
+            MarkShape::Icon => None,
+            MarkShape::Label { place, .. } => Some(place),
+        }
+    }
 }
 
 /// The marks of `sketch`'s constraints on screen. Icons on one entity stand
@@ -100,15 +110,34 @@ pub fn marks(sketch: &Sketch, frame: Transform, camera: &OrbitCamera, viewport: 
     let mut rows: Vec<(EntityId, usize)> = Vec::new();
     let mut marks = Vec::new();
     for (id, constraint) in sketch.constraints() {
-        let mark = match constraint.value() {
+        let mark = match sketch.measured(constraint) {
             None => icon_at(sketch, &projection, constraint, &mut rows, scale_factor),
-            Some(_) => label_at(sketch, &projection, constraint, scale_factor),
+            Some(measured) => {
+                let place = sketch.label(id).unwrap_or_else(|| default_place(&projection, measured, scale_factor));
+                projection.point(place).map(|at| (at, MarkShape::Label { measured, place }))
+            }
         };
         if let Some((at, shape)) = mark {
             marks.push(Mark { constraint: id, at, shape });
         }
     }
     marks
+}
+
+/// Where a label stands until it is placed: beside a span on its left, off
+/// a curve, or inside an angle.
+fn default_place(projection: &Projection, measured: Measured, scale_factor: f32) -> [f64; 2] {
+    let pixel = |at: [f64; 2]| projection.millimetres_per_pixel(at) * scale_factor as f64;
+    let toward = |from: [f64; 2], angle: f64, distance: f64| [from[0] + angle.cos() * distance, from[1] + angle.sin() * distance];
+    match measured {
+        Measured::Span(a, b) => {
+            let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            let left = (b[1] - a[1]).atan2(b[0] - a[0]) + TAU / 4.0;
+            toward(middle, left, DIMENSION_OFFSET as f64 * pixel(middle))
+        }
+        Measured::Curve { center, radius } => toward(center, TAU / 8.0, radius + 30.0 * pixel(center)),
+        Measured::Angle { at, from, sweep, reach } => toward(at, from + sweep / 2.0, reach.max(40.0 * pixel(at))),
+    }
 }
 
 /// Where an entity shows on screen: a point itself, a line's middle, the
@@ -143,7 +172,6 @@ fn icon_at(
     let host = (entities.iter().copied())
         .find(|&e| !matches!(sketch.entity(e), Some(Entity::Point { .. })))
         .unwrap_or(entities[0]);
-    let at = anchor(sketch, projection, host)?;
     let slot = match rows.iter_mut().find(|(e, _)| *e == host) {
         Some((_, count)) => {
             *count += 1;
@@ -154,49 +182,20 @@ fn icon_at(
             0
         }
     };
+    // Beside a line on its right, across from where its length's label stands.
+    if let Some(&Entity::Line { start, end }) = sketch.entity(host) {
+        let (a, b) = (sketch.point(start)?, sketch.point(end)?);
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-12);
+        let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let off = ICON_OFFSET as f64 * scale_factor as f64 * projection.millimetres_per_pixel(middle) / length;
+        let at = projection.point([middle[0] + (b[1] - a[1]) * off, middle[1] - (b[0] - a[0]) * off])?;
+        let along = projection.point(b)? - projection.point(a)?;
+        let along = along * (1.0 / along.len().max(1e-3));
+        return Some((at + along * (slot as f32 * ICON_STEP * scale_factor), MarkShape::Icon));
+    }
+    let at = anchor(sketch, projection, host)?;
     let offset = Vec2::new(ICON_OFFSET + slot as f32 * ICON_STEP, -ICON_OFFSET) * scale_factor;
     Some((at + offset, MarkShape::Icon))
-}
-
-fn label_at(sketch: &Sketch, projection: &Projection, constraint: &Constraint, scale_factor: f32) -> Option<(Vec2<f32>, MarkShape)> {
-    let point = |id| projection.point(sketch.point(id)?);
-    let ends = |line| match *sketch.entity(line)? {
-        Entity::Line { start, end } => Some((point(start)?, point(end)?)),
-        _ => None,
-    };
-    // A dimension line beside `a` to `b`, standing off to its left on screen.
-    let beside = |a: Vec2<f32>, b: Vec2<f32>| {
-        let along = b - a;
-        let length = (along.x * along.x + along.y * along.y).sqrt().max(1e-3);
-        let off = Vec2::new(along.y, -along.x) * (DIMENSION_OFFSET * scale_factor / length);
-        let line = [a + off, b + off];
-        ((line[0] + line[1]) * 0.5, MarkShape::Label { line: Some(line), leader: None })
-    };
-    Some(match *constraint {
-        Constraint::Length { line, .. } => {
-            let (a, b) = ends(line)?;
-            beside(a, b)
-        }
-        Constraint::Distance { a, b, .. } => beside(point(a)?, point(b)?),
-        Constraint::LineDistance { point: p, line, .. } => {
-            let (Some(Entity::Line { start, end }), Some(q)) = (sketch.entity(line), sketch.point(p)) else { return None };
-            let (a, b) = (sketch.point(*start)?, sketch.point(*end)?);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let t = ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]);
-            let foot = projection.point([a[0] + d[0] * t, a[1] + d[1] * t])?;
-            beside(foot, projection.point(q)?)
-        }
-        Constraint::Radius { curve, .. } | Constraint::Diameter { curve, .. } => {
-            let on = anchor(sketch, projection, curve)?;
-            let at = on + Vec2::new(1.0, -1.0) * (DIMENSION_OFFSET * scale_factor);
-            (at, MarkShape::Label { line: None, leader: Some(on) })
-        }
-        Constraint::Angle { a, b, .. } => {
-            let (p, q) = (anchor(sketch, projection, a)?, anchor(sketch, projection, b)?);
-            ((p + q) * 0.5, MarkShape::Label { line: None, leader: None })
-        }
-        _ => return None,
-    })
 }
 
 #[derive(Default)]
@@ -271,16 +270,7 @@ impl SketchOverlay {
             let Some(constraint) = sketch.constraint(mark.constraint) else { continue };
             match mark.shape {
                 MarkShape::Icon => icon(overlay, constraint, mark.at, color, scale_factor),
-                MarkShape::Label { line, leader } => {
-                    let thin = Stroke::solid(color, 1.0);
-                    if let Some([a, b]) = line {
-                        let middle = (a + b) * 0.5;
-                        overlay.arrow(middle, a, ARROW, thin);
-                        overlay.arrow(middle, b, ARROW, thin);
-                    }
-                    if let Some(from) = leader {
-                        overlay.line(from, mark.at, Stroke::dashed(color, 1.0, 3.0, 2.0));
-                    }
+                MarkShape::Label { measured, place } => {
                     self.text.clear();
                     match edited.editing {
                         Some((id, typed)) if id == mark.constraint => {
@@ -299,6 +289,9 @@ impl SketchOverlay {
                         _ => color,
                     };
                     overlay.text(text, &self.text, mark.at);
+                    let gap = text.layout.size * 0.5 + Vec2::new(GAP, GAP) * scale_factor;
+                    let diameter = matches!(constraint, Constraint::Diameter { .. });
+                    self.dimension(overlay, &projection, measured, place, mark.at, gap, diameter, Stroke::solid(color, 1.0));
                     label += 1;
                 }
             }
@@ -308,6 +301,83 @@ impl SketchOverlay {
         {
             let color = if snapped { HOVERED } else { FREE };
             overlay.arc(p, SNAP * scale_factor, 0.0, TAU as f32, Stroke::solid(color, 1.0));
+        }
+    }
+
+    /// A dimension's lines around its label at `label`, leaving the box
+    /// `gap` (half its size) around the label free; a diameter's line
+    /// runs across the whole curve.
+    #[allow(clippy::too_many_arguments)]
+    fn dimension(
+        &mut self,
+        overlay: &mut Overlay,
+        projection: &Projection,
+        measured: Measured,
+        place: [f64; 2],
+        label: Vec2<f32>,
+        gap: Vec2<f32>,
+        diameter: bool,
+        stroke: Stroke,
+    ) {
+        let thin = Stroke::solid(stroke.color, 0.75);
+        let shifted = |p: [f64; 2], d: [f64; 2], by: f64| [p[0] + d[0] * by, p[1] + d[1] * by];
+        match measured {
+            Measured::Span(a, b) => {
+                let length = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-12);
+                let left = [(a[1] - b[1]) / length, (b[0] - a[0]) / length];
+                let across = (place[0] - a[0]) * left[0] + (place[1] - a[1]) * left[1];
+                let ends = [a, b].map(|p| (projection.point(p), projection.point(shifted(p, left, across))));
+                let [(Some(a), Some(a2)), (Some(b), Some(b2))] = ends else { return };
+                overlay.line(a, a2, thin);
+                overlay.line(b, b2, thin);
+                arrows_around(overlay, a2, b2, label, gap, stroke);
+            }
+            Measured::Curve { center, radius } => {
+                let d = [place[0] - center[0], place[1] - center[1]];
+                let length = d[0].hypot(d[1]);
+                let d = if length > 0.0 { [d[0] / length, d[1] / length] } else { [1.0, 0.0] };
+                let (Some(c), Some(near), Some(far)) =
+                    (projection.point(center), projection.point(shifted(center, d, radius)), projection.point(shifted(center, d, -radius)))
+                else {
+                    return;
+                };
+                overlay.arrow(c, near, ARROW, stroke);
+                if length > radius {
+                    leader(overlay, near, label, gap, stroke);
+                }
+                if diameter {
+                    overlay.arrow(c, far, ARROW, stroke);
+                }
+            }
+            Measured::Angle { at, from, sweep, .. } => {
+                let radius = (place[0] - at[0]).hypot(place[1] - at[1]);
+                self.points.clear();
+                let count = ((CIRCLE_SEGMENTS as f64 * sweep / TAU).ceil() as usize).max(2);
+                for i in 0..=count {
+                    let angle = from + sweep * i as f64 / count as f64;
+                    match projection.point(on_circle(at, radius, angle)) {
+                        Some(p) => self.points.push(p),
+                        None => return,
+                    }
+                }
+                // The arc in runs outside the label's box, arrows at its ends.
+                let outside = |p: Vec2<f32>| (p.x - label.x).abs() > gap.x || (p.y - label.y).abs() > gap.y;
+                let mut run = 0;
+                for i in 1..=self.points.len() {
+                    if i == self.points.len() || !outside(self.points[i]) {
+                        if i - run >= 2 {
+                            overlay.polyline(&self.points[run..i], stroke);
+                        }
+                        run = i + 1;
+                    }
+                }
+                let last = self.points.len() - 1;
+                for (end, next) in [(0, 1), (last, last - 1)] {
+                    if outside(self.points[end]) && outside(self.points[next]) {
+                        overlay.arrow(self.points[next], self.points[end], ARROW, stroke);
+                    }
+                }
+            }
         }
     }
 
@@ -342,6 +412,54 @@ impl SketchOverlay {
             }
         }
         overlay.polyline(&self.points, stroke);
+    }
+}
+
+/// How far from `center` toward `d` a line leaves the box `gap` (half its
+/// size) around it.
+fn box_exit(d: Vec2<f32>, gap: Vec2<f32>) -> f32 {
+    let x = if d.x != 0.0 { gap.x / d.x.abs() } else { f32::INFINITY };
+    let y = if d.y != 0.0 { gap.y / d.y.abs() } else { f32::INFINITY };
+    x.min(y)
+}
+
+/// A dimension line from `a` to `b` with arrows at both ends, broken around
+/// the label's box; a label past an end gets a line out to it.
+fn arrows_around(overlay: &mut Overlay, a: Vec2<f32>, b: Vec2<f32>, label: Vec2<f32>, gap: Vec2<f32>, stroke: Stroke) {
+    let along = b - a;
+    let length = along.len();
+    if length < 1.0 {
+        return;
+    }
+    let d = along * (1.0 / length);
+    let t = (label.x - a.x) * d.x + (label.y - a.y) * d.y;
+    let g = box_exit(d, gap);
+    if t - g > 0.0 && t + g < length {
+        overlay.arrow(a + d * (t - g), a, ARROW, stroke);
+        overlay.arrow(a + d * (t + g), b, ARROW, stroke);
+        return;
+    }
+    let middle = (a + b) * 0.5;
+    overlay.arrow(middle, a, ARROW, stroke);
+    overlay.arrow(middle, b, ARROW, stroke);
+    if t + g < 0.0 {
+        overlay.line(a, a + d * (t + g), stroke);
+    } else if t - g > length {
+        overlay.line(b, a + d * (t - g), stroke);
+    }
+}
+
+/// A line from `from` to the edge of the label's box.
+fn leader(overlay: &mut Overlay, from: Vec2<f32>, label: Vec2<f32>, gap: Vec2<f32>, stroke: Stroke) {
+    let to = label - from;
+    let length = to.len();
+    if length < 1.0 {
+        return;
+    }
+    let d = to * (1.0 / length);
+    let reach = length - box_exit(d, gap);
+    if reach > 0.0 {
+        overlay.line(from, from + d * reach, stroke);
     }
 }
 
@@ -424,6 +542,16 @@ impl<'a> Projection<'a> {
     }
 
     fn point(&self, [x, y]: [f64; 2]) -> Option<Vec2<f32>> {
-        self.camera.project(self.viewport, self.frame.transform_point(Vec3::new(x, y, 0.0)))
+        self.camera.project(self.viewport, self.world([x, y]))
+    }
+
+    fn world(&self, [x, y]: [f64; 2]) -> Vec3 {
+        self.frame.transform_point(Vec3::new(x, y, 0.0))
+    }
+
+    /// How long a physical pixel is at `at`, in the sketch's millimetres
+    /// (its frame is rigid).
+    fn millimetres_per_pixel(&self, at: [f64; 2]) -> f64 {
+        self.camera.world_per_pixel(self.viewport.extent.height, self.world(at))
     }
 }

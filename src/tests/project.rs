@@ -44,7 +44,8 @@ fn project() -> Document {
     let [a, b] = [[0.1, 0.0], [0.3, 0.0]].map(|p| sketch.add_point(p));
     let line = sketch.add_line(a, b).unwrap();
     sketch.constrain(Constraint::Horizontal(line)).unwrap();
-    sketch.constrain(Constraint::Length { line, value: 0.25 }).unwrap();
+    let length = sketch.constrain(Constraint::Length { line, value: 0.25 }).unwrap();
+    assert!(sketch.place_label(length, [0.2, 0.3]));
     let circle = sketch.add_circle(Sketch::ORIGIN, 0.1).unwrap();
     sketch.constrain(Constraint::Tangent { a: line, b: circle, inside: false }).unwrap();
     let ring = sketch.add_point([0.6, 0.6]);

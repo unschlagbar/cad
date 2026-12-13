@@ -394,3 +394,28 @@ fn a_dimension_measures_the_selection_as_it_is() {
     assert_eq!(sketch.point(end), before.point(end));
     assert_eq!(sketch.dimension(&[circle, line, end]), None);
 }
+
+#[test]
+fn a_label_follows_what_its_dimension_measures_and_goes_with_it() {
+    let mut sketch = Sketch::new();
+    let (line, p, q) = line(&mut sketch, [0.0, 0.0], [2.0, 0.0]);
+    let length = sketch.constrain(Constraint::Length { line, value: 2.0 }).unwrap();
+    assert_eq!(sketch.label(length), None);
+    assert!(sketch.place_label(length, [1.5, 0.5]));
+    let at = sketch.label(length).unwrap();
+    assert!((at[0] - 1.5).abs() < 1e-12 && (at[1] - 0.5).abs() < 1e-12, "{at:?}");
+    // The line turned a quarter and moved: the label turns and moves with it.
+    let mut moved = sketch.clone();
+    assert!(moved.drag(q, [0.0, 2.0]));
+    let [a, b] = [p, q].map(|id| moved.point(id).unwrap());
+    let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    let along = [(b[0] - a[0]) / 2.0, (b[1] - a[1]) / 2.0];
+    let at = moved.label(length).unwrap();
+    let expected = [middle[0] + along[0] * 0.5 - along[1] * 0.5, middle[1] + along[1] * 0.5 + along[0] * 0.5];
+    assert!((at[0] - expected[0]).hypot(at[1] - expected[1]) < 1e-9, "{at:?} {expected:?}");
+    // A geometric constraint has no label, and removing the dimension takes its label.
+    let level = sketch.constrain(Constraint::Horizontal(line)).unwrap();
+    assert!(!sketch.place_label(level, [0.0, 1.0]));
+    sketch.unconstrain(&[length]);
+    assert_eq!(sketch.placed_labels().count(), 0);
+}

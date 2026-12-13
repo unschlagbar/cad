@@ -7,7 +7,7 @@
 //! Counts and string lengths are u32 prefixes. Reading checks what a
 //! damaged file could break: numbers, indices and sketches. Version 1 held
 //! bodies (solids and booleans of them); it is read as the features that
-//! make them.
+//! make them; version 2 sketches have no placed labels.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -28,7 +28,7 @@ use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Sketch};
 
 pub const EXTENSION: &str = "cad";
 const MAGIC: [u8; 8] = *b"cad\0proj";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Whether `path` names a project file, by its extension.
 pub fn is_project(path: &std::path::Path) -> bool {
@@ -178,7 +178,8 @@ fn op_tag(op: Op) -> u8 {
 
 /// A sketch: its next ids, its entities, then its constraints, each with
 /// its id; a constraint as a tag, its entities, its value if it is a
-/// dimension, and whether a tangent is inside.
+/// dimension, and whether a tangent is inside; then the placed labels,
+/// each its dimension's id and its place in the dimension's frame.
 fn put_sketch(w: &mut Vec<u8>, sketch: &Sketch) {
     let (next_entity, next_constraint) = sketch.next_ids();
     put(w, [next_entity, next_constraint]);
@@ -219,6 +220,12 @@ fn put_sketch(w: &mut Vec<u8>, sketch: &Sketch) {
             put(w, u8::from(*inside));
         }
     }
+    let labels: Vec<_> = sketch.placed_labels().collect();
+    put(w, labels.len() as u32);
+    for (id, at) in labels {
+        put(w, id.0);
+        put(w, at);
+    }
 }
 
 fn constraint_tag(constraint: &Constraint) -> u8 {
@@ -252,7 +259,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
         return Err(broken("not a project file"));
     }
     let version: u32 = get(r)?;
-    if version != 1 && version != VERSION {
+    if !(1..=VERSION).contains(&version) {
         return Err(broken(&format!("version {version}, this program reads up to {VERSION}")));
     }
     let tolerance: f64 = get(r)?;
@@ -279,7 +286,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
             let mut features = Vec::new();
             for _ in 0..count {
                 let id = FeatureId(get(r)?);
-                features.push(Feature { id, kind: get_feature(r, &imports)? });
+                features.push(Feature { id, kind: get_feature(r, &imports, version)? });
             }
             (features, get::<u32>(r)? as usize)
         }
@@ -291,7 +298,8 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
     Ok(doc)
 }
 
-fn get_feature(r: &mut Cursor<&[u8]>, imports: &[Source]) -> Result<FeatureKind, Error> {
+/// A feature of a file of `version`: before 3, sketches have no labels.
+fn get_feature(r: &mut Cursor<&[u8]>, imports: &[Source], version: u32) -> Result<FeatureKind, Error> {
     Ok(match get::<u8>(r)? {
         0 => FeatureKind::Solid(Solid { source: get_source(r, imports)?, transform: get_transform(r)? }),
         1 => {
@@ -311,7 +319,7 @@ fn get_feature(r: &mut Cursor<&[u8]>, imports: &[Source]) -> Result<FeatureKind,
                 }
                 _ => return Err(broken("a sketch's plane")),
             };
-            FeatureKind::Sketch(SketchFeature { plane, sketch: get_sketch(r)? })
+            FeatureKind::Sketch(SketchFeature { plane, sketch: get_sketch(r, version)? })
         }
         2 => {
             let sketch = FeatureId(get(r)?);
@@ -390,7 +398,7 @@ fn get_op(r: &mut Cursor<&[u8]>) -> Result<Op, Error> {
     }
 }
 
-fn get_sketch(r: &mut Cursor<&[u8]>) -> Result<Sketch, Error> {
+fn get_sketch(r: &mut Cursor<&[u8]>, version: u32) -> Result<Sketch, Error> {
     let [next_entity, next_constraint] = get::<[u32; 2]>(r)?;
     let count: u32 = get(r)?;
     let mut entities = Vec::new();
@@ -417,7 +425,13 @@ fn get_sketch(r: &mut Cursor<&[u8]>) -> Result<Sketch, Error> {
         let id = ConstraintId(get(r)?);
         constraints.push((id, get_constraint(r)?));
     }
-    Sketch::restore(entities, constraints, next_entity, next_constraint).map_err(broken)
+    let mut labels = Vec::new();
+    if version >= 3 {
+        for _ in 0..get::<u32>(r)? {
+            labels.push((ConstraintId(get(r)?), get::<[f64; 2]>(r)?));
+        }
+    }
+    Sketch::restore(entities, constraints, labels, next_entity, next_constraint).map_err(broken)
 }
 
 fn get_constraint(r: &mut Cursor<&[u8]>) -> Result<Constraint, Error> {
