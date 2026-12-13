@@ -21,6 +21,7 @@ mod pacing;
 mod predicates;
 mod project;
 mod properties;
+mod region;
 mod render;
 mod selection;
 mod self_intersect;

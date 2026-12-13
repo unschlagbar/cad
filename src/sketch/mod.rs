@@ -7,6 +7,9 @@ mod dual;
 mod solver;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+
+use crate::kernel::region::{self, Curve, Region};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(pub u32);
@@ -345,6 +348,29 @@ impl Sketch {
         gone.extend(orphans);
         self.entities.retain(|id, _| !gone.contains(id));
         self.constraints.retain(|_, c| c.entities().iter().all(|e| !gone.contains(e)));
+    }
+
+    /// The closed regions its curves bound; a piece's tag is its curve's id.
+    pub fn profiles(&self) -> Vec<Region> {
+        let curves: Vec<(u32, Curve)> = self.entities.keys().filter_map(|&id| Some((id.0, self.curve(id)?))).collect();
+        region::regions(&curves)
+    }
+
+    /// A line, circle or arc at its current position.
+    fn curve(&self, id: EntityId) -> Option<Curve> {
+        match *self.entities.get(&id)? {
+            Entity::Point { .. } => None,
+            Entity::Line { start, end } => Some(Curve::Line { from: self.point(start)?, to: self.point(end)? }),
+            Entity::Circle { center, radius } => Some(Curve::Circle { center: self.point(center)?, radius }),
+            Entity::Arc { center, start, end } => {
+                let [c, s, e] = [center, start, end].map(|p| self.point(p));
+                let (c, s, e) = (c?, s?, e?);
+                let from = (s[1] - c[1]).atan2(s[0] - c[0]);
+                let sweep = ((e[1] - c[1]).atan2(e[0] - c[0]) - from).rem_euclid(TAU);
+                let radius = self.radius(id)?;
+                (sweep > 0.0).then_some(Curve::Arc { center: c, radius, start: from, sweep })
+            }
+        }
     }
 
     /// What can still move, at the current positions.

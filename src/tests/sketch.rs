@@ -231,3 +231,36 @@ fn a_large_sketch_solves_a_drag_quickly() {
         [c[0] + 10.0, c[1]]
     }));
 }
+
+#[test]
+fn profiles_follow_the_solved_curves() {
+    let mut sketch = Sketch::new();
+    let r = rectangle(&mut sketch, [0.0, 0.0], [10.0, 6.0]);
+    let center = sketch.add_point([4.0, 3.0]);
+    let hole = sketch.add_circle(center, 1.0).unwrap();
+    // A lone arc touching nothing bounds nothing.
+    let [c, s, e] = [[20.0, 0.0], [21.0, 0.0], [20.0, 1.0]].map(|p| sketch.add_point(p));
+    sketch.add_arc(c, s, e).unwrap();
+    let length = sketch.constrain(Constraint::Length { line: r.sides[0], value: 10.0 }).unwrap();
+    let profiles = sketch.profiles();
+    assert_eq!(profiles.len(), 2);
+    let plate = profiles.iter().find(|p| p.holes.len() == 1).unwrap();
+    let mut tags: Vec<u32> = r.sides.iter().map(|s| s.0).collect();
+    tags.push(hole.0);
+    assert_eq!(plate.tags(), tags);
+    assert!((plate.area() - (60.0 - std::f64::consts::PI)).abs() < 1e-9);
+    sketch.set_value(length, 20.0).unwrap();
+    let grown = sketch.profiles().into_iter().find(|p| p.holes.len() == 1).unwrap();
+    assert!((grown.area() - (120.0 - std::f64::consts::PI)).abs() < 1e-6);
+}
+
+#[test]
+fn an_arc_closes_a_profile() {
+    let mut sketch = Sketch::new();
+    // A D shape: a line from (0, -2) to (0, 2) and the arc around the origin back.
+    let (_, top, bottom) = line(&mut sketch, [0.0, 2.0], [0.0, -2.0]);
+    sketch.add_arc(Sketch::ORIGIN, bottom, top).unwrap();
+    let profiles = sketch.profiles();
+    assert_eq!(profiles.len(), 1);
+    assert!((profiles[0].area() - 2.0 * std::f64::consts::PI).abs() < 1e-9);
+}
