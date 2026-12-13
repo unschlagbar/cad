@@ -76,18 +76,19 @@ Grouped by subject. The order of work is Section 4.
 
 Each sub-step ends with its tests in `src/tests/` (`sketch.rs` for the model, `sketching.rs` for the mode without a window, `render.rs` for marks and overlays), a debug run without validation warnings after render changes, CLAUDE.md updated, and one commit. Sub-steps marked **(exit)** come first.
 
-1. **The user's tryout** (S). The user uses sketch mode as it is and lists what feels wrong; those fixes come first. Nothing is added here beyond the list.
-2. **Selecting** (S) **(exit)**: box select, select all, the hovered constraint's entities highlighted, the sketch's status (fully defined, or the degrees of freedom left) in the status line.
-3. **Dragging** (S) **(exit)**: lines by their middle, circles and arcs by the rim, the whole selection; each a preview while it runs and one step at the release, as a point's drag.
-4. **Construction geometry** (S) **(exit)**: the flag, `Q`, dashed drawing, left out of regions; project file version 5.
-5. **Snapping and inference** (S) **(exit)**: midpoints, centres, quadrants; tangent and midpoint inferred.
-6. **More drawing** (M) **(exit, then the rest)**: centre rectangle, point, tangent arc in the line chain; then three-point arc, slot, polygon.
-7. **Dimensions** (M) **(exit, then the rest)**: horizontal and vertical distance; then point, line and circle to a circle's rim, angle to the axes, arc length; driven dimensions; dimensions to references checked.
-8. **Trim and fillet** (M) **(exit)**: trim, then extend, then the sketch fillet.
-9. **Model edges as geometry** (S) **(exit)**: a reference turned into a sketch curve constrained onto it; then projected edges off the plane.
-10. **Regions** (S) **(exit)**: tinted while sketching, picked by a click inside; this is `PLAN_M3.md` step 6.1, done here.
-11. **Copy, offset, mirror, patterns** (M): copy, paste, duplicate; offset of a chain; mirror; linear and circular patterns.
-12. **Planes and visibility** (S): offset planes as features; hiding sketches outside sketch mode.
-13. **Solver at scale** (M): clusters, sparse dependence, the bench's sketch drag against the budget.
+1. **Toolbar and command search** (M) (decided by the user, December 13, 2026: the keys are hard to remember, so the tools need UI). A toolbar along the top edge of the viewport, floating over it like the adjust panel: icon buttons whose set follows the mode (the scene: sketch, add, hole, difference, union, intersection, import, export; sketch mode: line, circle, arc, rectangle, then dimension and constrain, then finish), each with a tooltip of its name and key, the running tool lit, and a button that cannot act now dimmed. The buttons run the same `Action`s as the keys, so one list names each command, its icon and its key, and both the toolbar and the search read it. Command search (W8, moved here from `PLAN_M3.md` step 7.6): `F3` opens a field over the viewport; typing filters every command of the current mode by name, each row shows its key, Enter or a click runs it. Tests: every toolbar button and search row runs its action; the toolbar follows the mode; a disabled command is not run.
+2. **The user's tryout** (S). The user uses sketch mode with the toolbar and lists what feels wrong; those fixes come next. Nothing is added here beyond the list.
+3. **Selecting** (S) **(exit)**: box select, select all, the hovered constraint's entities highlighted, the sketch's status (fully defined, or the degrees of freedom left) in the status line.
+4. **Dragging** (S) **(exit)**: lines by their middle, circles and arcs by the rim, the whole selection; each a preview while it runs and one step at the release, as a point's drag.
+5. **Construction geometry** (S) **(exit)**: the flag, `Q`, dashed drawing, left out of regions; project file version 5.
+6. **Snapping and inference** (S) **(exit)**: midpoints, centres, quadrants; tangent and midpoint inferred.
+7. **More drawing** (M) **(exit, then the rest)**: centre rectangle, point, tangent arc in the line chain; then three-point arc, slot, polygon.
+8. **Dimensions** (M) **(exit, then the rest)**: horizontal and vertical distance; then point, line and circle to a circle's rim, angle to the axes, arc length; driven dimensions; dimensions to references checked.
+9. **Trim and fillet** (M) **(exit)**: trim, then extend, then the sketch fillet.
+10. **Model edges as geometry** (S) **(exit)**: a reference turned into a sketch curve constrained onto it; then projected edges off the plane.
+11. **Regions** (S) **(exit)**: tinted while sketching, picked by a click inside; this is `PLAN_M3.md` step 6.1, done here.
+12. **Copy, offset, mirror, patterns** (M): copy, paste, duplicate; offset of a chain; mirror; linear and circular patterns.
+13. **Planes and visibility** (S): offset planes as features; hiding sketches outside sketch mode.
+14. **Solver at scale** (M): clusters, sparse dependence, the bench's sketch drag against the budget.
 
-After step 10 the sketch has everything the servo mount needs, and `PLAN_M3.md` goes on with step 6 (the extrude and revolve tools) while steps 11 to 13 may follow in parallel or after the exit.
+After step 11 the sketch has everything the servo mount needs, and `PLAN_M3.md` goes on with step 6 (the extrude and revolve tools) while steps 12 to 14 may follow in parallel or after the exit.
