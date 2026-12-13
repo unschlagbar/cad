@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Where things stand
 
 - `PLAN_EN.md`: the overall plan (goals, budgets, interaction, requirements, kernel, milestones).
-- `PLAN_M3.md`: the milestone after M2 (sketches, extrude, revolve, feature list), a draft whose decisions are all proposed until the user confirms them. Its step 1 (the sketch and its solver) has started while M2 waits for the user's exit test.
+- `PLAN_M3.md`: the milestone being worked on (sketches, extrude, revolve, feature list). Its decisions are confirmed except those marked proposed. Work follows its steps and sub-steps in order; what comes up on the way goes into the plan first, not straight into code.
 - `PLAN_M2.md`: the current milestone (M2: mesh kernel, import, booleans, STL export). Decisions marked "proposed" there wait for the user's confirmation.
 - `PLAN_M1.md`: the finished milestone M1 (viewport, camera, selection, modal tools), and the visual identity work still being judged (its Section 4). It records the starting point, the decisions already made and the order of the steps. Read it before starting anything. Do not reopen a decision recorded there unless the user asks.
 - `PLAN_M0.md`: the finished UI framework work, with its decisions and measurements. Its decisions still hold.
