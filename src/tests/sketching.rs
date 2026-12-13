@@ -253,3 +253,26 @@ fn a_label_is_dragged_and_a_press_that_stays_is_a_click() {
     assert!(mode.start_drag());
     assert!(!mode.drag_moved());
 }
+
+#[test]
+fn a_point_lines_up_with_the_points_it_is_level_with_or_upright_from() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Circle));
+    click(&mut doc, &mut mode, [2.0, 4.0]);
+    click(&mut doc, &mut mode, [2.5, 4.0]);
+    mode.set_tool(Some(SketchTool::Line));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    // Level with the line's start, upright from the circle's centre: both guides.
+    mode.hover(Some([2.1, 1.1]), REACH, None);
+    let (at, snapped) = mode.cursor.unwrap();
+    assert!(snapped && at == [2.0, 1.0], "{at:?}");
+    assert_eq!(mode.edited().guides, [[2.0, 4.0], [1.0, 1.0]]);
+    // The line drawn there is level, and so constrained.
+    click(&mut doc, &mut mode, [2.1, 1.1]);
+    let sketch = sketch_of(&doc, &mode);
+    assert!(sketch.constraints().any(|(_, c)| matches!(c, Constraint::Horizontal(_))));
+    // Away from every point, no guide.
+    mode.hover(Some([5.0, 7.0]), REACH, None);
+    assert!(mode.edited().guides.is_empty());
+}

@@ -99,6 +99,8 @@ pub struct SketchMode {
     last_click: Option<(Item, Instant)>,
     /// Where the hovered dimension's label stands.
     hovered_label: Option<[f64; 2]>,
+    /// The points the cursor lines up with, each drawn as a guide to it.
+    guides: Vec<[f64; 2]>,
     /// The pointer in the plane, unsnapped, and how near snaps.
     pointer: Option<[f64; 2]>,
     reach: f64,
@@ -148,6 +150,7 @@ impl SketchMode {
             editing: None,
             last_click: None,
             hovered_label: None,
+            guides: Vec::new(),
             pointer: None,
             reach: 0.0,
             moving: BTreeSet::new(),
@@ -228,8 +231,14 @@ impl SketchMode {
         let mark = mark.map(|(id, _)| id);
         match at {
             Some(at) => {
-                let anchor = self.base.anchor(at, reach, &[]);
+                let mut anchor = self.base.anchor(at, reach, &[]);
                 self.hovered = (mark.map(Item::Constraint)).or(self.base.nearest(at, reach, &[]).map(Item::Entity));
+                self.guides.clear();
+                if self.tool.is_some()
+                    && let Anchor::Free(free) = anchor
+                {
+                    anchor = Anchor::Free(self.align(free, reach));
+                }
                 let snapped = !matches!(anchor, Anchor::Free(p) if p == at);
                 self.cursor = Some((self.base.anchor_at(anchor).unwrap_or(at), snapped));
                 self.cursor_anchor = Some(anchor);
@@ -238,6 +247,7 @@ impl SketchMode {
                 self.cursor = None;
                 self.cursor_anchor = None;
                 self.hovered = None;
+                self.guides.clear();
             }
         }
         if self.tool.is_some() {
@@ -245,6 +255,29 @@ impl SketchMode {
             return true;
         }
         (self.cursor, self.hovered) != before
+    }
+
+    /// `at` lined up with the points within `reach` of being level with it
+    /// or upright from it (the sketch's, the model's corners, the points the
+    /// tool placed), the nearest on each axis; those points become guides.
+    fn align(&mut self, at: [f64; 2], reach: f64) -> [f64; 2] {
+        let points: Vec<[f64; 2]> = (self.base.entities())
+            .filter(|&(id, _)| !self.base.is_handle(id))
+            .filter_map(|(id, _)| self.base.point(id))
+            .chain(self.placed.iter().filter_map(|&anchor| self.base.anchor_at(anchor)))
+            .collect();
+        let mut aligned = at;
+        for axis in 0..2 {
+            let nearest = (points.iter())
+                .map(|p| (p, (p[axis] - at[axis]).abs()))
+                .filter(|&(_, d)| d <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((p, _)) = nearest {
+                aligned[axis] = p[axis];
+                self.guides.push(*p);
+            }
+        }
+        aligned
     }
 
     /// Draws the running tool's curve from the placed points to the cursor.
@@ -506,6 +539,7 @@ impl SketchMode {
             cursor: self.cursor.filter(|_| self.tool.is_some()),
             editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_str())),
             conflicts: &self.conflicts,
+            guides: if self.tool.is_some() { &self.guides } else { &[] },
         }
     }
 

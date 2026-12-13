@@ -78,6 +78,8 @@ pub struct EditedSketch<'a> {
     pub editing: Option<(ConstraintId, &'a str)>,
     /// The constraints that do not hold, drawn with their entities in red.
     pub conflicts: &'a [ConstraintId],
+    /// Points the cursor lines up with, each with a guide line to it.
+    pub guides: &'a [[f64; 2]],
 }
 
 /// Where a constraint's mark is drawn, in physical pixels.
@@ -331,6 +333,11 @@ impl SketchOverlay {
         if let Some((at, snapped)) = edited.cursor
             && let Some(p) = projection.point(at)
         {
+            for &guide in edited.guides {
+                if let Some(from) = projection.point(guide) {
+                    overlay.line(from, p, Stroke::dashed(HOVERED, 1.0, 4.0, 3.0));
+                }
+            }
             let color = if snapped { HOVERED } else { FREE };
             overlay.arc(p, SNAP * scale_factor, 0.0, TAU as f32, Stroke::solid(color, 1.0));
         }
