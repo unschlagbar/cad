@@ -207,3 +207,29 @@ fn entry_points_read_only_what_they_use() {
     assert_eq!(input_locations(edge, "nothing"), None);
     assert_eq!(input_locations(b"not spir-v", "vsmain"), None);
 }
+
+#[test]
+fn a_dimension_label_stands_off_its_line_and_icons_sit_beside_it() {
+    use crate::math::Transform;
+    use crate::render::sketch_marks;
+    use crate::sketch::{Constraint, Sketch};
+
+    let mut sketch = Sketch::new();
+    let (p, q) = (sketch.add_point([-1.0, 0.5]), sketch.add_point([1.0, 0.5]));
+    let line = sketch.add_line(p, q).unwrap();
+    let level = sketch.constrain(Constraint::Horizontal(line)).unwrap();
+    let length = sketch.constrain(Constraint::Length { line, value: 2.0 }).unwrap();
+    let camera = OrbitCamera::default();
+    let viewport = viewport();
+    let marks = sketch_marks(&sketch, Transform::IDENTITY, &camera, viewport, 1.0);
+    assert_eq!(marks.len(), 2);
+    let middle = camera.project(viewport, Vec3::new(0.0, 0.5, 0.0)).unwrap();
+    for mark in &marks {
+        let off = (mark.at - middle).len();
+        assert!(off > 4.0 && off < 60.0, "{mark:?} {middle:?}");
+        assert!(mark.contains(mark.at, 1.0));
+    }
+    let label = marks.iter().find(|m| m.constraint == length).unwrap();
+    let icon = marks.iter().find(|m| m.constraint == level).unwrap();
+    assert!(!label.contains(icon.at, 1.0), "the label and the icon overlap");
+}

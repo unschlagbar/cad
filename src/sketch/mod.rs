@@ -5,6 +5,7 @@
 
 mod draw;
 mod dual;
+mod offer;
 mod solver;
 
 pub use draw::Anchor;
@@ -40,6 +41,13 @@ impl Entity {
             Self::Arc { center, start, end } => vec![center, start, end],
         }
     }
+}
+
+/// What can be picked in a sketch: an entity, or a constraint by its mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Item {
+    Entity(EntityId),
+    Constraint(ConstraintId),
 }
 
 /// A constraint on entities. Values are millimetres and radians.
@@ -94,6 +102,30 @@ impl Constraint {
             | LineDistance { point: a, line: b, .. }
             | Angle { a, b, .. } => vec![a, b],
             Symmetric { a, b, axis } => vec![a, b, axis],
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        use Constraint::*;
+        match self {
+            Coincident(..) => "Coincident",
+            PointOnLine(..) => "On line",
+            PointOnCurve(..) => "On curve",
+            Horizontal(_) => "Horizontal",
+            Vertical(_) => "Vertical",
+            Parallel(..) => "Parallel",
+            Perpendicular(..) => "Perpendicular",
+            Tangent { .. } => "Tangent",
+            Concentric(..) => "Concentric",
+            Equal(..) => "Equal",
+            Symmetric { .. } => "Symmetric",
+            Midpoint(..) => "Midpoint",
+            Distance { .. } => "Distance",
+            LineDistance { .. } => "Distance to line",
+            Length { .. } => "Length",
+            Angle { .. } => "Angle",
+            Radius { .. } => "Radius",
+            Diameter { .. } => "Diameter",
         }
     }
 
@@ -398,6 +430,11 @@ impl Sketch {
         gone.extend(orphans);
         self.entities.retain(|id, _| !gone.contains(id));
         self.constraints.retain(|_, c| c.entities().iter().all(|e| !gone.contains(e)));
+    }
+
+    /// Removes constraints; what they held keeps its place.
+    pub fn unconstrain(&mut self, ids: &[ConstraintId]) {
+        self.constraints.retain(|id, _| !ids.contains(id));
     }
 
     /// The closed regions its curves bound; a piece's tag is its curve's id.

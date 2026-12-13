@@ -54,7 +54,7 @@ use annotations::Annotations;
 pub use annotations::ToolGuide;
 use bodies::{Bodies, Part, ScenePush};
 use gizmo::Gizmo;
-pub use sketch::EditedSketch;
+pub use sketch::{EditedSketch, marks as sketch_marks};
 use sketch::SketchOverlay;
 pub use gizmo::Handle;
 use gpu_time::GpuTimer;
@@ -495,7 +495,7 @@ impl Renderer {
                 self.annotations
                     .draw(&mut overlay, camera, viewport, doc, scene.active, display);
                 let edited = scene.sketch.as_ref();
-                (self.sketches).draw(&mut overlay, camera, viewport, doc, edited, ui.scale_factor);
+                (self.sketches).draw(&mut overlay, camera, viewport, doc, display, edited, ui.scale_factor);
                 let gizmo = scene.gizmo.filter(|_| display.gizmo);
                 self.gizmo
                     .draw(&mut overlay, gizmo, camera, viewport, ui.scale_factor);

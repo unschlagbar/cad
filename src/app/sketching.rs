@@ -3,18 +3,31 @@
 //! one undo step; without a tool a click selects and a drag moves a point.
 //! The document holds the sketch; this holds what is drawn toward the cursor.
 
-use std::{collections::BTreeSet, fmt::Write};
+use std::{
+    collections::BTreeSet,
+    fmt::Write,
+    time::{Duration, Instant},
+};
 
-use winit::dpi::PhysicalPosition;
+use iron_oxide::ui::parse_number;
+use winit::{
+    dpi::PhysicalPosition,
+    event::{ElementState, KeyEvent},
+    keyboard::{Key, NamedKey},
+};
 
 use super::{App, redraw::RedrawFlags};
 use crate::{
     doc::{Command, Document, Feature, FeatureId, FeatureKind, Recipe, Selected, SketchFeature, SketchPlane},
     kernel::Element,
     math::{Transform, Vec3, ray_plane},
-    render::{EditedSketch, Renderer},
-    sketch::{Anchor, Entity, EntityId, Sketch},
+    render::{EditedSketch, Renderer, sketch_marks},
+    ui,
+    sketch::{Anchor, Constraint, ConstraintId, Entity, EntityId, Item, Refused, Sketch},
 };
+
+/// Two clicks on one item within this are a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// The drawing tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,8 +81,13 @@ pub struct SketchMode {
     /// Where a click would put a point, and whether it snapped.
     pub cursor: Option<([f64; 2], bool)>,
     cursor_anchor: Option<Anchor>,
-    pub hovered: Option<EntityId>,
-    pub selected: Vec<EntityId>,
+    /// What a click would select: a constraint's mark before an entity.
+    pub hovered: Option<Item>,
+    pub selected: Vec<Item>,
+    /// A dimension whose value is being typed, and the text so far.
+    editing: Option<(ConstraintId, String)>,
+    /// The last click without a tool, for double clicks.
+    last_click: Option<(Item, Instant)>,
     /// What can still move in what is shown.
     pub moving: BTreeSet<EntityId>,
     /// A point being dragged, and the sketch before the drag.
@@ -93,6 +111,8 @@ impl SketchMode {
             cursor_anchor: None,
             hovered: None,
             selected: Vec::new(),
+            editing: None,
+            last_click: None,
             moving: BTreeSet::new(),
             drag: None,
         };
@@ -118,7 +138,12 @@ impl SketchMode {
         }
         self.plane = feature.plane.clone();
         let sketch = feature.sketch.clone();
-        self.selected.retain(|&e| sketch.entity(e).is_some());
+        let exists = |item: &Item| match *item {
+            Item::Entity(id) => sketch.entity(id).is_some(),
+            Item::Constraint(id) => sketch.constraint(id).is_some(),
+        };
+        self.selected.retain(exists);
+        self.editing.take_if(|(id, _)| !exists(&Item::Constraint(*id)));
         self.placed.retain(|anchor| match *anchor {
             Anchor::Point(p) | Anchor::On { curve: p, .. } => sketch.entity(p).is_some(),
             Anchor::Free(_) => true,
@@ -139,13 +164,14 @@ impl SketchMode {
     }
 
     /// The cursor at `at` in the sketch's plane, `None` off the viewport;
-    /// `reach` is how near a point or curve snaps. True when what is shown changed.
-    pub fn hover(&mut self, at: Option<[f64; 2]>, reach: f64) -> bool {
+    /// `reach` is how near a point or curve snaps, and `mark` the constraint
+    /// whose mark is under it. True when what is shown changed.
+    pub fn hover(&mut self, at: Option<[f64; 2]>, reach: f64, mark: Option<ConstraintId>) -> bool {
         let before = (self.cursor, self.hovered);
         match at {
             Some(at) => {
                 let mut anchor = self.base.anchor(at, reach, &[]);
-                self.hovered = self.base.nearest(at, reach, &[]);
+                self.hovered = (mark.map(Item::Constraint)).or(self.base.nearest(at, reach, &[]).map(Item::Entity));
                 // A vertex of the model before a curve of the sketch.
                 if !matches!(anchor, Anchor::Point(_))
                     && let Some(&vertex) = (self.model_points.iter())
@@ -194,11 +220,20 @@ impl SketchMode {
         self.update_shown();
     }
 
-    /// A left click: the running tool places a point, else what is hovered
-    /// is selected (`toggle` adds or removes it). Returns a finished curve's
+    /// A left click at `now`: the running tool places a point, else what is
+    /// hovered is selected (`toggle` adds or removes it), and a double click
+    /// on a dimension starts typing its value. Returns a finished curve's
     /// sketch to commit.
-    pub fn click(&mut self, toggle: bool) -> Option<Sketch> {
+    pub fn click(&mut self, toggle: bool, now: Instant) -> Option<Sketch> {
         let Some(tool) = self.tool else {
+            let double = matches!((self.hovered, self.last_click), (Some(item), Some((last, at))) if item == last && now - at <= DOUBLE_CLICK);
+            self.last_click = self.hovered.map(|item| (item, now));
+            if let (true, Some(Item::Constraint(id))) = (double, self.hovered)
+                && self.base.constraint(id).is_some_and(|c| c.value().is_some())
+            {
+                self.editing = Some((id, String::new()));
+                return None;
+            }
             match (self.hovered, toggle) {
                 (Some(id), true) => match self.selected.iter().position(|&s| s == id) {
                     Some(i) => drop(self.selected.remove(i)),
@@ -232,7 +267,7 @@ impl SketchMode {
     /// point is hovered.
     pub fn start_drag(&mut self) -> bool {
         match self.hovered {
-            Some(id) if self.tool.is_none() && id != Sketch::ORIGIN && self.base.point(id).is_some() => {
+            Some(Item::Entity(id)) if self.tool.is_none() && id != Sketch::ORIGIN && self.base.point(id).is_some() => {
                 self.drag = Some((id, self.base.clone()));
                 true
             }
@@ -270,7 +305,9 @@ impl SketchMode {
     /// Esc: ends the running curve, then the tool, then the selection.
     /// False when there was nothing to end, and the mode itself ends.
     pub fn back(&mut self) -> bool {
-        if !self.placed.is_empty() {
+        if self.editing.is_some() {
+            self.editing = None;
+        } else if !self.placed.is_empty() {
             self.placed.clear();
         } else if self.tool.is_some() {
             self.tool = None;
@@ -283,14 +320,82 @@ impl SketchMode {
         true
     }
 
-    /// The sketch without the selected entities.
+    /// The sketch without the selected entities and constraints.
     pub fn removing_selected(&mut self) -> Option<Sketch> {
         if self.selected.is_empty() {
             return None;
         }
         let mut sketch = self.base.clone();
-        sketch.remove(&std::mem::take(&mut self.selected));
+        let constraints: Vec<ConstraintId> = (self.selected.iter())
+            .filter_map(|item| match *item {
+                Item::Constraint(id) => Some(id),
+                Item::Entity(_) => None,
+            })
+            .collect();
+        sketch.unconstrain(&constraints);
+        sketch.remove(&self.selected_entities());
+        self.selected.clear();
         Some(sketch)
+    }
+
+    fn selected_entities(&self) -> Vec<EntityId> {
+        (self.selected.iter())
+            .filter_map(|item| match *item {
+                Item::Entity(id) => Some(id),
+                Item::Constraint(_) => None,
+            })
+            .collect()
+    }
+
+    /// The constraints the selected entities can take.
+    pub fn offered(&self) -> Vec<Constraint> {
+        self.base.offered(&self.selected_entities())
+    }
+
+    /// The sketch with `constraint` added.
+    pub fn constrained(&mut self, constraint: Constraint) -> Result<Sketch, Refused> {
+        let mut sketch = self.base.clone();
+        sketch.constrain(constraint)?;
+        self.selected.clear();
+        Ok(sketch)
+    }
+
+    /// `D`: the sketch with the dimension that measures the selection, whose
+    /// value is then typed; `None` when the selection takes none.
+    pub fn dimensioned(&mut self) -> Option<Result<Sketch, Refused>> {
+        let dimension = self.base.dimension(&self.selected_entities())?;
+        let mut sketch = self.base.clone();
+        Some(sketch.constrain(dimension).map(|id| {
+            self.selected.clear();
+            self.editing = Some((id, String::new()));
+            sketch
+        }))
+    }
+
+    /// The dimension being typed, its constraint and the text so far.
+    pub fn editing(&self) -> Option<(&Constraint, &str)> {
+        let (id, text) = self.editing.as_ref()?;
+        Some((self.base.constraint(*id)?, text))
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        if let Some((_, typed)) = &mut self.editing {
+            typed.push_str(text);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if let Some((_, typed)) = &mut self.editing {
+            typed.pop();
+        }
+    }
+
+    /// Ends typing: the sketch with the dimension at `value`, `None` for no
+    /// change.
+    pub fn finish_editing(&mut self, value: Option<f64>) -> Option<Result<Sketch, Refused>> {
+        let (id, _) = self.editing.take()?;
+        let mut sketch = self.base.clone();
+        Some(sketch.set_value(id, value?).map(|()| sketch))
     }
 
     /// The command that makes the document hold `sketch`: its feature
@@ -317,12 +422,16 @@ impl SketchMode {
             hovered: self.hovered,
             selected: &self.selected,
             cursor: self.cursor.filter(|_| self.tool.is_some()),
+            editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_str())),
         }
     }
 
     /// What the status line says while sketching.
     pub fn write_status(&self, t: &mut String, separator: &str) -> std::fmt::Result {
         write!(t, "Sketch{separator}")?;
+        if let Some((constraint, _)) = self.editing() {
+            return write!(t, "{}{separator}Type the value{separator}Enter set{separator}Esc keep", constraint.name());
+        }
         match self.tool {
             Some(tool) => {
                 let step = match (tool, self.placed.len()) {
@@ -348,7 +457,7 @@ impl SketchMode {
                 }
                 write!(
                     t,
-                    "L line{separator}C circle{separator}A arc{separator}R rectangle{separator}Click select{separator}Drag a point{separator}Tab or Esc leave"
+                    "L line{separator}C circle{separator}A arc{separator}R rectangle{separator}D dimension{separator}Shift+C constrain{separator}Click select{separator}Drag a point{separator}Double-click a dimension to type it{separator}Tab or Esc leave"
                 )
             }
         }
@@ -498,7 +607,9 @@ impl App {
             self.document_previewed(before);
             return;
         }
-        if mode.hover(at.map(|(at, _)| at), at.map_or(0.0, |(_, reach)| reach)) {
+        let mark = self.sketch_mark(cursor);
+        let Some(mode) = &mut self.sketching else { return };
+        if mode.hover(at.map(|(at, _)| at), at.map_or(0.0, |(_, reach)| reach), mark) {
             self.redraw.mark(RedrawFlags::OVERLAY);
         }
     }
@@ -510,7 +621,7 @@ impl App {
         if !toggle && mode.start_drag() {
             return;
         }
-        let drawn = mode.click(toggle);
+        let drawn = mode.click(toggle, Instant::now());
         self.redraw.mark(RedrawFlags::OVERLAY);
         if let Some(sketch) = drawn {
             self.commit_sketch(sketch);
@@ -572,6 +683,88 @@ impl App {
         }
     }
 
+    /// The constraint whose mark lies under `cursor`.
+    fn sketch_mark(&self, cursor: Option<PhysicalPosition<f64>>) -> Option<ConstraintId> {
+        let (mode, cursor) = (self.sketching.as_ref()?, cursor?);
+        let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;
+        let scale = self.ui.scale_factor;
+        let marks = sketch_marks(mode.shown(), mode.frame, &self.camera, viewport, scale);
+        let pixel = iron_oxide::primitives::Vec2::new(cursor.x as f32, cursor.y as f32);
+        marks.iter().find(|mark| mark.contains(pixel, scale)).map(|mark| mark.constraint)
+    }
+
+    /// `D`: dimensions the selection as it measures, and starts typing the value.
+    pub(super) fn sketch_dimension(&mut self) {
+        let Some(mode) = &mut self.sketching else { return };
+        match mode.dimensioned() {
+            Some(Ok(sketch)) => self.commit_sketch(sketch),
+            Some(Err(refused)) => self.notice = Some(refusal(mode.shown(), "dimension", &refused)),
+            None => self.notice = Some("D dimensions a line, two points, a point and a line, two lines or a curve".into()),
+        }
+        self.redraw.mark(RedrawFlags::OVERLAY);
+    }
+
+    /// `Shift+C`: the constraints the selection can take, in a menu at the cursor.
+    pub(super) fn sketch_constrain_menu(&mut self) {
+        let Some(mode) = &self.sketching else { return };
+        let offered = mode.offered();
+        let entries = ui::constrain_menu(offered.iter().map(Constraint::name));
+        self.sketch_offered = offered;
+        self.open_menu(entries);
+    }
+
+    /// The `i`-th constraint the menu offered.
+    pub(super) fn sketch_constrain(&mut self, i: usize) {
+        let Some(constraint) = self.sketch_offered.get(i).cloned() else { return };
+        let Some(mode) = &mut self.sketching else { return };
+        match mode.constrained(constraint) {
+            Ok(sketch) => self.commit_sketch(sketch),
+            Err(refused) => self.notice = Some(refusal(mode.shown(), "constraint", &refused)),
+        }
+        self.redraw.mark(RedrawFlags::OVERLAY);
+    }
+
+    /// A key while a dimension's value is typed: text, Backspace, Enter
+    /// sets it (`5`, `12/2 + 3mm`, `30°`), Esc keeps the value. False for a
+    /// key it does not take.
+    pub(super) fn type_into_sketch(&mut self, key: &KeyEvent) -> bool {
+        let Some(mode) = &mut self.sketching else { return false };
+        let Some((constraint, typed)) = mode.editing().map(|(c, t)| (c.clone(), t.to_owned())) else { return false };
+        if key.state != ElementState::Pressed {
+            return !matches!(key.logical_key, Key::Named(NamedKey::Tab));
+        }
+        match &key.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                let angle = matches!(constraint, Constraint::Angle { .. });
+                let units = if angle { ui::angle_units() } else { ui::length_units(&self.display) };
+                let value = match (typed.is_empty(), parse_number(&typed, &units)) {
+                    (true, _) => None,
+                    (false, Some(shown)) if angle => Some(shown.to_radians()),
+                    (false, Some(shown)) => Some(self.display.unit.to_mm(shown)),
+                    (false, None) => {
+                        self.notice = Some(format!("{typed} is not a number"));
+                        return true;
+                    }
+                };
+                match mode.finish_editing(value) {
+                    Some(Ok(sketch)) => self.commit_sketch(sketch),
+                    Some(Err(refused)) => self.notice = Some(refusal(mode.shown(), "value", &refused)),
+                    None => {}
+                }
+            }
+            Key::Named(NamedKey::Backspace) => mode.backspace(),
+            Key::Named(NamedKey::Escape) => {
+                mode.back();
+            }
+            _ => match &key.text {
+                Some(text) if !text.chars().any(char::is_control) => mode.type_text(text),
+                _ => return false,
+            },
+        }
+        self.redraw.mark(RedrawFlags::OVERLAY);
+        true
+    }
+
     pub(super) fn sketch_delete(&mut self) {
         let Some(mode) = &mut self.sketching else { return };
         if let Some(sketch) = mode.removing_selected() {
@@ -583,5 +776,20 @@ impl App {
         let Some(mode) = &mut self.sketching else { return };
         let command = mode.command(&mut self.doc, sketch);
         self.commit(command);
+    }
+}
+
+/// Why the sketch did not take a constraint, naming the constraints it
+/// follows from or contradicts.
+fn refusal(sketch: &Sketch, what: &str, refused: &Refused) -> String {
+    let names = |ids: &[ConstraintId]| {
+        let names: Vec<&str> = ids.iter().filter_map(|&id| sketch.constraint(id)).map(Constraint::name).collect();
+        names.join(", ")
+    };
+    match refused {
+        Refused::Invalid => format!("The {what} does not fit the selection"),
+        Refused::Redundant(by) => format!("The {what} already follows from {}", names(by)),
+        Refused::Conflicting(with) => format!("The {what} contradicts {}", names(with)),
+        Refused::Unsolved => format!("No solution with that {what}"),
     }
 }

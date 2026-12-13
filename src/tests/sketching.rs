@@ -1,7 +1,9 @@
+use std::time::{Duration, Instant};
+
 use crate::app::sketching::{SketchMode, SketchTool};
 use crate::doc::{Document, FeatureKind, SketchPlane};
 use crate::math::Transform;
-use crate::sketch::{Constraint, Entity, Sketch};
+use crate::sketch::{Constraint, Entity, Item, Sketch};
 
 const REACH: f64 = 0.2;
 
@@ -11,8 +13,8 @@ fn new_sketch(doc: &Document) -> SketchMode {
 
 /// Moves the cursor to `at` and clicks; commits what the click finished.
 fn click(doc: &mut Document, mode: &mut SketchMode, at: [f64; 2]) -> bool {
-    mode.hover(Some(at), REACH);
-    let Some(sketch) = mode.click(false) else { return false };
+    mode.hover(Some(at), REACH, None);
+    let Some(sketch) = mode.click(false, Instant::now()) else { return false };
     let command = mode.command(doc, sketch);
     assert!(doc.commit(command));
     assert!(mode.refresh(doc));
@@ -38,7 +40,7 @@ fn a_new_sketch_becomes_a_feature_with_its_first_curve() {
     assert!(!click(&mut doc, &mut mode, [1.0, 1.0]));
     assert_eq!(doc.features().len(), 1);
     // The line to the cursor shows before the second click.
-    mode.hover(Some([5.0, 1.05]), REACH);
+    mode.hover(Some([5.0, 1.05]), REACH, None);
     assert_eq!(lines(mode.shown()), 1);
     assert!(click(&mut doc, &mut mode, [5.0, 1.05]));
     assert_eq!(doc.features().len(), 2);
@@ -78,7 +80,7 @@ fn a_dragged_point_moves_and_a_selected_line_is_deleted() {
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 3.0]);
     mode.set_tool(None);
-    mode.hover(Some([4.0, 3.0]), REACH);
+    mode.hover(Some([4.0, 3.0]), REACH, None);
     assert!(mode.start_drag());
     let moved = mode.drag_to([6.0, 2.0]).unwrap();
     let command = mode.command(&mut doc, moved);
@@ -87,8 +89,8 @@ fn a_dragged_point_moves_and_a_selected_line_is_deleted() {
     let sketch = sketch_of(&doc, &mode);
     assert!(sketch.entities().any(|(_, e)| *e == Entity::Point { at: [6.0, 2.0] }));
     // A click on the line selects it; deleting takes its points too.
-    mode.hover(Some([3.5, 1.5]), REACH);
-    mode.click(false);
+    mode.hover(Some([3.5, 1.5]), REACH, None);
+    mode.click(false, Instant::now());
     assert_eq!(mode.selected.len(), 1);
     let removed = mode.removing_selected().unwrap();
     assert_eq!(removed.entities().count(), 1, "only the origin is left");
@@ -102,7 +104,7 @@ fn a_drag_shows_where_the_point_is_before_the_release() {
     click(&mut doc, &mut mode, [1.0, 1.0]);
     click(&mut doc, &mut mode, [4.0, 3.0]);
     mode.set_tool(None);
-    mode.hover(Some([4.0, 3.0]), REACH);
+    mode.hover(Some([4.0, 3.0]), REACH, None);
     assert!(mode.start_drag());
     mode.drag_to([6.0, 2.0]).unwrap();
     assert!(mode.shown().entities().any(|(_, e)| *e == Entity::Point { at: [6.0, 2.0] }));
@@ -114,7 +116,7 @@ fn a_point_drawn_near_a_vertex_of_the_model_goes_onto_it() {
     let mut mode = new_sketch(&doc);
     mode.set_model_points(vec![[1.0, 1.0], [-1.0, 1.0]]);
     mode.set_tool(Some(SketchTool::Line));
-    mode.hover(Some([0.95, 1.08]), REACH);
+    mode.hover(Some([0.95, 1.08]), REACH, None);
     assert_eq!(mode.cursor, Some(([1.0, 1.0], true)));
     click(&mut doc, &mut mode, [0.95, 1.08]);
     click(&mut doc, &mut mode, [-1.1, 0.9]);
@@ -123,4 +125,64 @@ fn a_point_drawn_near_a_vertex_of_the_model_goes_onto_it() {
         sketch.entities().filter_map(|(id, _)| sketch.point(id)).filter(|p| *p != [0.0, 0.0]).collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert_eq!(points, [[-1.0, 1.0], [1.0, 1.0]]);
+}
+
+#[test]
+fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Line));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    click(&mut doc, &mut mode, [4.0, 1.0]);
+    mode.set_tool(None);
+    mode.hover(Some([2.5, 1.0]), REACH, None);
+    let line = match mode.hovered {
+        Some(Item::Entity(line)) => line,
+        other => panic!("{other:?}"),
+    };
+    mode.click(false, Instant::now());
+    let sketch = mode.dimensioned().unwrap().unwrap();
+    let command = mode.command(&mut doc, sketch);
+    doc.commit(command);
+    mode.refresh(&doc);
+    let (constraint, typed) = mode.editing().unwrap();
+    assert_eq!((constraint.clone(), typed), (Constraint::Length { line, value: 3.0 }, ""));
+    mode.type_text("5");
+    let sketch = mode.finish_editing(Some(5.0)).unwrap().unwrap();
+    let command = mode.command(&mut doc, sketch);
+    doc.commit(command);
+    mode.refresh(&doc);
+    assert!(sketch_of(&doc, &mode).constraints().any(|(_, c)| *c == Constraint::Length { line, value: 5.0 }));
+    // Its mark under the cursor, clicked twice: typing again.
+    let id = sketch_of(&doc, &mode).constraints().find(|(_, c)| c.value().is_some()).unwrap().0;
+    let now = Instant::now();
+    mode.hover(Some([9.0, 9.0]), REACH, Some(id));
+    mode.click(false, now);
+    assert!(mode.editing().is_none());
+    mode.click(false, now + Duration::from_millis(200));
+    assert!(mode.editing().is_some());
+    assert!(mode.back(), "Esc keeps the value");
+    assert!(mode.editing().is_none());
+    // The dimension, selected, is deleted alone; the line stays.
+    mode.click(false, now + Duration::from_secs(2));
+    let without = mode.removing_selected().unwrap();
+    assert_eq!(without.constraints().filter(|(_, c)| c.value().is_some()).count(), 0);
+    assert!(without.entity(line).is_some());
+}
+
+#[test]
+fn a_selection_is_constrained_as_offered() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Line));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    click(&mut doc, &mut mode, [4.0, 3.0]);
+    mode.set_tool(None);
+    mode.hover(Some([2.5, 2.0]), REACH, None);
+    mode.click(false, Instant::now());
+    let offered = mode.offered();
+    assert_eq!(offered.iter().map(Constraint::name).collect::<Vec<_>>(), ["Horizontal", "Vertical"]);
+    let sketch = mode.constrained(offered[0].clone()).unwrap();
+    assert!(sketch.constraints().any(|(_, c)| matches!(c, Constraint::Horizontal(_))));
+    assert!(mode.selected.is_empty());
 }

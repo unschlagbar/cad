@@ -357,3 +357,40 @@ fn an_arc_takes_the_shorter_way_round() {
     assert_eq!(sketch.point(start), Some([0.0, -2.0]));
     assert_eq!(sketch.point(end), Some([2.0, 0.0]));
 }
+
+#[test]
+fn a_selection_is_offered_the_constraints_that_fit_and_hold() {
+    let mut sketch = Sketch::new();
+    let (level, end) = sketch.draw_line(Anchor::Free([0.0, 1.0]), Anchor::Free([4.0, 1.0])).unwrap();
+    let (slanted, _) = sketch.draw_line(Anchor::Free([0.0, 3.0]), Anchor::Free([3.0, 5.0])).unwrap();
+    // Already level: only upright is left, and that contradicts it.
+    assert_eq!(sketch.offered(&[level]), []);
+    assert_eq!(sketch.offered(&[slanted]), [Constraint::Horizontal(slanted), Constraint::Vertical(slanted)]);
+    let offered = sketch.offered(&[slanted, level]);
+    assert!(offered.contains(&Constraint::Parallel(level, slanted)) || offered.contains(&Constraint::Parallel(slanted, level)));
+    assert_eq!(offered.len(), 3);
+    let circle = sketch.draw_circle(Anchor::Free([8.0, 8.0]), 1.0).unwrap();
+    assert_eq!(sketch.offered(&[circle, end]), [Constraint::PointOnCurve(end, circle)]);
+    assert_eq!(sketch.offered(&[circle, slanted, level]), []);
+}
+
+#[test]
+fn a_dimension_measures_the_selection_as_it_is() {
+    let mut sketch = Sketch::new();
+    let (line, end) = sketch.draw_line(Anchor::Free([0.0, 0.5]), Anchor::Free([3.0, 4.5])).unwrap();
+    assert_eq!(sketch.dimension(&[line]), Some(Constraint::Length { line, value: 5.0 }));
+    let Some(Constraint::Distance { value, .. }) = sketch.dimension(&[Sketch::ORIGIN, end]) else { panic!() };
+    assert!((value - 4.5_f64.hypot(3.0)).abs() < 1e-12);
+    let circle = sketch.draw_circle(Anchor::Free([8.0, 8.0]), 1.5).unwrap();
+    assert_eq!(sketch.dimension(&[circle]), Some(Constraint::Diameter { curve: circle, value: 3.0 }));
+    let (upright, _) = sketch.draw_line(Anchor::Free([6.0, 0.0]), Anchor::Free([6.0, 2.0])).unwrap();
+    let (level, _) = sketch.draw_line(Anchor::Free([7.0, 0.0]), Anchor::Free([9.0, 0.0])).unwrap();
+    let Some(Constraint::Angle { a, b, value }) = sketch.dimension(&[upright, level]) else { panic!() };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    assert!((a, b) == (upright, level) && (value - 3.0 * quarter).abs() < 1e-12);
+    // Taken as measured, it holds without moving anything.
+    let before = sketch.clone();
+    sketch.constrain(sketch.dimension(&[line]).unwrap()).unwrap();
+    assert_eq!(sketch.point(end), before.point(end));
+    assert_eq!(sketch.dimension(&[circle, line, end]), None);
+}

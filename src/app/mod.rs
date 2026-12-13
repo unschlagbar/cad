@@ -143,6 +143,8 @@ pub struct App {
     placing_hole: bool,
     /// The sketch being edited; the viewport's pointer and keys go to it.
     sketching: Option<sketching::SketchMode>,
+    /// The constraints the open constrain menu offers, by its item ids.
+    sketch_offered: Vec<crate::sketch::Constraint>,
     /// A view change on its way: from, to, and when it started.
     view_animation: Option<(OrbitCamera, OrbitCamera, Instant)>,
     /// Where the gizmo stands: the selection's centre; none without a selection.
@@ -249,6 +251,7 @@ impl App {
             pending_click: None,
             placing_hole: false,
             sketching: None,
+            sketch_offered: Vec::new(),
             computing_from: None,
             view_animation: None,
             gizmo_at: None,
@@ -780,6 +783,10 @@ impl App {
             }
             ui::menu::HOLE => {
                 self.start_hole();
+                return;
+            }
+            id if id >= ui::menu::CONSTRAIN => {
+                self.sketch_constrain((id - ui::menu::CONSTRAIN) as usize);
                 return;
             }
             id => {
@@ -1395,6 +1402,8 @@ impl App {
             Action::ToggleSketch => self.toggle_sketch(),
             Action::SketchTool(tool) => self.sketch_tool(tool),
             Action::SketchBack => self.sketch_back(),
+            Action::Dimension => self.sketch_dimension(),
+            Action::ConstrainMenu => self.sketch_constrain_menu(),
         }
     }
 
@@ -1951,7 +1960,7 @@ impl App {
         };
         let used = self.ui.window_event(&event, window).is_new();
         if let WindowEvent::KeyboardInput { event: key, .. } = &event {
-            if !used {
+            if !used && !self.type_into_sketch(key) {
                 self.shortcut(event_loop, key);
             }
             return;

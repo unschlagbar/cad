@@ -44,7 +44,7 @@ mod fields;
 pub mod icons;
 mod theme;
 
-pub use fields::{Field, FieldPanel, Row};
+pub use fields::{Field, FieldPanel, Row, angle_units, length_units};
 
 pub use theme::theme;
 use theme::{BORDER, CORNER, DIM, FIELD, PANEL};
@@ -80,6 +80,8 @@ pub mod menu {
     pub const PICK_MODE: u16 = 20;
     /// The add menu's shapes, `ADD + i` for `ADD_SHAPES[i]`.
     pub const ADD: u16 = 100;
+    /// The constraints offered to a sketch selection, `CONSTRAIN + i` for the i-th.
+    pub const CONSTRAIN: u16 = 200;
 }
 
 /// What the add menu adds, at the origin.
@@ -585,6 +587,15 @@ pub fn add_menu() -> Vec<MenuEntry> {
         .collect();
     entries.push(MenuEntry::Separator);
     entries.push(MenuEntry::item("Hole", menu::HOLE));
+    entries
+}
+
+/// The constraints a sketch selection can take, by name.
+pub fn constrain_menu<'a>(names: impl Iterator<Item = &'a str>) -> Vec<MenuEntry> {
+    let mut entries: Vec<MenuEntry> = names.zip(menu::CONSTRAIN..).map(|(name, id)| MenuEntry::item(name, id)).collect();
+    if entries.is_empty() {
+        entries.push(MenuEntry::item("No constraint fits the selection", 0).enabled(false));
+    }
     entries
 }
 

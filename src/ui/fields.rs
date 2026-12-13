@@ -113,11 +113,9 @@ impl Field {
 
     /// The units typed values may use, as factors to the shown unit.
     pub fn units(self, display: &Display) -> Vec<Unit> {
-        let length = |name, mm| Unit { name, factor: display.unit.length(mm) };
-        let angle = |name, degrees| Unit { name, factor: degrees };
         match self.quantity() {
-            Quantity::Length => vec![length("mm", 1.0), length("cm", 10.0), length("m", 1000.0), length("in", 25.4)],
-            Quantity::Angle => vec![angle("°", 1.0), angle("deg", 1.0), angle("rad", 180.0 / std::f64::consts::PI)],
+            Quantity::Length => length_units(display),
+            Quantity::Angle => angle_units(),
             Quantity::Factor => Vec::new(),
         }
     }
@@ -146,6 +144,18 @@ impl Field {
             ..Default::default()
         }
     }
+}
+
+/// The units a typed length may use, as factors to the display unit.
+pub fn length_units(display: &Display) -> Vec<Unit> {
+    let length = |name, mm| Unit { name, factor: display.unit.length(mm) };
+    vec![length("mm", 1.0), length("cm", 10.0), length("m", 1000.0), length("in", 25.4)]
+}
+
+/// The units a typed angle may use, as factors to degrees.
+pub fn angle_units() -> Vec<Unit> {
+    let angle = |name, degrees| Unit { name, factor: degrees };
+    vec![angle("°", 1.0), angle("deg", 1.0), angle("rad", 180.0 / std::f64::consts::PI)]
 }
 
 /// A row of a panel: a caption over one field per axis or a single field.

@@ -82,6 +82,10 @@ pub enum Action {
     SketchTool(SketchTool),
     /// Ends the running curve, the tool, the selection, else the sketch.
     SketchBack,
+    /// Dimensions the selected sketch entities and starts typing the value.
+    Dimension,
+    /// Offers the constraints the selected sketch entities can take.
+    ConstrainMenu,
 }
 
 /// The keys that constrain a transform to X, Y and Z.
@@ -261,12 +265,18 @@ impl Default for Shortcuts {
             (KeyCode::KeyA, Action::SketchTool(SketchTool::Arc)),
             (KeyCode::KeyR, Action::SketchTool(SketchTool::Rectangle)),
             (KeyCode::Escape, Action::SketchBack),
+            (KeyCode::KeyD, Action::Dimension),
             (KeyCode::KeyX, Action::DeleteSelected),
             (KeyCode::Delete, Action::DeleteSelected),
         ];
         for (key, action) in sketch {
             shortcuts.bind(Context::Sketch, Chord::plain(key), action);
         }
+        let shift_c = Chord {
+            key: KeyCode::KeyC,
+            modifiers: ModifiersState::SHIFT,
+        };
+        shortcuts.bind(Context::Sketch, shift_c, Action::ConstrainMenu);
         for context in [Context::Camera, Context::BoxSelect, Context::Transform] {
             shortcuts.bind(context, Chord::plain(KeyCode::Escape), Action::CancelModal);
         }
