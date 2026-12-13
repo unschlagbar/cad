@@ -191,12 +191,10 @@ fn edge_chain_continues_through_two_edge_vertices() {
         t([0, 5, 1], 1),
         t([1, 6, 2], 2),
     ];
-    let plane = Face {
-        surface: Surface::Plane {
-            origin: Vec3::ZERO,
-            normal: Vec3::Z,
-        },
-    };
+    let plane = Face::new(Surface::Plane {
+        origin: Vec3::ZERO,
+        normal: Vec3::Z,
+    });
     let mesh = Mesh::new(points, triangles, vec![plane; 3]);
     assert_eq!(mesh.edges.len(), 2);
     assert_eq!(mesh.edge_chain(0), vec![0, 1]);
@@ -338,7 +336,7 @@ fn face_normal_of_a_freeform_face_is_its_nearest_triangle() {
     let triangles = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
         .map(|points| Triangle { points, face: 0 })
         .to_vec();
-    let mesh = Mesh::new(points, triangles, vec![Face { surface: Surface::Freeform }]);
+    let mesh = Mesh::new(points, triangles, vec![Face::new(Surface::Freeform)]);
     let normal = |p| mesh.face_normal(0, p).unwrap();
     assert_eq!(normal(Vec3::new(0.2, 0.2, -0.1)), -Vec3::Z);
     assert_eq!(normal(Vec3::new(0.2, -0.1, 0.2)), -Vec3::Y);

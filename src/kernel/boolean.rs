@@ -22,7 +22,7 @@ use super::inside::contains;
 use super::intersect::{Contact, Feature, intersect};
 use super::mesh_index::MeshIndex;
 use super::soup::{rounding_unit, untip};
-use super::{Mesh, Triangle};
+use super::{Face, Mesh, Triangle};
 use crate::math::Vec3;
 use crate::math::predicates::{Point, Sign, compare_on, orient2d_points, orient3d, orient3d_points};
 
@@ -47,6 +47,32 @@ impl Csg {
 
     pub fn intersection(a: Csg, b: Csg) -> Self {
         Self::Intersection(Box::new(a), Box::new(b))
+    }
+
+    /// Whether operand `operand` is subtracted: the second of an odd number
+    /// of differences on its way up. Its surface then bounds the result
+    /// from outside it, so its kept faces face the other way.
+    pub fn subtracted(&self, operand: usize) -> bool {
+        match self {
+            Csg::Operand(_) => false,
+            Csg::Union(a, b) | Csg::Intersection(a, b) => match a.contains(operand) {
+                true => a.subtracted(operand),
+                false => b.subtracted(operand),
+            },
+            Csg::Difference(a, b) => match a.contains(operand) {
+                true => a.subtracted(operand),
+                false => !b.subtracted(operand),
+            },
+        }
+    }
+
+    fn contains(&self, operand: usize) -> bool {
+        match self {
+            Csg::Operand(i) => *i == operand,
+            Csg::Union(a, b) | Csg::Difference(a, b) | Csg::Intersection(a, b) => {
+                a.contains(operand) || b.contains(operand)
+            }
+        }
     }
 
     /// Whether a point inside exactly the operands marked in `inside` is in the result.
@@ -142,7 +168,7 @@ pub fn evaluate(operands: &[Operand], csg: &Csg, stop: &AtomicBool) -> Result<Me
             keep(piece.ids, piece.face, &piece.relations);
         }
     }
-    Ok(arrangement.assemble(kept))
+    Ok(arrangement.assemble(kept, csg))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -799,7 +825,7 @@ impl<'a> Arrangement<'a> {
 
     /// The result's mesh from the kept triangles: points numbered in the
     /// order they are first used, made points rounded once.
-    fn assemble(&self, kept: Vec<([u32; 3], u32)>) -> Mesh {
+    fn assemble(&self, kept: Vec<([u32; 3], u32)>, csg: &Csg) -> Mesh {
         let mut index = vec![u32::MAX; self.parent.len()];
         let mut points = Vec::new();
         let mut triangles: Vec<Triangle> = kept
@@ -816,7 +842,15 @@ impl<'a> Arrangement<'a> {
                 face,
             })
             .collect();
-        let faces = self.operands.iter().flat_map(|o| o.mesh.faces.iter().copied()).collect();
+        let faces = (self.operands.iter().enumerate())
+            .flat_map(|(m, o)| {
+                let subtracted = csg.subtracted(m);
+                o.mesh.faces.iter().map(move |&face| Face {
+                    reversed: face.reversed != subtracted,
+                    ..face
+                })
+            })
+            .collect();
         untip(&points, &mut triangles, rounding_unit(&points, f64::EPSILON));
         Mesh::new(points, triangles, faces)
     }

@@ -318,7 +318,8 @@ fn get_mesh(r: &mut Cursor<&[u8]>) -> Result<Mesh, Error> {
             3 => Surface::Freeform,
             _ => return Err(broken("a face's surface")),
         };
-        faces.push(Face { surface });
+        // An import's faces face out of it: their surfaces are never reversed.
+        faces.push(Face::new(surface));
     }
     let (n, f) = (points.len() as u32, faces.len() as u32);
     let valid = |&[a, b, c, face]: &[u32; 4]| a < n && b < n && c < n && a != b && b != c && c != a && face < f;

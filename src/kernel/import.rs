@@ -324,7 +324,7 @@ fn shell_mesh(points: &[Vec3], triangles: &[[u32; 3]], shell: &Shell) -> Mesh {
             face: 0,
         })
         .collect();
-    Mesh::new(own, triangles, vec![Face { surface: Surface::Freeform }])
+    Mesh::new(own, triangles, vec![Face::new(Surface::Freeform)])
 }
 
 /// Closes each hole of at most `MAX_HOLE_EDGES` edges in a shell that faces
@@ -414,7 +414,7 @@ fn split(points: &[Vec3], triangles: &[[u32; 3]], sides: &Sides, angle: f64) -> 
             true => Surface::Plane { origin: a, normal: normal(seed) },
             false => Surface::Freeform,
         };
-        faces.push(Face { surface });
+        faces.push(Face::new(surface));
     }
     let triangles = triangles
         .iter()

@@ -980,7 +980,7 @@ impl Encoded {
         for face in 0..mesh.faces.len() as u32 {
             let start = self.indices.len() as u32;
             let first_vertex = self.vertices.len();
-            let surface = mesh.faces[face as usize].surface;
+            let outward = mesh.faces[face as usize];
             self.normal_sums.clear();
             while let Some(triangle) = triangles.next_if(|t| t.face == face) {
                 let [a, b, c] = triangle.points.map(|p| mesh.points[p as usize]);
@@ -989,7 +989,7 @@ impl Encoded {
                     let next = self.vertices.len() as u32;
                     let vertex = *self.vertex_of.entry((point, face)).or_insert(next);
                     let position = mesh.points[point as usize];
-                    let normal = surface.normal_at(position);
+                    let normal = outward.normal_at(position);
                     if vertex == next {
                         self.vertices.push(MeshVertex {
                             position: position.to_f32(),

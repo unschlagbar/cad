@@ -268,6 +268,19 @@ impl Document {
         None
     }
 
+    /// Whether solid `solid` is subtracted in body `id`: the second operand
+    /// of an odd number of differences on its way up to `id`. Its faces
+    /// then face the other way in `id`'s result.
+    pub fn subtracted(&self, id: BodyId, solid: BodyId) -> bool {
+        match self.body(id).map(|body| &body.recipe) {
+            Some(&Recipe::Boolean { op, operands: [a, b] }) => match self.parts(a).contains(&solid) {
+                true => self.subtracted(a, solid),
+                false => (op == Op::Difference) != self.subtracted(b, solid),
+            },
+            _ => false,
+        }
+    }
+
     /// A sphere around a body: around its solids, for a boolean.
     pub fn bounding_sphere(&self, id: BodyId) -> Option<(Vec3, f64)> {
         let solids = self.solids(id);

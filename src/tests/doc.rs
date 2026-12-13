@@ -249,6 +249,21 @@ fn only_two_different_top_bodies_combine() {
     assert_eq!(doc.solids(outer.id), [a, b, c.id]);
 }
 
+/// The second of a difference is subtracted; subtracted twice, it adds.
+#[test]
+fn subtracted_solids_follow_the_differences_above_them() {
+    let (mut doc, [a, b, boolean]) = with_difference();
+    assert!(!doc.subtracted(boolean, a));
+    assert!(doc.subtracted(boolean, b));
+    let block = doc.new_solid(sphere(3.0), Transform::IDENTITY);
+    doc.commit(Command::AddBodies(vec![block.clone()]));
+    let outer = doc.combine(Op::Difference, [block.id, boolean]).unwrap();
+    doc.commit(Command::AddBodies(vec![outer.clone()]));
+    assert!(!doc.subtracted(outer.id, block.id));
+    assert!(doc.subtracted(outer.id, a));
+    assert!(!doc.subtracted(outer.id, b));
+}
+
 #[test]
 fn faces_of_a_boolean_are_its_solids_faces_in_order() {
     let (doc, [a, b, boolean]) = with_difference();

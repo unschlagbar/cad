@@ -180,12 +180,10 @@ fn cuboid(half: Vec3) -> Mesh {
             points: [a, c, d],
             face,
         });
-        faces.push(Face {
-            surface: Surface::Plane {
-                origin: normal.scale_by(half),
-                normal,
-            },
-        });
+        faces.push(Face::new(Surface::Plane {
+            origin: normal.scale_by(half),
+            normal,
+        }));
     }
     Mesh::new(points, triangles, faces)
 }
@@ -229,24 +227,18 @@ fn cylinder(radius: f64, half_height: f64, tolerance: f64) -> Mesh {
         });
     }
     let faces = vec![
-        Face {
-            surface: Surface::Cylinder {
-                origin: Vec3::ZERO,
-                normals: Surface::UNPLACED,
-            },
-        },
-        Face {
-            surface: Surface::Plane {
-                origin: Vec3::new(0.0, 0.0, -half_height),
-                normal: -Vec3::Z,
-            },
-        },
-        Face {
-            surface: Surface::Plane {
-                origin: Vec3::new(0.0, 0.0, half_height),
-                normal: Vec3::Z,
-            },
-        },
+        Face::new(Surface::Cylinder {
+            origin: Vec3::ZERO,
+            normals: Surface::UNPLACED,
+        }),
+        Face::new(Surface::Plane {
+            origin: Vec3::new(0.0, 0.0, -half_height),
+            normal: -Vec3::Z,
+        }),
+        Face::new(Surface::Plane {
+            origin: Vec3::new(0.0, 0.0, half_height),
+            normal: Vec3::Z,
+        }),
     ];
     Mesh::new(points, triangles, faces)
 }
@@ -276,11 +268,9 @@ fn sphere(radius: f64, tolerance: f64) -> Mesh {
         }
         push([1, at(rings - 1, i), at(rings - 1, i + 1)]);
     }
-    let faces = vec![Face {
-        surface: Surface::Sphere {
-            center: Vec3::ZERO,
-            normals: Surface::UNPLACED,
-        },
-    }];
+    let faces = vec![Face::new(Surface::Sphere {
+        center: Vec3::ZERO,
+        normals: Surface::UNPLACED,
+    })];
     Mesh::new(points, triangles, faces)
 }

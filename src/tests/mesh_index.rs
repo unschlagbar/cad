@@ -49,11 +49,9 @@ fn neighbours_where_four_triangles_meet() {
     // Each tetrahedron: the shared edge 0-1 and two points of its own.
     let tetrahedron = |a: u32, b: u32| [t([0, b, a]), t([1, a, b]), t([0, a, 1]), t([0, 1, b])];
     let triangles = [tetrahedron(2, 3), tetrahedron(4, 5)].concat();
-    let faces = vec![Face {
-        surface: Surface::Sphere {
-            center: Vec3::ZERO,
-            normals: Surface::UNPLACED,
-        },
-    }];
+    let faces = vec![Face::new(Surface::Sphere {
+        center: Vec3::ZERO,
+        normals: Surface::UNPLACED,
+    })];
     assert_neighbours(&Mesh::new(points, triangles, faces));
 }

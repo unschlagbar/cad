@@ -86,6 +86,24 @@ fn assert_planes_kept(mesh: &Mesh) {
     }
 }
 
+/// Every face's normal points the way its triangles face, a subtracted
+/// operand's faces included. Triangles too thin to have a direction of their
+/// own are skipped.
+fn assert_normals_face_out(mesh: &Mesh) {
+    for (i, t) in mesh.triangles.iter().enumerate() {
+        let [a, b, c] = mesh.corners(i as u32);
+        let area = (b - a).cross(c - a);
+        let longest = [(b - a), (c - b), (a - c)].iter().map(|e| e.length()).fold(0.0, f64::max);
+        if area.length() < 1e-3 * longest * longest {
+            continue;
+        }
+        let center = (a + b + c) * (1.0 / 3.0);
+        if let Some(normal) = mesh.faces[t.face as usize].normal_at(center) {
+            assert!(normal.dot(area) > 0.0, "face {} points into the body", t.face);
+        }
+    }
+}
+
 /// `evaluate`, with the meshes' indices built here.
 fn evaluate_meshes(meshes: &[&Mesh], csg: &Csg) -> Result<Mesh, Error> {
     let indices: Vec<MeshIndex> = meshes.iter().map(|mesh| MeshIndex::new(mesh)).collect();
@@ -138,9 +156,14 @@ fn hole_through_a_box() {
     let hole = run(&block, &pin, Op::Difference);
     let polygon = cross_section(&pin, radius);
     assert!(close(volume(&hole), 8.0 - 2.0 * polygon));
-    // The hole's wall is the cylinder's side, a face of the second operand.
+    // The hole's wall is the cylinder's side, a face of the second operand,
+    // facing toward its axis.
     let side = block.faces.len() as u32;
     assert!(hole.triangles.iter().any(|t| t.face == side));
+    assert!(hole.faces[side as usize].reversed);
+    let wall = hole.faces[side as usize].normal_at(Vec3::new(0.1 + radius, 0.2, 0.0)).unwrap();
+    assert!((wall - -Vec3::X).length() < 1e-12);
+    assert_normals_face_out(&hole);
 }
 
 /// Faces in one plane, edges on edges, a single shared corner.
@@ -228,6 +251,7 @@ fn boolean_checked(meshes: &[&Mesh], csg: &Csg, tipped: &mut usize) -> Mesh {
     assert_closed(&result);
     *tipped += assert_no_self_intersection(&result);
     assert_planes_kept(&result);
+    assert_normals_face_out(&result);
     result
 }
 
@@ -235,6 +259,7 @@ fn check(result: Mesh) -> Mesh {
     assert_closed(&result);
     assert_no_self_intersection(&result);
     assert_planes_kept(&result);
+    assert_normals_face_out(&result);
     result
 }
 

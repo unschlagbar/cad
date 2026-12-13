@@ -549,9 +549,7 @@ impl App {
     }
 
     /// The outward unit normal of face `face` of top body `body` at `point`,
-    /// from the solid the face comes from, turned toward the viewer: a
-    /// picked face faces the viewer, and a subtracted solid's faces keep
-    /// the surfaces that face into it.
+    /// from the solid the face comes from.
     fn face_normal(&self, body: BodyId, face: u32, point: Vec3) -> Option<Vec3> {
         let (solid_id, face) = self.doc.face_source(body, face)?;
         let solid = self.doc.solid(solid_id)?;
@@ -559,10 +557,7 @@ impl App {
         let n = solid.source.mesh(self.doc.tolerance()).face_normal(face, local)?;
         let [x, y, z] = solid.transform.normal_axes();
         let normal = (x * n.x + y * n.y + z * n.z).normalize();
-        match normal.dot(self.camera.forward()) > 0.0 {
-            true => Some(-normal),
-            false => Some(normal),
-        }
+        Some(if self.doc.subtracted(body, solid_id) { -normal } else { normal })
     }
 
     fn select(&mut self, click: Click) {

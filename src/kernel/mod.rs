@@ -43,6 +43,23 @@ pub struct Triangle {
 #[derive(Clone, Copy, Debug)]
 pub struct Face {
     pub surface: Surface,
+    /// Whether its outside is the surface's inside, as for a face of a
+    /// subtracted solid.
+    pub reversed: bool,
+}
+
+impl Face {
+    /// A face whose outside is its surface's.
+    pub const fn new(surface: Surface) -> Self {
+        Self { surface, reversed: false }
+    }
+
+    /// The outward unit normal at `p`, a point on the face; `None` for a
+    /// freeform surface.
+    pub fn normal_at(&self, p: Vec3) -> Option<Vec3> {
+        let normal = self.surface.normal_at(p)?;
+        Some(if self.reversed { -normal } else { normal })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,7 +244,12 @@ impl Mesh {
         Mesh {
             points: self.points.iter().map(|&p| matrix.transform_point(p)).collect(),
             triangles: self.triangles.clone(),
-            faces: self.faces.iter().map(|f| Face { surface: f.surface.placed(transform) }).collect(),
+            faces: (self.faces.iter())
+                .map(|f| Face {
+                    surface: f.surface.placed(transform),
+                    reversed: f.reversed,
+                })
+                .collect(),
             edges: self.edges.clone(),
             vertices: self.vertices.clone(),
         }
@@ -241,8 +263,7 @@ impl Mesh {
     /// The outward unit normal of `face` at `p`, a point on it or near it:
     /// its surface's, or on a freeform face the nearest triangle's.
     pub fn face_normal(&self, face: u32, p: Vec3) -> Option<Vec3> {
-        let surface = self.faces.get(face as usize)?.surface;
-        if let Some(normal) = surface.normal_at(p) {
+        if let Some(normal) = self.faces.get(face as usize)?.normal_at(p) {
             return Some(normal);
         }
         let distance = |t: u32| (closest_on_triangle(p, self.corners(t)) - p).length();
