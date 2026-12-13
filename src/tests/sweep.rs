@@ -1,13 +1,13 @@
 use std::collections::HashSet;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use super::boolean::volume;
 use crate::kernel::boolean::{Op, Operand, boolean};
-use crate::kernel::extrude::{Extruded, Origin, extrude};
+use crate::kernel::sweep::{Origin, RevolveError, Swept, extrude, revolve};
 use crate::kernel::mesh_index::MeshIndex;
 use crate::kernel::region::{Curve, Region, regions};
 use crate::kernel::soup::check;
-use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape};
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
 use crate::math::Vec3;
 
 fn rectangle(tag: u32, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(u32, Curve)> {
@@ -41,7 +41,7 @@ fn assert_solid(mesh: &Mesh) {
 
 /// The volume of a region swept by `height`, its arcs within the tolerance
 /// of their circles along their length.
-fn assert_volume(extruded: &Extruded, area: f64, arcs: f64, height: f64) {
+fn assert_volume(extruded: &Swept, area: f64, arcs: f64, height: f64) {
     let v = volume(&extruded.mesh);
     let off = arcs * DEFAULT_TOLERANCE * height;
     assert!((v - area * height).abs() <= off, "{v} for {}", area * height);
@@ -131,4 +131,103 @@ fn a_crescent_of_circles_touching_inside() {
     for region in &found {
         assert_solid(&extrude(region, 0.0, 1.0, DEFAULT_TOLERANCE).mesh);
     }
+}
+
+const Y_AXIS: ([f64; 2], [f64; 2]) = ([0.0, 0.0], [0.0, 1.0]);
+
+fn assert_near(swept: &Swept, expected: f64) {
+    let v = volume(&swept.mesh);
+    assert!((v - expected).abs() <= expected * 0.005, "{v} against {expected}");
+}
+
+fn surfaces(swept: &Swept) -> Vec<&'static str> {
+    swept
+        .mesh
+        .faces
+        .iter()
+        .map(|f| match f.surface {
+            Surface::Plane { .. } => "plane",
+            Surface::Cylinder { .. } => "cylinder",
+            Surface::Sphere { .. } => "sphere",
+            Surface::Cone { .. } => "cone",
+            Surface::Torus { .. } => "torus",
+            Surface::Freeform => "freeform",
+        })
+        .collect()
+}
+
+#[test]
+fn a_rectangle_turned_round_is_a_tube() {
+    for x in [1.0, -3.0] {
+        let tube = revolve(&only(&rectangle(0, x, 0.0, x + 2.0, 2.0)), Y_AXIS, TAU, DEFAULT_TOLERANCE).unwrap();
+        assert_solid(&tube.mesh);
+        assert_near(&tube, 16.0 * PI);
+        assert!(tube.origins.iter().all(|o| matches!(o, Origin::Side(_))));
+        let mut kinds = surfaces(&tube);
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["cylinder", "cylinder", "plane", "plane"]);
+    }
+}
+
+#[test]
+fn a_rectangle_on_the_axis_turns_into_a_cylinder() {
+    let cylinder = revolve(&only(&rectangle(0, 0.0, 0.0, 2.0, 3.0)), Y_AXIS, TAU, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&cylinder.mesh);
+    assert_near(&cylinder, 12.0 * PI);
+    // The side on the axis sweeps nothing.
+    assert!(!cylinder.origins.contains(&Origin::Side(3)));
+}
+
+#[test]
+fn round_profiles_turn_into_spheres_cones_and_tori() {
+    let half_disc = only(&[
+        (0, Curve::Arc { center: [0.0, 0.0], radius: 2.0, start: -PI / 2.0, sweep: PI }),
+        (1, Curve::Line { from: [0.0, 2.0], to: [0.0, -2.0] }),
+    ]);
+    let sphere = revolve(&half_disc, Y_AXIS, TAU, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&sphere.mesh);
+    assert_near(&sphere, 32.0 / 3.0 * PI);
+    assert_eq!(surfaces(&sphere), ["sphere"]);
+
+    let triangle = only(&[
+        (0, Curve::Line { from: [0.0, 0.0], to: [2.0, 0.0] }),
+        (1, Curve::Line { from: [2.0, 0.0], to: [0.0, 3.0] }),
+        (2, Curve::Line { from: [0.0, 3.0], to: [0.0, 0.0] }),
+    ]);
+    let cone = revolve(&triangle, Y_AXIS, TAU, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&cone.mesh);
+    assert_near(&cone, 4.0 * PI);
+    assert_eq!(surfaces(&cone), ["plane", "cone"]);
+
+    let ring = only(&[(0, Curve::Circle { center: [3.0, 1.0], radius: 1.0 })]);
+    let torus = revolve(&ring, Y_AXIS, TAU, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&torus.mesh);
+    assert_near(&torus, 6.0 * PI * PI);
+    assert_eq!(surfaces(&torus), ["torus"]);
+
+    // An arc whose centre lies across the axis bulges toward it.
+    let (s, c) = 0.5f64.sin_cos();
+    let lens = only(&[
+        (0, Curve::Arc { center: [-1.0, 0.0], radius: 2.0, start: -0.5, sweep: 1.0 }),
+        (1, Curve::Line { from: [-1.0 + 2.0 * c, 2.0 * s], to: [-1.0 + 2.0 * c, -2.0 * s] }),
+    ]);
+    let swept = revolve(&lens, Y_AXIS, TAU, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&swept.mesh);
+}
+
+#[test]
+fn a_quarter_turn_has_caps() {
+    let quarter = revolve(&only(&rectangle(0, 1.0, 0.0, 3.0, 2.0)), Y_AXIS, TAU / 4.0, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&quarter.mesh);
+    assert_near(&quarter, 4.0 * PI);
+    assert_eq!(quarter.origins[..2], [Origin::Start, Origin::End]);
+    // A sliver of a turn, less than a step of the grid.
+    let sliver = revolve(&only(&rectangle(0, 1.0, 0.0, 3.0, 2.0)), Y_AXIS, 1e-3, DEFAULT_TOLERANCE).unwrap();
+    assert_solid(&sliver.mesh);
+}
+
+#[test]
+fn a_region_across_the_axis_is_refused() {
+    let across = only(&rectangle(0, -1.0, 0.0, 1.0, 1.0));
+    assert_eq!(revolve(&across, Y_AXIS, TAU, DEFAULT_TOLERANCE).err(), Some(RevolveError::CrossesAxis));
 }

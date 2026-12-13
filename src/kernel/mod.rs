@@ -8,7 +8,7 @@ pub mod boolean;
 pub mod bvh;
 pub mod cdt;
 #[cfg_attr(not(test), expect(dead_code))]
-pub mod extrude;
+pub mod sweep;
 pub mod import;
 pub mod inside;
 pub mod intersect;
@@ -86,28 +86,52 @@ pub enum Surface {
         center: Vec3,
         normals: [Vec3; 3],
     },
+    /// A round cone around the local Z axis with its apex at the local
+    /// origin, `slope` its radius per unit of height, both halves; placed
+    /// like a cylinder.
+    Cone {
+        apex: Vec3,
+        normals: [Vec3; 3],
+        slope: f64,
+    },
+    /// A torus around the local Z axis, its tube's centre `major` from it
+    /// (negative: on the far side of the axis from the points); placed like
+    /// a cylinder. The tube's radius follows from the points.
+    Torus {
+        center: Vec3,
+        normals: [Vec3; 3],
+        major: f64,
+    },
     /// Known only by its triangles (an import's curved faces): its normals
     /// come from them.
     Freeform,
 }
 
 impl Surface {
-    /// A cylinder or sphere in its own frame.
+    /// A curved surface in its own frame.
     pub const UNPLACED: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
     /// The outward unit normal at `p`, a point on the surface; `None` for a
     /// freeform surface.
     pub fn normal_at(&self, p: Vec3) -> Option<Vec3> {
-        // A point's local coordinates are its offset along each of `normals`,
-        // and the local normal maps to the world through them.
-        let local = |origin: Vec3, normals: [Vec3; 3], axes: usize| {
-            let d = p - origin;
-            normals[..axes].iter().fold(Vec3::ZERO, |n, &axis| n + axis * axis.dot(d))
+        // A point's local coordinates are its offsets along `normals`, and a
+        // local normal (the gradient there) maps to the world through them.
+        let normal = |origin: Vec3, normals: [Vec3; 3], gradient: &dyn Fn([f64; 3]) -> [f64; 3]| {
+            let g = gradient(normals.map(|axis| axis.dot(p - origin)));
+            (normals[0] * g[0] + normals[1] * g[1] + normals[2] * g[2]).normalize()
         };
         Some(match *self {
             Surface::Plane { normal, .. } => normal,
-            Surface::Cylinder { origin, normals } => local(origin, normals, 2).normalize(),
-            Surface::Sphere { center, normals } => local(center, normals, 3).normalize(),
+            Surface::Cylinder { origin, normals } => normal(origin, normals, &|[x, y, _]| [x, y, 0.0]),
+            Surface::Sphere { center, normals } => normal(center, normals, &|local| local),
+            Surface::Cone { apex, normals, slope } => normal(apex, normals, &|[x, y, z]| {
+                let r = x.hypot(y);
+                [x / r, y / r, -z.signum() * slope]
+            }),
+            Surface::Torus { center, normals, major } => normal(center, normals, &|[x, y, z]| {
+                let r = x.hypot(y);
+                [x - major * x / r, y - major * y / r, z]
+            }),
             Surface::Freeform => return None,
         })
     }
@@ -129,6 +153,16 @@ impl Surface {
             Surface::Sphere { center, normals } => Surface::Sphere {
                 center: matrix.transform_point(center),
                 normals: normals.map(normal),
+            },
+            Surface::Cone { apex, normals, slope } => Surface::Cone {
+                apex: matrix.transform_point(apex),
+                normals: normals.map(normal),
+                slope,
+            },
+            Surface::Torus { center, normals, major } => Surface::Torus {
+                center: matrix.transform_point(center),
+                normals: normals.map(normal),
+                major,
             },
             Surface::Freeform => Surface::Freeform,
         }

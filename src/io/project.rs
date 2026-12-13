@@ -288,6 +288,18 @@ fn put_mesh(w: &mut Vec<u8>, mesh: &Mesh) {
                 put(w, normals.map(Vec3::to_array));
             }
             Surface::Freeform => put(w, 3u8),
+            Surface::Cone { apex, normals, slope } => {
+                put(w, 4u8);
+                put(w, apex.to_array());
+                put(w, normals.map(Vec3::to_array));
+                put(w, slope);
+            }
+            Surface::Torus { center, normals, major } => {
+                put(w, 5u8);
+                put(w, center.to_array());
+                put(w, normals.map(Vec3::to_array));
+                put(w, major);
+            }
         }
     }
 }
@@ -305,6 +317,10 @@ fn get_mesh(r: &mut Cursor<&[u8]>) -> Result<Mesh, Error> {
         let axes = |r: &mut Cursor<&[u8]>| -> Result<(Vec3, [Vec3; 3]), Error> {
             Ok((get_vec3(r)?, [get_vec3(r)?, get_vec3(r)?, get_vec3(r)?]))
         };
+        let size = |r: &mut Cursor<&[u8]>| -> Result<f64, Error> {
+            let x: f64 = get(r)?;
+            if x.is_finite() && x != 0.0 { Ok(x) } else { Err(broken("a surface's size")) }
+        };
         let surface = match get::<u8>(r)? {
             0 => Surface::Plane { origin: get_vec3(r)?, normal: get_vec3(r)? },
             1 => {
@@ -316,6 +332,14 @@ fn get_mesh(r: &mut Cursor<&[u8]>) -> Result<Mesh, Error> {
                 Surface::Sphere { center, normals }
             }
             3 => Surface::Freeform,
+            4 => {
+                let (apex, normals) = axes(r)?;
+                Surface::Cone { apex, normals, slope: size(r)?.abs() }
+            }
+            5 => {
+                let (center, normals) = axes(r)?;
+                Surface::Torus { center, normals, major: size(r)? }
+            }
             _ => return Err(broken("a face's surface")),
         };
         // An import's faces face out of it: their surfaces are never reversed.
