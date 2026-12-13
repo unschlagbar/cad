@@ -9,7 +9,7 @@ use winit::dpi::PhysicalPosition;
 
 use super::{App, redraw::RedrawFlags};
 use crate::{
-    doc::{Command, Document, Feature, FeatureId, FeatureKind, Selected, SketchFeature, SketchPlane},
+    doc::{Command, Document, Feature, FeatureId, FeatureKind, Recipe, Selected, SketchFeature, SketchPlane},
     kernel::Element,
     math::{Transform, Vec3, ray_plane},
     render::{EditedSketch, Renderer},
@@ -63,6 +63,8 @@ pub struct SketchMode {
     base_moving: BTreeSet<EntityId>,
     /// `base` with the tool's next curve drawn to the cursor.
     shown: Option<Sketch>,
+    /// The model's vertices on the sketch's plane, which points snap to.
+    model_points: Vec<[f64; 2]>,
     /// Where a click would put a point, and whether it snapped.
     pub cursor: Option<([f64; 2], bool)>,
     cursor_anchor: Option<Anchor>,
@@ -86,6 +88,7 @@ impl SketchMode {
             base: Sketch::new(),
             base_moving: BTreeSet::new(),
             shown: None,
+            model_points: Vec::new(),
             cursor: None,
             cursor_anchor: None,
             hovered: None,
@@ -141,9 +144,17 @@ impl SketchMode {
         let before = (self.cursor, self.hovered);
         match at {
             Some(at) => {
-                let anchor = self.base.anchor(at, reach, &[]);
+                let mut anchor = self.base.anchor(at, reach, &[]);
                 self.hovered = self.base.nearest(at, reach, &[]);
-                let snapped = !matches!(anchor, Anchor::Free(_));
+                // A vertex of the model before a curve of the sketch.
+                if !matches!(anchor, Anchor::Point(_))
+                    && let Some(&vertex) = (self.model_points.iter())
+                        .filter(|p| (p[0] - at[0]).hypot(p[1] - at[1]) <= reach)
+                        .min_by(|a, b| (a[0] - at[0]).hypot(a[1] - at[1]).total_cmp(&(b[0] - at[0]).hypot(b[1] - at[1])))
+                {
+                    anchor = Anchor::Free(vertex);
+                }
+                let snapped = !matches!(anchor, Anchor::Free(p) if p == at);
                 self.cursor = Some((self.base.anchor_at(anchor).unwrap_or(at), snapped));
                 self.cursor_anchor = Some(anchor);
             }
@@ -237,7 +248,17 @@ impl SketchMode {
     pub fn drag_to(&mut self, at: [f64; 2]) -> Option<Sketch> {
         let (point, start) = self.drag.as_ref()?;
         let mut sketch = start.clone();
-        sketch.drag(*point, at).then_some(sketch)
+        if !sketch.drag(*point, at) {
+            return None;
+        }
+        self.shown = Some(sketch.clone());
+        Some(sketch)
+    }
+
+    /// The model's vertices that lie on the sketch's plane, in its
+    /// coordinates, for points to snap to.
+    pub fn set_model_points(&mut self, points: Vec<[f64; 2]>) {
+        self.model_points = points;
     }
 
     /// Ends a drag; the document then holds the result, or the sketch as it was.
@@ -401,6 +422,7 @@ impl App {
             None => (None, SketchPlane::Placed(Transform::IDENTITY), Transform::IDENTITY),
         };
         self.sketching = Some(SketchMode::new(&self.doc, feature, plane, frame));
+        self.refresh_sketch_snaps();
         self.selection.clear();
         self.picking = false;
         self.pending_click = None;
@@ -413,6 +435,33 @@ impl App {
         self.set_view(to);
         self.redraw.mark(RedrawFlags::SELECTION | RedrawFlags::OVERLAY);
         self.refresh_hover();
+    }
+
+    /// Gives the sketch being edited the model's vertices on its plane.
+    pub(super) fn refresh_sketch_snaps(&mut self) {
+        let Some(mode) = &self.sketching else { return };
+        let Some(to_plane) = mode.frame.matrix().inverse() else { return };
+        // Points of the model's faces on the plane, within a hundredth of the meshing tolerance.
+        let near = self.doc.tolerance() * 0.01;
+        let mut points = Vec::new();
+        for body in self.doc.tops() {
+            let (mesh, placement) = match &body.recipe {
+                Recipe::Solid(solid) => (solid.source.mesh(self.doc.tolerance()), solid.transform.matrix()),
+                Recipe::Boolean { .. } => match self.derived.shown(body.id) {
+                    Some(shown) => (shown.mesh.clone(), Transform::IDENTITY.matrix()),
+                    None => continue,
+                },
+            };
+            for vertex in &mesh.vertices {
+                let local = to_plane.transform_point(placement.transform_point(mesh.points[vertex.point as usize]));
+                if local.z.abs() <= near {
+                    points.push([local.x, local.y]);
+                }
+            }
+        }
+        if let Some(mode) = &mut self.sketching {
+            mode.set_model_points(points);
+        }
     }
 
     pub(super) fn leave_sketch(&mut self) {

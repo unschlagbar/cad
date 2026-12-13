@@ -3,16 +3,19 @@
 
 use std::{ffi::CStr, slice};
 
-use iron_oxide::graphics::{VkBase, create_shader_modul};
+use iron_oxide::graphics::{VkBase, create_shader_modul, spirv};
 use pyronyx::vk;
 
 /// What sets one scene pipeline apart from another.
 pub struct PipelineDesc<'a> {
-    /// SPIR-V with the vertex entry point `vsmain`.
+    /// SPIR-V with both entry points.
     pub spv: &'a [u8],
+    pub vertex: &'a CStr,
     pub fragment: &'a CStr,
     pub samples: vk::SampleCountFlags,
     pub bindings: &'a [vk::VertexInputBindingDescription],
+    /// Every attribute the vertex formats hold; the pipeline declares those
+    /// the vertex entry point reads.
     pub attributes: &'a [vk::VertexInputAttributeDescription],
     pub cull: vk::CullModeFlags,
     pub depth_write: bool,
@@ -45,7 +48,7 @@ pub fn create(
         vk::PipelineShaderStageCreateInfo {
             stage: vk::ShaderStageFlags::Vertex,
             module,
-            name: c"vsmain".as_ptr(),
+            name: desc.vertex.as_ptr(),
             ..Default::default()
         },
         vk::PipelineShaderStageCreateInfo {
@@ -56,11 +59,14 @@ pub fn create(
         },
     ];
 
+    let entry = desc.vertex.to_str().expect("an entry point's name is UTF-8");
+    let read = spirv::input_locations(desc.spv, entry).expect("SPIR-V with the vertex entry point");
+    let attributes: Vec<_> = (desc.attributes.iter()).filter(|a| read.contains(&a.location)).copied().collect();
     let vertex_input = vk::PipelineVertexInputStateCreateInfo {
         vertex_binding_description_count: desc.bindings.len() as u32,
         vertex_binding_descriptions: desc.bindings.as_ptr(),
-        vertex_attribute_description_count: desc.attributes.len() as u32,
-        vertex_attribute_descriptions: desc.attributes.as_ptr(),
+        vertex_attribute_description_count: attributes.len() as u32,
+        vertex_attribute_descriptions: attributes.as_ptr(),
         ..Default::default()
     };
     let input_assembly = vk::PipelineInputAssemblyStateCreateInfo {

@@ -93,3 +93,34 @@ fn a_dragged_point_moves_and_a_selected_line_is_deleted() {
     let removed = mode.removing_selected().unwrap();
     assert_eq!(removed.entities().count(), 1, "only the origin is left");
 }
+
+#[test]
+fn a_drag_shows_where_the_point_is_before_the_release() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Line));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    click(&mut doc, &mut mode, [4.0, 3.0]);
+    mode.set_tool(None);
+    mode.hover(Some([4.0, 3.0]), REACH);
+    assert!(mode.start_drag());
+    mode.drag_to([6.0, 2.0]).unwrap();
+    assert!(mode.shown().entities().any(|(_, e)| *e == Entity::Point { at: [6.0, 2.0] }));
+}
+
+#[test]
+fn a_point_drawn_near_a_vertex_of_the_model_goes_onto_it() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_model_points(vec![[1.0, 1.0], [-1.0, 1.0]]);
+    mode.set_tool(Some(SketchTool::Line));
+    mode.hover(Some([0.95, 1.08]), REACH);
+    assert_eq!(mode.cursor, Some(([1.0, 1.0], true)));
+    click(&mut doc, &mut mode, [0.95, 1.08]);
+    click(&mut doc, &mut mode, [-1.1, 0.9]);
+    let sketch = sketch_of(&doc, &mode);
+    let mut points: Vec<[f64; 2]> =
+        sketch.entities().filter_map(|(id, _)| sketch.point(id)).filter(|p| *p != [0.0, 0.0]).collect();
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(points, [[-1.0, 1.0], [1.0, 1.0]]);
+}

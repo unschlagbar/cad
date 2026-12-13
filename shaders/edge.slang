@@ -35,15 +35,14 @@ struct VSOutput
 
 // Past its ends a segment reaches as far as a dot of the same width does, so
 // a vertex dot covers the edge's end and wins it in the pick pass.
-bool outsideCap(VSOutput input)
+bool outsideCap(float2 cap, float length)
 {
     float halfWidth = push.edgeWidth * 0.5;
-    float past = max(-input.cap.x, input.cap.x - input.length);
-    return past > 0.0 && past * past + input.cap.y * input.cap.y > halfWidth * halfWidth;
+    float past = max(-cap.x, cap.x - length);
+    return past > 0.0 && past * past + cap.y * cap.y > halfWidth * halfWidth;
 }
 
-[shader("vertex")]
-VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+VSOutput vertex(VSInput input, Body body, uint instance)
 {
     float4 at = mul(push.projection, body.toView(input.at));
     float4 other = mul(push.projection, body.toView(input.other));
@@ -73,18 +72,45 @@ VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV
     return output;
 }
 
+[shader("vertex")]
+VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+{
+    return vertex(input, body, instance);
+}
+
+// What the pick pass reads.
+struct PickOutput
+{
+    float4 position : SV_Position;
+    noperspective float2 cap : CAP;
+    nointerpolation float length : LENGTH;
+    nointerpolation uint2 id : PICK_ID;
+};
+
+[shader("vertex")]
+PickOutput vspick(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+{
+    VSOutput full = vertex(input, body, instance);
+    PickOutput output;
+    output.position = full.position;
+    output.cap = full.cap;
+    output.length = full.length;
+    output.id = full.id;
+    return output;
+}
+
 [shader("fragment")]
 float4 fsmain(VSOutput input) : SV_Target
 {
-    if (outsideCap(input))
+    if (outsideCap(input.cap, input.length))
         discard;
     return lineColor(input.state);
 }
 
 [shader("fragment")]
-uint4 fspick(VSOutput input) : SV_Target
+uint4 fspick(PickOutput input) : SV_Target
 {
-    if (outsideCap(input))
+    if (outsideCap(input.cap, input.length))
         discard;
     return pickOutput(input.id, input.position.z);
 }

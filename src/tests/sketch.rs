@@ -342,8 +342,18 @@ fn an_arc_ends_in_the_direction_drawn() {
     assert_eq!(sketch.point(arc_end), Some([0.0, 2.0]));
     // Ending on a point joins it, which the solver then holds on the circle.
     let joined = sketch.draw_arc(Anchor::Point(Sketch::ORIGIN), Anchor::Free([-3.0, 0.0]), Anchor::Point(end)).unwrap();
-    let Some(&Entity::Arc { end: joined_end, .. }) = sketch.entity(joined) else { panic!() };
-    assert!(has(&sketch, &Constraint::Coincident(joined_end, end)));
+    let Some(&Entity::Arc { start: s, end: e, .. }) = sketch.entity(joined) else { panic!() };
+    assert!([s, e].iter().any(|&p| has(&sketch, &Constraint::Coincident(p, end))));
     let p = sketch.point(end).unwrap();
     assert!((p[0].hypot(p[1]) - sketch.radius(joined).unwrap()).abs() < 1e-9);
+}
+
+#[test]
+fn an_arc_takes_the_shorter_way_round() {
+    let mut sketch = Sketch::new();
+    // From +X toward -Y: a quarter turn clockwise, not three counter-clockwise.
+    let arc = sketch.draw_arc(Anchor::Point(Sketch::ORIGIN), Anchor::Free([2.0, 0.0]), Anchor::Free([0.0, -5.0])).unwrap();
+    let Some(&Entity::Arc { start, end, .. }) = sketch.entity(arc) else { panic!() };
+    assert_eq!(sketch.point(start), Some([0.0, -2.0]));
+    assert_eq!(sketch.point(end), Some([2.0, 0.0]));
 }

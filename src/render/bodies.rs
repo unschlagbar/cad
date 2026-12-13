@@ -894,6 +894,7 @@ impl Pipelines {
                 let faces = cull == vk::CullModeFlags::Back;
                 let desc = PipelineDesc {
                     spv,
+                    vertex: if pick { c"vspick" } else { c"vsmain" },
                     fragment: if pick { c"fspick" } else { c"fsmain" },
                     samples: if pick {
                         vk::SampleCountFlags::Type1

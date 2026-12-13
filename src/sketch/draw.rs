@@ -75,17 +75,27 @@ impl Sketch {
         })
     }
 
-    /// An arc around `center` from `start` counter-clockwise to the
-    /// direction of `end`.
+    /// An arc around `center` from `start` to the direction of `end`, the
+    /// shorter way round.
     pub fn draw_arc(&mut self, center: Anchor, start: Anchor, end: Anchor) -> Option<EntityId> {
         self.drawing(|s| {
             let (c, a) = (s.anchored(center)?, s.anchored(start)?);
-            // A new end point, so the arc moves no point it does not own onto its circle.
-            let b = s.add_point(s.anchor_at(end)?);
-            let arc = s.add_arc(c, a, b)?;
+            let (o, p, e) = (s.point(c)?, s.point(a)?, s.anchor_at(end)?);
+            let (r, d) = ((p[0] - o[0]).hypot(p[1] - o[1]), (e[0] - o[0]).hypot(e[1] - o[1]));
+            if r == 0.0 || d == 0.0 {
+                return None;
+            }
+            // A new end point on the circle, so the arc moves no point it does not own.
+            let b = s.add_point([o[0] + (e[0] - o[0]) * r / d, o[1] + (e[1] - o[1]) * r / d]);
+            let cross = (p[0] - o[0]) * (e[1] - o[1]) - (p[1] - o[1]) * (e[0] - o[0]);
+            // Arcs run counter-clockwise: a clockwise one starts at its end.
+            let arc = match cross >= 0.0 {
+                true => s.add_arc(c, a, b)?,
+                false => s.add_arc(c, b, a)?,
+            };
             match end {
-                Anchor::Point(p) => {
-                    let _ = s.constrain(Constraint::Coincident(b, p));
+                Anchor::Point(q) => {
+                    let _ = s.constrain(Constraint::Coincident(b, q));
                 }
                 Anchor::On { curve, .. } => s.on_curve(b, curve),
                 Anchor::Free(_) => {}

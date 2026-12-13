@@ -1,6 +1,7 @@
 // What the body pipelines share: the push constants, one body's placement
-// and the pick ids. Each pipeline's file has `vsmain`, `fsmain` for the scene
-// pass and `fspick` for the pick pass.
+// and the pick ids. Each pipeline's file has `vsmain` and `fsmain` for the
+// scene pass, and `vspick` and `fspick` for the pick pass, which writes only
+// what `fspick` reads.
 module body;
 
 // Matches `ScenePush` in `src/render/bodies.rs`.

@@ -1117,6 +1117,7 @@ impl App {
         {
             self.leave_sketch();
         }
+        self.refresh_sketch_snaps();
         ui::show_history(&mut self.ui, &self.doc);
         self.update_derived(before);
         if self.selection.retain(&self.doc, &self.derived) {
@@ -1186,6 +1187,7 @@ impl App {
             self.computing_from = None;
         }
         self.selection.retain(&self.doc, &self.derived);
+        self.refresh_sketch_snaps();
         self.redraw
             .mark(RedrawFlags::GEOMETRY | RedrawFlags::SELECTION | RedrawFlags::OVERLAY);
     }

@@ -24,8 +24,7 @@ struct VSOutput
     nointerpolation uint state : STATE;
 };
 
-[shader("vertex")]
-VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+VSOutput vertex(VSInput input, Body body, uint instance)
 {
     VSOutput output;
     float4 clip = mul(push.projection, body.toView(input.position));
@@ -34,6 +33,31 @@ VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV
     output.corner = input.corner;
     output.state = stateOf(body, push);
     output.id = pickId(instance, PICK_VERTEX, input.vertex);
+    return output;
+}
+
+[shader("vertex")]
+VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+{
+    return vertex(input, body, instance);
+}
+
+// What the pick pass reads.
+struct PickOutput
+{
+    float4 position : SV_Position;
+    float2 corner : CORNER;
+    nointerpolation uint2 id : PICK_ID;
+};
+
+[shader("vertex")]
+PickOutput vspick(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+{
+    VSOutput full = vertex(input, body, instance);
+    PickOutput output;
+    output.position = full.position;
+    output.corner = full.corner;
+    output.id = full.id;
     return output;
 }
 
@@ -46,7 +70,7 @@ float4 fsmain(VSOutput input) : SV_Target
 }
 
 [shader("fragment")]
-uint4 fspick(VSOutput input) : SV_Target
+uint4 fspick(PickOutput input) : SV_Target
 {
     if (length(input.corner) > 1.0)
         discard;

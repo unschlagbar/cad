@@ -24,8 +24,7 @@ struct VSOutput
 
 static const float3 BASE = float3(0.74, 0.735, 0.72);
 
-[shader("vertex")]
-VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+VSOutput vertex(VSInput input, Body body, uint instance)
 {
     VSOutput output;
     output.viewNormal = body.normalToView(input.normal);
@@ -33,6 +32,29 @@ VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV
     output.position = pullToEye(clip, push.pull, push.depthUnit);
     output.state = stateOf(body, push);
     output.id = pickId(instance, PICK_FACE, input.face);
+    return output;
+}
+
+[shader("vertex")]
+VSOutput vsmain(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+{
+    return vertex(input, body, instance);
+}
+
+// What the pick pass reads.
+struct PickOutput
+{
+    float4 position : SV_Position;
+    nointerpolation uint2 id : PICK_ID;
+};
+
+[shader("vertex")]
+PickOutput vspick(VSInput input, [[vk::location(5)]] Body body, uint instance : SV_VulkanInstanceID)
+{
+    VSOutput full = vertex(input, body, instance);
+    PickOutput output;
+    output.position = full.position;
+    output.id = full.id;
     return output;
 }
 
@@ -45,7 +67,7 @@ float4 fsmain(VSOutput input) : SV_Target
 }
 
 [shader("fragment")]
-uint4 fspick(VSOutput input) : SV_Target
+uint4 fspick(PickOutput input) : SV_Target
 {
     return pickOutput(input.id, input.position.z);
 }

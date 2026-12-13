@@ -191,3 +191,19 @@ fn facing_a_plane_looks_along_its_normal_with_its_right_to_the_right() {
     let moved = right_of(&camera, Vec3::Y);
     assert!(moved.x > 0.0 && moved.y.abs() < moved.x * 1e-3);
 }
+
+/// The body pipelines declare only the attributes their entry points read,
+/// so the validation layer has nothing to warn about.
+#[test]
+fn entry_points_read_only_what_they_use() {
+    use iron_oxide::graphics::spirv::input_locations;
+    let mesh = include_bytes!("../../spv/mesh.spv");
+    // Position, normal, face; the placement, the normal axes and the state.
+    assert_eq!(input_locations(mesh, "vsmain"), Some(vec![0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12]));
+    // The pick needs neither normals nor the highlight state.
+    assert_eq!(input_locations(mesh, "vspick"), Some(vec![0, 2, 5, 6, 7, 8]));
+    let edge = include_bytes!("../../spv/edge.spv");
+    assert_eq!(input_locations(edge, "vsmain"), Some(vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 12]));
+    assert_eq!(input_locations(edge, "nothing"), None);
+    assert_eq!(input_locations(b"not spir-v", "vsmain"), None);
+}
