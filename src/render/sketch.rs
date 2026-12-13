@@ -30,14 +30,13 @@ const FREE: RGBA = RGBA::rgb(0x5c, 0xa8, 0xff);
 const REFERENCE: RGBA = RGBA::rgb(0xc4, 0x8c, 0xff);
 const HOVERED: RGBA = RGBA::rgb(0xff, 0xd0, 0x80);
 const SELECTED: RGBA = RGBA::rgb(0xff, 0x9a, 0x3c);
-/// Constraint icons, dimension lines and values.
-const MARK: RGBA = RGBA::grey(0xd8);
-/// Under every line, so it reads over a light face too.
-const HALO: RGBA = RGBA::rgba(0x14, 0x16, 0x1a, 0xb0);
-/// How far the halo reaches past a line on each side, in logical pixels.
-const HALO_WIDTH: f32 = 1.0;
+/// Constraint icons and dimension lines: an accent of their own, of a
+/// lightness that reads over light faces and the dark background alike.
+const MARK: RGBA = RGBA::rgb(0x2e, 0xc4, 0xa6);
+/// Dimension values, on their panels.
+const VALUE: RGBA = RGBA::grey(0xf0);
 /// Under labels and icons.
-const PANEL: RGBA = RGBA::rgba(0x1c, 0x1f, 0x24, 0xe8);
+const PANEL: RGBA = RGBA::rgba(0x1c, 0x1f, 0x24, 0xc0);
 const PANEL_BORDER: RGBA = RGBA::grey(0x48);
 /// Space around a label's text inside its panel, in logical pixels.
 const PANEL_PADDING: f32 = 8.0;
@@ -217,26 +216,10 @@ pub struct SketchOverlay {
     labels: Vec<(OverlayText, String)>,
 }
 
-/// One pass over the lines: the dark halo under them, or the lines.
-#[derive(Clone, Copy, PartialEq)]
-enum Pass {
-    Halo,
-    Lines,
-}
-
-impl Pass {
-    fn stroke(self, color: RGBA, width: f32) -> Stroke {
-        match self {
-            Pass::Halo => Stroke::solid(HALO, width + HALO_WIDTH * 2.0),
-            Pass::Lines => Stroke::solid(color, width),
-        }
-    }
-}
-
 impl SketchOverlay {
-    /// Draws in levels, so everything reads over the model as well as over
-    /// the background: a dark halo under every line, the lines, then dark
-    /// panels under the labels and icons, then their text and strokes.
+    /// Draws in levels: the lines, then panels under the labels and icons,
+    /// then their text and strokes, so they read over the model as well as
+    /// over the background.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -253,13 +236,15 @@ impl SketchOverlay {
             .filter(|f| matches!(f.kind, FeatureKind::Sketch(_)) && Some(f.id) != skip)
             .filter_map(|f| Some((doc.sketch(f.id)?, doc.frame(f.id)?)))
             .collect();
-        let Some(edited) = edited else {
-            for pass in [Pass::Halo, Pass::Lines] {
-                self.idle(overlay, camera, viewport, &idle, pass);
-                overlay.raise();
+        for &(sketch, frame) in &idle {
+            let projection = Projection::new(camera, viewport, frame);
+            for (id, entity) in sketch.entities() {
+                if !matches!(entity, Entity::Point { .. }) && !sketch.is_reference(id) {
+                    self.curve(overlay, &projection, sketch, id, Stroke::solid(IDLE, 1.0));
+                }
             }
-            return;
-        };
+        }
+        let Some(edited) = edited else { return };
         let projection = Projection::new(camera, viewport, edited.frame);
         let highlight = |item: Item| {
             if edited.hovered == Some(item) {
@@ -292,7 +277,7 @@ impl SketchOverlay {
         for mark in &marks {
             let (MarkShape::Label { .. }, Some(constraint)) = (mark.shape, sketch.constraint(mark.constraint)) else { continue };
             if self.labels.len() == sizes.len() {
-                let mut text = OverlayText::new(FontSize::Small, MARK);
+                let mut text = OverlayText::new(FontSize::Small, VALUE);
                 text.layout.tabular_digits = true;
                 self.labels.push((text, String::new()));
             }
@@ -308,39 +293,35 @@ impl SketchOverlay {
         }
         let mark_color = |mark: &Mark| highlight(Item::Constraint(mark.constraint)).unwrap_or(MARK);
         let padding = Vec2::new(PANEL_PADDING, PANEL_PADDING * 0.5) * scale_factor;
-        for pass in [Pass::Halo, Pass::Lines] {
-            self.idle(overlay, camera, viewport, &idle, pass);
-            for (id, entity) in sketch.entities() {
-                if !matches!(entity, Entity::Point { .. }) && shown(id) {
-                    self.curve(overlay, &projection, sketch, id, pass.stroke(color(id), 1.5));
-                }
+        for (id, entity) in sketch.entities() {
+            if !matches!(entity, Entity::Point { .. }) && shown(id) {
+                self.curve(overlay, &projection, sketch, id, Stroke::solid(color(id), 1.5));
             }
-            for (id, entity) in sketch.entities() {
-                if let Entity::Point { at } = entity
-                    && shown(id)
-                    && let Some(p) = projection.point(*at)
-                {
-                    overlay.arc(p, POINT * 0.5 * scale_factor, 0.0, TAU as f32, pass.stroke(color(id), POINT * 2.0));
-                }
-            }
-            let mut label = 0;
-            for mark in &marks {
-                let MarkShape::Label { measured, place } = mark.shape else { continue };
-                let Some(constraint) = sketch.constraint(mark.constraint) else { continue };
-                let gap = (sizes[label] + padding) * 0.5 + Vec2::new(GAP, GAP) * scale_factor;
-                let diameter = matches!(constraint, Constraint::Diameter { .. });
-                self.dimension(overlay, &projection, measured, place, mark.at, gap, diameter, pass.stroke(mark_color(mark), 1.0));
-                label += 1;
-            }
-            if pass == Pass::Lines
-                && let Some((at, snapped)) = edited.cursor
-                && let Some(p) = projection.point(at)
-            {
-                let color = if snapped { HOVERED } else { FREE };
-                overlay.arc(p, SNAP * scale_factor, 0.0, TAU as f32, Stroke::solid(color, 1.5));
-            }
-            overlay.raise();
         }
+        for (id, entity) in sketch.entities() {
+            if let Entity::Point { at } = entity
+                && shown(id)
+                && let Some(p) = projection.point(*at)
+            {
+                overlay.arc(p, POINT * 0.5 * scale_factor, 0.0, TAU as f32, Stroke::solid(color(id), POINT * 2.0));
+            }
+        }
+        let mut label = 0;
+        for mark in &marks {
+            let MarkShape::Label { measured, place } = mark.shape else { continue };
+            let Some(constraint) = sketch.constraint(mark.constraint) else { continue };
+            let gap = (sizes[label] + padding) * 0.5 + Vec2::new(GAP, GAP) * scale_factor;
+            let diameter = matches!(constraint, Constraint::Diameter { .. });
+            self.dimension(overlay, &projection, measured, place, mark.at, gap, diameter, Stroke::solid(mark_color(mark), 1.0));
+            label += 1;
+        }
+        if let Some((at, snapped)) = edited.cursor
+            && let Some(p) = projection.point(at)
+        {
+            let color = if snapped { HOVERED } else { FREE };
+            overlay.arc(p, SNAP * scale_factor, 0.0, TAU as f32, Stroke::solid(color, 1.0));
+        }
+        overlay.raise();
         let mut label = 0;
         for mark in &marks {
             let border = Stroke::solid(highlight(Item::Constraint(mark.constraint)).unwrap_or(PANEL_BORDER), 1.0);
@@ -365,22 +346,10 @@ impl SketchOverlay {
                     let (text, string) = &mut self.labels[label];
                     text.color = match edited.editing {
                         Some((id, _)) if id == mark.constraint => HOVERED,
-                        _ => mark_color(mark),
+                        _ => highlight(Item::Constraint(mark.constraint)).unwrap_or(VALUE),
                     };
                     overlay.text(text, string, mark.at);
                     label += 1;
-                }
-            }
-        }
-    }
-
-    /// The sketches not being edited, dim.
-    fn idle(&mut self, overlay: &mut Overlay, camera: &OrbitCamera, viewport: Rect2D, idle: &[(&Sketch, Transform)], pass: Pass) {
-        for &(sketch, frame) in idle {
-            let projection = Projection::new(camera, viewport, frame);
-            for (id, entity) in sketch.entities() {
-                if !matches!(entity, Entity::Point { .. }) && !sketch.is_reference(id) {
-                    self.curve(overlay, &projection, sketch, id, pass.stroke(IDLE, 1.0));
                 }
             }
         }
