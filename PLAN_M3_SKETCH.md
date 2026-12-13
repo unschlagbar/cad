@@ -1,0 +1,93 @@
+# Plan M3, sketch: everything a sketch needs
+
+As of December 13, 2026. The subplan of `PLAN_M3.md` step 5 (sketch mode), meant to be read cold. It lists what a sketch has, what it still needs, and the order of the work. Work follows the order below; anything new that comes up goes into this plan first, not straight into code. `PLAN_M3.md`'s decisions hold here; this plan adds the ones marked **proposed**, which wait for the user.
+
+The measure is `PLAN_EN.md` Section 7 (line, arc, circle, rectangle, spline; coincident, parallel, perpendicular, tangent, concentric, equal, symmetric, dimension; the solver shows what is free and names conflicts), the overlay items V4, V6, V7 and W7, and the M3 exit: a servo mount made entirely in the program. Items the servo mount needs are marked **(exit)**; the others make the sketch complete for real parts but may follow the exit.
+
+Paths are relative to `src/`. Effort: S up to about a day, M days to two weeks.
+
+---
+
+## 1. What a sketch has (December 13)
+
+- **Model** (`sketch`): points, lines, circles, arcs in the sketch's own axes, a fixed origin point; ids never given out twice. Constraints: coincident, point on line, point on curve, horizontal, vertical, parallel, perpendicular, tangent (inside or outside), concentric, equal, symmetric, midpoint; dimensions: distance, point to line, length, angle, radius, diameter. Placed dimension labels that follow what they measure.
+- **Solver**: least-norm damped Newton over the points' coordinates and radii, sparse; refuses what does not fit and names the constraints a new one conflicts with or follows from; degrees of freedom and the entities that can still move. A drag of 50 linked rectangles solves in 0.45 ms.
+- **References to the model**: the model's edges and corners on the sketch's plane are fixed references, named by faces, placed again at every evaluation; a sketch that cannot follow keeps its positions and draws in red what no longer holds.
+- **Profiles**: the closed regions of the curves, holes included, named by their curves.
+- **Sketch mode** (`app/sketching.rs`): Tab enters on a flat face or the origin plane facing the view; the view turns to it. Tools `L` (chained lines), `C`, `A`, `R`; snapping to points, curves and references within 8 px; guide lines level or upright from points; inferred coincident, on-curve, horizontal and vertical. A click selects (Shift toggles); a point or a label drags; `X` deletes; `D` dimensions and types the value (units, arithmetic); a double click types it again; `Shift+C` offers constraints in a pie menu. Colours: free blue, defined white, references violet, conflicts red. Each change is one undo step.
+- **Project file**: entities, constraints, labels, references (version 4).
+
+## 2. What it still lacks
+
+Grouped by subject. The order of work is Section 4.
+
+**Selecting and editing**
+- Box select in sketch mode, select all, and the entities of a selected constraint shown when it is hovered. **(exit)**
+- Dragging a line (both ends move), a circle or arc by its rim (the radius changes) and the whole selection at once. **(exit)**
+- Construction geometry: an entity drawn dashed that constrains but bounds no region (centre lines, symmetry axes). **(exit)**
+- Copy, paste and duplicate of entities with the constraints among them.
+
+**Drawing**
+- Rectangle from its centre; a point on its own; a slot; a regular polygon. **(exit: centre rectangle, point)**
+- Arc by three points, and a tangent arc continuing a line chain. **(exit: tangent arc)**
+- Snapping to midpoints, centres and circle quadrants; inferring tangent where an arc leaves a line, and midpoint where a point snapped to one. **(exit)**
+
+**Editing tools**
+- Trim and extend at the nearest crossings, keeping the constraints that still apply. **(exit: trim)**
+- Fillet a sketch corner with an arc of a radius (tangent and coincident constraints, the radius dimension), because 3D fillets are M4. **(exit)**
+- Offset a chain of curves; mirror entities across a line; a linear and a circular pattern.
+
+**Dimensions**
+- Horizontal and vertical distance; point to circle, circle to circle and line to circle (to the rim); the angle of a line to the sketch's axes; arc length. **(exit: horizontal and vertical distance)**
+- Driven dimensions: a value shown but not imposed, offered when a dimension would be redundant instead of refusing it.
+- Dimensions to references (the model's edges and corners) work like any dimension; check them.
+
+**The model and planes**
+- A model edge as sketch geometry: a command that turns a reference into a curve of the sketch constrained onto it, so it can bound a region. **(exit)**
+- Projecting edges that do not lie on the plane (an edge parallel to it, a circle above it) into the sketch as references.
+- Sketches on a plane offset from a face or an origin plane (a plane feature), for features that start in the air.
+
+**Regions and the sketch outside its mode**
+- Regions shown while sketching (a faint tint of each closed region) and picked by a click inside, after points, curves and marks. **(exit)**
+- Sketches visible outside sketch mode (dim, as now) with a way to hide them; a sketch's status in the status line: fully defined, or how many degrees of freedom are left. **(exit: status)**
+
+**Solver and scale**
+- Splitting the solver into independent clusters; the dependence check made sparse (dense now, a few ms at 350 constraints).
+- A bench scenario: a drag in a sketch of 200 constraints, against the proposed budget of 2 ms of solving and a frame within the refresh.
+
+**Not in this plan**: splines (unless the servo mount needs one), ellipses, text, sketch blocks, equations and named parameters (M4), 3D sketches.
+
+---
+
+## 3. Decisions
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Keys in sketch mode | **Proposed**: `L` line, `C` circle, `A` arc, `R` rectangle (as now); `P` point, `S` slot, `Shift+P` polygon; `Q` toggles construction on the selection (as in Onshape); `T` trim, `Shift+T` extend, `F` fillet, `O` offset, `M` mirror; `B` box selects as in the scene, and Ctrl+A selects all, because `A` draws an arc; Ctrl+C, Ctrl+V and Shift+D copy, paste and duplicate. | Sketch keys name what they draw; the scene's selection keys stay where they do not collide. |
+| Tool variants | **Proposed**: a variant is chosen while the tool runs, not by another key: in `R`, Ctrl at the first click draws from the centre; in `A`, Ctrl draws through three points; in the line tool, `A` switches the next segment to a tangent arc and back. The status line shows the variant keys. | Fewer keys to learn; the variant is visible where it is used. |
+| Construction geometry | **Proposed**: a flag on the entity (not a separate kind), saved in the project file (version 5); it is constrained and dimensioned like any entity, drawn dashed, and never bounds a region. | One mechanism, so every tool and constraint works on it unchanged. |
+| Trim | **Proposed**: a click on a piece of a curve removes that piece up to the nearest crossings or ends; a piece between two crossings splits the curve in two, each keeping the constraints that still apply to it, the others dropped (listed in the status line). | What Onshape and Fusion do; a removed constraint is said, never silent. |
+| Driven dimensions | **Proposed**: a dimension that would be redundant is added as driven (shown in brackets, dimmed, updated by the solve, never imposed) instead of being refused; one that conflicts is still refused. | The user asks for a value to see it; refusing it is surprising. |
+| Region picking | **Proposed**: inside a closed region a click selects the region when no point, curve or mark is within reach; the hovered region is tinted. Outside sketch mode regions are reached through the extrude and revolve tools and the feature list. | Points and curves stay easy to pick; regions are what extrude takes. |
+
+---
+
+## 4. Order of work
+
+Each sub-step ends with its tests in `src/tests/` (`sketch.rs` for the model, `sketching.rs` for the mode without a window, `render.rs` for marks and overlays), a debug run without validation warnings after render changes, CLAUDE.md updated, and one commit. Sub-steps marked **(exit)** come first.
+
+1. **The user's tryout** (S). The user uses sketch mode as it is and lists what feels wrong; those fixes come first. Nothing is added here beyond the list.
+2. **Selecting** (S) **(exit)**: box select, select all, the hovered constraint's entities highlighted, the sketch's status (fully defined, or the degrees of freedom left) in the status line.
+3. **Dragging** (S) **(exit)**: lines by their middle, circles and arcs by the rim, the whole selection; each a preview while it runs and one step at the release, as a point's drag.
+4. **Construction geometry** (S) **(exit)**: the flag, `Q`, dashed drawing, left out of regions; project file version 5.
+5. **Snapping and inference** (S) **(exit)**: midpoints, centres, quadrants; tangent and midpoint inferred.
+6. **More drawing** (M) **(exit, then the rest)**: centre rectangle, point, tangent arc in the line chain; then three-point arc, slot, polygon.
+7. **Dimensions** (M) **(exit, then the rest)**: horizontal and vertical distance; then point, line and circle to a circle's rim, angle to the axes, arc length; driven dimensions; dimensions to references checked.
+8. **Trim and fillet** (M) **(exit)**: trim, then extend, then the sketch fillet.
+9. **Model edges as geometry** (S) **(exit)**: a reference turned into a sketch curve constrained onto it; then projected edges off the plane.
+10. **Regions** (S) **(exit)**: tinted while sketching, picked by a click inside; this is `PLAN_M3.md` step 6.1, done here.
+11. **Copy, offset, mirror, patterns** (M): copy, paste, duplicate; offset of a chain; mirror; linear and circular patterns.
+12. **Planes and visibility** (S): offset planes as features; hiding sketches outside sketch mode.
+13. **Solver at scale** (M): clusters, sparse dependence, the bench's sketch drag against the budget.
+
+After step 10 the sketch has everything the servo mount needs, and `PLAN_M3.md` goes on with step 6 (the extrude and revolve tools) while steps 11 to 13 may follow in parallel or after the exit.
