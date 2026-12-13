@@ -83,3 +83,18 @@ fn a_last_hole_changes_its_diameter_and_depth() {
     assert_eq!(op.command(), Command::AddFeatures(vec![(2, feature)]));
     assert_eq!(op.rows().len(), 2);
 }
+
+#[test]
+fn typed_values_take_units_into_the_shown_unit() {
+    use crate::render::{Display, Unit};
+    use iron_oxide::ui::parse_number;
+    let display = Display { unit: Unit::Cm, ..Display::default() };
+    let length = Field::Diameter.units(&display);
+    let cm = |text| parse_number(text, &length).unwrap();
+    assert!((cm("1in") - 2.54).abs() < 1e-12);
+    assert!((cm("2 + 5mm") - 2.5).abs() < 1e-12);
+    assert!((Field::Diameter.model(cm("12mm/2"), &display) - 6.0).abs() < 1e-12);
+    let angle = Field::Turn.units(&display);
+    assert!((parse_number("1rad", &angle).unwrap() - 57.29577951308232).abs() < 1e-9);
+    assert_eq!(parse_number("1mm", &Field::Factor(0).units(&display)), None);
+}

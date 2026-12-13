@@ -5,7 +5,7 @@
 
 use iron_oxide::{
     node, rect,
-    ui::{Container, ElementFlags, FlexAxis, NumberField, Text, TextInput, Ui, UiElement, UiUnit},
+    ui::{Container, ElementFlags, FlexAxis, NumberField, Text, TextInput, Ui, UiElement, UiUnit, Unit},
 };
 
 use super::{caption, field_frame, gap, label, theme::DIM};
@@ -111,6 +111,17 @@ impl Field {
         }
     }
 
+    /// The units typed values may use, as factors to the shown unit.
+    pub fn units(self, display: &Display) -> Vec<Unit> {
+        let length = |name, mm| Unit { name, factor: display.unit.length(mm) };
+        let angle = |name, degrees| Unit { name, factor: degrees };
+        match self.quantity() {
+            Quantity::Length => vec![length("mm", 1.0), length("cm", 10.0), length("m", 1000.0), length("in", 25.4)],
+            Quantity::Angle => vec![angle("°", 1.0), angle("deg", 1.0), angle("rad", 180.0 / std::f64::consts::PI)],
+            Quantity::Factor => Vec::new(),
+        }
+    }
+
     /// A number field for this field in a panel with base message `base`.
     fn number_field(self, base: u16, display: &Display) -> NumberField {
         // Per pixel of drag and per Ctrl step, as shown.
@@ -130,6 +141,7 @@ impl Field {
             speed,
             step,
             decimals: display.decimals,
+            units: self.units(display),
             message: base + self.code(),
             ..Default::default()
         }

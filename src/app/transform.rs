@@ -212,7 +212,7 @@ impl TransformTool {
     /// Computes the value for the current input and stores it. `scale` is
     /// the UI scale factor.
     pub fn update(&mut self, keys: Keys, unit: Unit, scale: f32) {
-        let typed = parse_number(&self.typed);
+        let typed = parse_number(&self.typed, &[]);
         self.value = match self.tool {
             Tool::Move => self.move_value(typed, keys, unit, scale),
             Tool::Rotate => self.rotate_value(typed, keys),

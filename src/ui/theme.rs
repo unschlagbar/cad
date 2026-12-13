@@ -40,6 +40,7 @@ pub fn theme() -> Theme {
             tooltip: FIELD,
             tooltip_border: RGBA::rgb(0x3a, 0x37, 0x34),
             focus: FOCUS,
+            error: RGBA::rgb(0xe0, 0x5a, 0x4f),
             shadow: RGBA::rgba(0, 0, 0, 0x80),
         },
         metrics: Metrics {
