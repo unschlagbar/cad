@@ -48,6 +48,7 @@ pub fn theme() -> Theme {
             small_font_size: 11.0,
             icon_size: 15.0,
             control_height: 24.0,
+            tool_button: 32.0,
             row_height: 22.0,
             corner: CORNER,
             popup_corner: CORNER,

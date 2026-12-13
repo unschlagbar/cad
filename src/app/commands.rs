@@ -1,0 +1,290 @@
+//! What the UI says about each `Action`: its name and icon, and the toolbar's
+//! buttons for each mode. Keys come from the bindings (`Shortcuts::key`), so
+//! every place that names a command reads it from here.
+
+use iron_oxide::ui::ListRow;
+
+use super::{
+    App,
+    shortcuts::{Action, Context},
+    sketching::SketchTool,
+    transform::Tool,
+};
+use crate::{
+    doc::{Op, PickMode},
+    render::ViewPreset,
+    ui::{self, ToolbarButton, icons},
+};
+
+/// The toolbar's groups in the scene.
+const SCENE_TOOLBAR: &[&[Action]] = &[
+    &[Action::ToggleSketch],
+    &[Action::AddMenu, Action::Hole],
+    &[
+        Action::Boolean(Op::Difference),
+        Action::Boolean(Op::Union),
+        Action::Boolean(Op::Intersection),
+    ],
+    &[Action::Import, Action::Export],
+    &[Action::Search],
+];
+
+/// The toolbar's groups in sketch mode.
+const SKETCH_TOOLBAR: &[&[Action]] = &[
+    &[
+        Action::SketchTool(SketchTool::Line),
+        Action::SketchTool(SketchTool::Circle),
+        Action::SketchTool(SketchTool::Arc),
+        Action::SketchTool(SketchTool::Rectangle),
+    ],
+    &[Action::Dimension, Action::ConstrainMenu],
+    &[Action::ToggleSketch],
+    &[Action::Search],
+];
+
+/// What the command search offers in the scene, besides the toolbar.
+const SCENE_SEARCH: &[Action] = &[
+    Action::Transform(Tool::Move),
+    Action::Transform(Tool::Rotate),
+    Action::Transform(Tool::Scale),
+    Action::Duplicate,
+    Action::DeleteSelected,
+    Action::SelectAll,
+    Action::SelectNone,
+    Action::BoxSelect,
+    Action::PickMode(PickMode::Vertices),
+    Action::PickMode(PickMode::Edges),
+    Action::PickMode(PickMode::Faces),
+    Action::PickMode(PickMode::Bodies),
+    Action::FrameSelected,
+];
+
+/// What the command search offers in sketch mode, besides the toolbar.
+const SKETCH_SEARCH: &[Action] = &[Action::DeleteSelected];
+
+/// What the command search offers in every mode.
+const GLOBAL_SEARCH: &[Action] = &[
+    Action::Undo,
+    Action::Redo,
+    Action::FrameAll,
+    Action::View(ViewPreset::Top),
+    Action::View(ViewPreset::Front),
+    Action::View(ViewPreset::Right),
+    Action::View(ViewPreset::Bottom),
+    Action::View(ViewPreset::Back),
+    Action::View(ViewPreset::Left),
+    Action::View(ViewPreset::Iso),
+    Action::ToggleOrthographic,
+    Action::TogglePanel,
+    Action::ToggleFullscreen,
+    Action::Open,
+    Action::Save,
+    Action::SaveAs,
+];
+
+/// Every command the search offers in the mode: the toolbar's, then the
+/// mode's others, then those of every mode.
+pub fn searchable(sketching: bool) -> Vec<Action> {
+    let (groups, _) = toolbar(sketching);
+    let others = if sketching { SKETCH_SEARCH } else { SCENE_SEARCH };
+    let mut actions: Vec<Action> = groups.iter().flat_map(|group| group.iter()).copied().collect();
+    actions.retain(|&action| action != Action::Search);
+    for &action in others.iter().chain(GLOBAL_SEARCH) {
+        if !actions.contains(&action) {
+            actions.push(action);
+        }
+    }
+    actions
+}
+
+/// The toolbar's groups and the shortcut contexts of the mode.
+pub fn toolbar(sketching: bool) -> (&'static [&'static [Action]], &'static [Context]) {
+    match sketching {
+        true => (SKETCH_TOOLBAR, &[Context::Sketch, Context::Global]),
+        false => (SCENE_TOOLBAR, &[Context::Scene, Context::Global]),
+    }
+}
+
+/// The toolbar's buttons for `actions`, with the keys `key` gives.
+pub fn toolbar_buttons(
+    groups: &[&[Action]],
+    sketching: bool,
+    key: impl Fn(Action) -> String,
+) -> Vec<Vec<ToolbarButton>> {
+    groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|&action| ToolbarButton {
+                    icon: icon(action, sketching).expect("a toolbar action has an icon"),
+                    name: name(action, sketching),
+                    key: key(action),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// What `action` is called; `sketching` names the sketch toggle for what it does.
+pub fn name(action: Action, sketching: bool) -> &'static str {
+    match action {
+        Action::FrameAll => "Frame all",
+        Action::View(view) => match view {
+            ViewPreset::Top => "Top view",
+            ViewPreset::Bottom => "Bottom view",
+            ViewPreset::Front => "Front view",
+            ViewPreset::Back => "Back view",
+            ViewPreset::Right => "Right view",
+            ViewPreset::Left => "Left view",
+            ViewPreset::Iso => "Isometric view",
+        },
+        Action::ToggleOrthographic => "Orthographic",
+        Action::ToggleFullscreen => "Full screen",
+        Action::TogglePanel => "Side panel",
+        Action::CancelModal => "Cancel",
+        Action::CancelWork => "Cancel work",
+        Action::Undo => "Undo",
+        Action::Redo => "Redo",
+        Action::AddMenu => "Add",
+        Action::Hole => "Hole",
+        Action::Import => "Import",
+        Action::Export => "Export STL",
+        Action::Open => "Open",
+        Action::Save => "Save",
+        Action::SaveAs => "Save as",
+        Action::PickMode(mode) => match mode {
+            PickMode::Mixed => "Pick anything",
+            PickMode::Vertices => "Pick vertices",
+            PickMode::Edges => "Pick edges",
+            PickMode::Faces => "Pick faces",
+            PickMode::Bodies => "Pick bodies",
+        },
+        Action::SelectAll => "Select all",
+        Action::SelectNone => "Select none",
+        Action::BoxSelect => "Box select",
+        Action::DeleteSelected => "Delete",
+        Action::FrameSelected => "Frame selection",
+        Action::Transform(tool) => match tool {
+            Tool::Move => "Move",
+            Tool::Rotate => "Rotate",
+            Tool::Scale => "Scale",
+        },
+        Action::Duplicate => "Duplicate",
+        Action::Boolean(op) => match op {
+            Op::Difference => "Difference",
+            Op::Union => "Union",
+            Op::Intersection => "Intersection",
+        },
+        Action::Constrain { .. } => "Constrain to an axis",
+        Action::ConfirmModal => "Confirm",
+        Action::ToggleSketch if sketching => "Finish sketch",
+        Action::ToggleSketch => "Sketch",
+        Action::SketchTool(tool) => match tool {
+            SketchTool::Line => "Line",
+            SketchTool::Circle => "Circle",
+            SketchTool::Arc => "Arc",
+            SketchTool::Rectangle => "Rectangle",
+        },
+        Action::SketchBack => "Back",
+        Action::Dimension => "Dimension",
+        Action::ConstrainMenu => "Constrain",
+        Action::Search => "Search commands",
+    }
+}
+
+/// The icon of `action`, where it has one.
+pub fn icon(action: Action, sketching: bool) -> Option<char> {
+    Some(match action {
+        Action::FrameAll => icons::HOUSE,
+        Action::Undo => icons::UNDO,
+        Action::Redo => icons::REDO,
+        Action::AddMenu => icons::BOX,
+        Action::Hole => icons::HOLE,
+        Action::Import => icons::IMPORT,
+        Action::Export => icons::EXPORT,
+        Action::Boolean(Op::Difference) => icons::DIFFERENCE,
+        Action::Boolean(Op::Union) => icons::UNION,
+        Action::Boolean(Op::Intersection) => icons::INTERSECTION,
+        Action::ToggleSketch if sketching => icons::FINISH,
+        Action::ToggleSketch => icons::SKETCH,
+        Action::SketchTool(SketchTool::Line) => icons::LINE,
+        Action::SketchTool(SketchTool::Circle) => icons::CIRCLE,
+        Action::SketchTool(SketchTool::Arc) => icons::ARC,
+        Action::SketchTool(SketchTool::Rectangle) => icons::RECTANGLE,
+        Action::Dimension => icons::DIMENSION,
+        Action::ConstrainMenu => icons::CONSTRAIN,
+        Action::Search => icons::SEARCH,
+        _ => return None,
+    })
+}
+
+impl App {
+    /// Builds the toolbar for the mode when the mode changed, and shows
+    /// which tool runs and which buttons can act.
+    pub(super) fn refresh_toolbar(&mut self) {
+        let sketching = self.sketching.is_some();
+        let (groups, contexts) = toolbar(sketching);
+        if self.toolbar_for != Some(sketching) {
+            let buttons = toolbar_buttons(groups, sketching, |action| self.shortcuts.key(contexts, action));
+            self.toolbar.build(&mut self.ui, &buttons);
+            self.toolbar_for = Some(sketching);
+        }
+        for (i, &action) in groups.iter().flat_map(|group| group.iter()).enumerate() {
+            let active = match action {
+                Action::SketchTool(tool) => self.sketching.as_ref().is_some_and(|mode| mode.tool == Some(tool)),
+                Action::Hole => self.placing_hole,
+                _ => false,
+            };
+            let enabled = self.can_run(action);
+            self.toolbar.show_state(&mut self.ui, i, active, enabled);
+        }
+    }
+
+    /// Opens the search over the commands that can run now, each with its key.
+    pub(super) fn open_search(&mut self) {
+        let sketching = self.sketching.is_some();
+        let (_, contexts) = toolbar(sketching);
+        let mut actions = searchable(sketching);
+        actions.retain(|&action| self.can_run(action));
+        let rows = actions
+            .iter()
+            .map(|&action| ListRow {
+                label: name(action, sketching).into(),
+                detail: self.shortcuts.key(contexts, action),
+            })
+            .collect();
+        self.search_actions = actions;
+        self.ui.open_search("Commands", rows, ui::SEARCH);
+    }
+
+    /// The command the search chose, by its row.
+    pub(super) fn searched(&mut self, row: usize) -> Option<Action> {
+        self.search_actions.get(row).copied()
+    }
+
+    /// The action of the toolbar button an event's `message` names.
+    pub(super) fn toolbar_action(&self, message: u16) -> Option<Action> {
+        let i = self.toolbar.button(message)?;
+        let (groups, _) = toolbar(self.toolbar_for?);
+        groups.iter().flat_map(|group| group.iter()).nth(i).copied()
+    }
+
+    /// Whether `action` would do anything now; a toolbar button that would
+    /// not is dimmed.
+    fn can_run(&self, action: Action) -> bool {
+        let sketch_selection = self.sketching.as_ref().map(|mode| !mode.selected.is_empty());
+        match action {
+            Action::Boolean(_) => self.selection.bodies().len() == 2,
+            Action::Dimension | Action::ConstrainMenu => sketch_selection == Some(true),
+            Action::DeleteSelected => sketch_selection.unwrap_or(!self.selection.is_empty()),
+            Action::Transform(_) | Action::Duplicate | Action::FrameSelected | Action::SelectNone => {
+                !self.selection.is_empty()
+            }
+            Action::Export | Action::FrameAll => self.doc.tops().next().is_some(),
+            Action::Undo => self.doc.can_undo(),
+            Action::Redo => self.doc.can_redo(),
+            _ => true,
+        }
+    }
+}

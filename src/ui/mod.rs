@@ -35,6 +35,10 @@ pub const IMPORT: u16 = 12;
 pub const EXPORT: u16 = 13;
 pub const OPEN: u16 = 14;
 pub const SAVE: u16 = 15;
+/// The command search.
+pub const SEARCH: u16 = 16;
+/// The toolbar's buttons, by index from here (`Toolbar`).
+const TOOLBAR_BUTTONS: u16 = 500;
 /// The base messages of the field panels (`FieldPanel`).
 const PROPERTY_FIELDS: u16 = 1000;
 const ADJUST_FIELDS: u16 = 2000;
@@ -42,8 +46,10 @@ const ADJUST_FIELDS: u16 = 2000;
 mod fields;
 pub mod icons;
 mod theme;
+mod toolbar;
 
 pub use fields::{Field, FieldPanel, Row, angle_units, length_units};
+pub use toolbar::{Toolbar, ToolbarButton};
 
 pub use theme::theme;
 use theme::{BORDER, CORNER, DIM, FIELD, PANEL};
@@ -435,6 +441,7 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
     let adjust = ui.add_child_to_root(adjust, Layer::Overlay);
     ui.place_over(adjust, VIEWPORT);
     show_adjust(ui, false);
+    Toolbar::create(ui);
     show_history(ui, doc);
 }
 

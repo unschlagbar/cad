@@ -1,6 +1,9 @@
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use crate::app::shortcuts::{Action, Chord, Context, Shortcuts};
+use crate::app::{
+    shortcuts::{Action, Chord, Context, Shortcuts},
+    sketching::SketchTool,
+};
 
 #[test]
 fn specific_context_comes_first() {
@@ -131,4 +134,19 @@ fn ctrl_s_saves_and_with_shift_asks_for_a_file() {
     );
     // A transform sees no file keys.
     assert_eq!(shortcuts.lookup(&[Context::Transform], s(ModifiersState::CONTROL)), None);
+}
+
+/// Keys are written as a user reads them, from the bindings.
+#[test]
+fn keys_are_written_out() {
+    let shortcuts = Shortcuts::default();
+    let sketch = [Context::Sketch, Context::Global];
+    let scene = [Context::Scene, Context::Global];
+    assert_eq!(shortcuts.key(&sketch, Action::ConstrainMenu), "Shift+C");
+    assert_eq!(shortcuts.key(&sketch, Action::SketchTool(SketchTool::Line)), "L");
+    assert_eq!(shortcuts.key(&scene, Action::Import), "Ctrl+I");
+    assert_eq!(shortcuts.key(&scene, Action::ToggleOrthographic), "Numpad 5");
+    assert_eq!(shortcuts.key(&scene, Action::SaveAs), "Ctrl+Shift+S");
+    assert_eq!(shortcuts.key(&scene, Action::SketchTool(SketchTool::Line)), "");
+    assert_eq!(shortcuts.key(&sketch, Action::Search), "F3");
 }

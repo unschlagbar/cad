@@ -44,6 +44,8 @@ pub enum Action {
     Redo,
     /// Opens the add menu at the cursor.
     AddMenu,
+    /// Starts the Hole tool, which waits for a click on a face.
+    Hole,
     /// Opens the file dialog for a mesh to import.
     Import,
     /// Opens the file dialog for an STL of the selected bodies, else all.
@@ -86,6 +88,8 @@ pub enum Action {
     Dimension,
     /// Offers the constraints the selected sketch entities can take.
     ConstrainMenu,
+    /// Opens the search over the commands of the mode.
+    Search,
 }
 
 /// The keys that constrain a transform to X, Y and Z.
@@ -103,6 +107,46 @@ impl Chord {
             key,
             modifiers: ModifiersState::empty(),
         }
+    }
+
+    /// How the chord is written: `Ctrl+Shift+S`, `Numpad 5`, `Esc`.
+    pub fn label(&self) -> String {
+        let mut text = String::new();
+        let modifiers = [
+            (ModifiersState::CONTROL, "Ctrl+"),
+            (ModifiersState::SHIFT, "Shift+"),
+            (ModifiersState::ALT, "Alt+"),
+        ];
+        for (modifier, name) in modifiers {
+            if self.modifiers.contains(modifier) {
+                text.push_str(name);
+            }
+        }
+        let debug = format!("{:?}", self.key);
+        let key = match self.key {
+            KeyCode::Escape => "Esc",
+            KeyCode::Delete => "Del",
+            KeyCode::Minus => "-",
+            KeyCode::Equal => "=",
+            KeyCode::NumpadAdd => "Numpad +",
+            KeyCode::NumpadSubtract => "Numpad -",
+            KeyCode::NumpadMultiply => "Numpad *",
+            KeyCode::NumpadDecimal => "Numpad .",
+            KeyCode::NumpadEnter => "Numpad Enter",
+            _ => {
+                let name = ["Key", "Digit"].iter().find_map(|p| debug.strip_prefix(p));
+                match (name, debug.strip_prefix("Numpad")) {
+                    (Some(name), _) => name,
+                    (None, Some(digit)) => {
+                        text.push_str("Numpad ");
+                        digit
+                    }
+                    (None, None) => &debug,
+                }
+            }
+        };
+        text.push_str(key);
+        text
     }
 }
 
@@ -149,6 +193,7 @@ impl Default for Shortcuts {
             Chord::plain(KeyCode::F11),
             Action::ToggleFullscreen,
         );
+        shortcuts.bind(Context::Global, Chord::plain(KeyCode::F3), Action::Search);
         let ctrl = |key| Chord {
             key,
             modifiers: ModifiersState::CONTROL,
@@ -291,6 +336,19 @@ impl Shortcuts {
             chord,
             action,
         });
+    }
+
+    /// The first key bound to `action` in `contexts`, written out; empty
+    /// without one.
+    pub fn key(&self, contexts: &[Context], action: Action) -> String {
+        contexts
+            .iter()
+            .find_map(|&context| {
+                self.bindings
+                    .iter()
+                    .find(|b| b.context == context && b.action == action)
+            })
+            .map_or_else(String::new, |b| b.chord.label())
     }
 
     /// `contexts` runs from the most specific to the least.

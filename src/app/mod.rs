@@ -7,6 +7,7 @@
 //! the UI, and what lands on the viewport canvas belongs to the viewport.
 
 mod alloc_count;
+pub(crate) mod commands;
 pub(crate) mod bench;
 mod frame_stats;
 pub(crate) mod files;
@@ -159,6 +160,11 @@ pub struct App {
     properties_for: Option<Option<(BodyId, Option<u8>)>>,
     /// The last operation's fields, while it can still be changed.
     adjust: ui::FieldPanel,
+    toolbar: ui::Toolbar,
+    /// The commands the open search lists, by row.
+    search_actions: Vec<Action>,
+    /// Whether the toolbar holds sketch mode's buttons; `None` before it was built.
+    toolbar_for: Option<bool>,
     last_op: Option<LastOp>,
     /// The budget run, while `cad --bench` runs. Real input is ignored then.
     bench: Option<Bench>,
@@ -259,6 +265,9 @@ impl App {
             properties: ui::properties(),
             properties_for: None,
             adjust: ui::adjust(),
+            toolbar: ui::Toolbar::default(),
+            search_actions: Vec::new(),
+            toolbar_for: None,
             last_op: None,
             bench,
             placement,
@@ -700,6 +709,11 @@ impl App {
                 (ui::UNITS, UiEvent::Choice(i)) => display.unit = Unit::ALL[i],
                 (ui::DECIMALS, UiEvent::Choice(i)) => display.decimals = i,
                 (ui::MENU, UiEvent::Menu(id)) => self.menu_chosen(event_loop, id),
+                (ui::SEARCH, UiEvent::Choice(row)) => {
+                    if let Some(action) = self.searched(row) {
+                        self.run(event_loop, action);
+                    }
+                }
                 (ui::IMPORT, UiEvent::FileChosen) => {
                     if let Some(file) = self.ui.take_chosen_file() {
                         self.files.import(file);
@@ -719,6 +733,9 @@ impl App {
                     if let Some(file) = self.ui.take_chosen_file() {
                         self.save(file);
                     }
+                }
+                (message, UiEvent::Release(MouseButton::Left)) if let Some(action) = self.toolbar_action(message) => {
+                    self.run(event_loop, action);
                 }
                 (message, UiEvent::Value(change)) => {
                     if let Some(field) = self.properties.field(message) {
@@ -772,10 +789,7 @@ impl App {
                     _ => return,
                 }
             }
-            ui::menu::HOLE => {
-                self.start_hole();
-                return;
-            }
+            ui::menu::HOLE => Action::Hole,
             id if id >= ui::menu::CONSTRAIN => {
                 self.sketch_constrain((id - ui::menu::CONSTRAIN) as usize);
                 return;
@@ -1293,6 +1307,9 @@ impl App {
             Action::CancelWork if self.placing_hole => self.stop_hole(),
             Action::CancelWork => self.cancel_work(Instant::now()),
             Action::AddMenu => self.open_menu(ui::add_menu()),
+            Action::Search => self.open_search(),
+            Action::Hole if self.placing_hole => self.stop_hole(),
+            Action::Hole => self.start_hole(),
             Action::Import => {
                 let request = FileRequest {
                     title: "Import a mesh".into(),
@@ -1806,7 +1823,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // What waited for a save goes when nothing asks or saves any more:
         // its menu or dialog was closed without an answer.
-        if self.proceed.is_some() && !self.ui.menu_open() && !self.ui.file_dialog_open() && !self.files.saving() {
+        if self.proceed.is_some() && !self.ui.menu_open() && !self.ui.dialog_open() && !self.files.saving() {
             self.proceed = None;
         }
         if self.doc.modified() != self.title_modified {
@@ -1827,6 +1844,7 @@ impl ApplicationHandler<AppEvent> for App {
         if self.redraw.pending(changed) {
             self.show_properties();
         }
+        self.refresh_toolbar();
         let handle = self.renderer.as_ref().and_then(Renderer::gizmo_hovered);
         let hover = self.hover_target().and_then(|item| Hovered::of(&self.doc, item));
         let failed = self.derived.failed().then_some("A boolean could not be computed");
