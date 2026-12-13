@@ -419,3 +419,39 @@ fn a_label_follows_what_its_dimension_measures_and_goes_with_it() {
     sketch.unconstrain(&[length]);
     assert_eq!(sketch.placed_labels().count(), 0);
 }
+
+#[test]
+fn references_never_move_and_go_when_nothing_uses_them() {
+    use crate::sketch::Reference;
+    let mut sketch = Sketch::new();
+    let edge = sketch.add_reference(Reference::Line([3.0, 0.0], [3.0, 1.0]));
+    let hole = sketch.add_reference(Reference::Circle { center: [0.0, 5.0], radius: 1.0 });
+    let unused = sketch.add_reference(Reference::Point([9.0, 9.0]));
+    let (line, p, q) = line(&mut sketch, [0.0, 0.0], [2.0, 0.5]);
+    sketch.constrain(Constraint::PointOnLine(q, edge)).unwrap();
+    sketch.constrain(Constraint::Horizontal(line)).unwrap();
+    let (at, level) = (sketch.point(q).unwrap(), sketch.point(p).unwrap()[1]);
+    assert!((at[0] - 3.0).abs() < 1e-9 && (at[1] - level).abs() < 1e-9, "{at:?}");
+    assert_eq!(sketch.reference(edge), Some(Reference::Line([3.0, 0.0], [3.0, 1.0])));
+    // A reference is fixed: its handles are not dragged nor snapped to.
+    let Some(&Entity::Line { start, .. }) = sketch.entity(edge) else { panic!() };
+    assert!(sketch.is_fixed(start) && sketch.is_handle(start));
+    assert!(!sketch.drag(start, [4.0, 0.0]));
+    assert_ne!(sketch.nearest([3.0, 0.02], 0.1, &[]), Some(start));
+    // A curve on the hole's centre uses it; the lone point is pruned.
+    let center = match *sketch.entity(hole).unwrap() {
+        Entity::Circle { center, .. } => center,
+        _ => panic!(),
+    };
+    sketch.add_circle(center, 2.0).unwrap();
+    sketch.prune_references();
+    assert!(sketch.is_reference(edge) && sketch.is_reference(hole));
+    assert!(!sketch.is_reference(unused) && sketch.entity(unused).is_none());
+    // Moved from outside, the sketch follows when solved.
+    assert!(sketch.place_reference(edge, Reference::Line([4.0, 0.0], [4.0, 1.0])));
+    assert!(sketch.solve());
+    assert!((sketch.point(q).unwrap()[0] - 4.0).abs() < 1e-9);
+    let p = sketch.point(p).unwrap();
+    assert!(p[0].abs() < 1e-9 && (p[1] - level).abs() < 1e-9, "a free point stays where it is: {p:?}");
+    assert!(!sketch.place_reference(edge, Reference::Point([0.0, 0.0])), "of its own kind");
+}

@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::app::sketching::{SketchMode, SketchTool};
-use crate::doc::{Document, FeatureKind, SketchPlane};
+use crate::doc::{Document, FaceKey, FaceRef, FeatureId, FeatureKind, ModelRef, SketchPlane};
 use crate::math::Transform;
-use crate::sketch::{Constraint, Entity, Item, Sketch};
+use crate::sketch::{Constraint, Entity, EntityId, Item, Reference, Sketch};
 
 const REACH: f64 = 0.2;
 
@@ -111,23 +111,6 @@ fn a_drag_shows_where_the_point_is_before_the_release() {
 }
 
 #[test]
-fn a_point_drawn_near_a_vertex_of_the_model_goes_onto_it() {
-    let mut doc = Document::default();
-    let mut mode = new_sketch(&doc);
-    mode.set_model_snaps(vec![[1.0, 1.0], [-1.0, 1.0]], Vec::new());
-    mode.set_tool(Some(SketchTool::Line));
-    mode.hover(Some([0.95, 1.08]), REACH, None);
-    assert_eq!(mode.cursor, Some(([1.0, 1.0], true)));
-    click(&mut doc, &mut mode, [0.95, 1.08]);
-    click(&mut doc, &mut mode, [-1.1, 0.9]);
-    let sketch = sketch_of(&doc, &mode);
-    let mut points: Vec<[f64; 2]> =
-        sketch.entities().filter_map(|(id, _)| sketch.point(id)).filter(|p| *p != [0.0, 0.0]).collect();
-    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    assert_eq!(points, [[-1.0, 1.0], [1.0, 1.0]]);
-}
-
-#[test]
 fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
     let mut doc = Document::default();
     let mut mode = new_sketch(&doc);
@@ -187,17 +170,54 @@ fn a_selection_is_constrained_as_offered() {
     assert!(mode.selected.is_empty());
 }
 
+/// A face of no feature: the mode only keeps what references name.
+fn face(index: u32) -> FaceRef {
+    FaceRef { feature: FeatureId(900), solid: 0, face: FaceKey::Index(index) }
+}
+
+fn references_of(doc: &Document, mode: &SketchMode) -> Vec<(EntityId, ModelRef)> {
+    match &doc.feature(mode.feature.unwrap()).unwrap().kind {
+        FeatureKind::Sketch(feature) => feature.references.iter().map(|(&id, &m)| (id, m)).collect(),
+        _ => panic!("not a sketch"),
+    }
+}
+
 #[test]
-fn a_point_drawn_near_an_edge_of_the_model_goes_onto_it() {
-    let mut mode = new_sketch(&Document::default());
-    mode.set_model_snaps(Vec::new(), vec![[[-1.0, 1.0], [1.0, 1.0]]]);
+fn a_line_drawn_from_an_edge_to_a_corner_of_the_model_is_constrained_to_them() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    let (edge, corner, other) = (ModelRef::Section(face(0)), ModelRef::Corner(face(0), face(2)), ModelRef::Section(face(1)));
+    mode.set_model(vec![
+        (edge, Reference::Line([-1.0, 1.0], [1.0, 1.0])),
+        (corner, Reference::Point([1.0, 1.0])),
+        (other, Reference::Line([-1.0, -1.0], [-1.0, 1.0])),
+    ]);
     mode.set_tool(Some(SketchTool::Line));
+    // On the edge, away from its ends: a place on it.
     mode.hover(Some([0.3, 1.06]), REACH, None);
     let (at, snapped) = mode.cursor.unwrap();
-    assert!(snapped && (at[0] - 0.3).abs() < 1e-12 && at[1] == 1.0, "{at:?}");
-    // Away from it, the cursor stays where it is.
+    assert!(snapped && (at[0] - 0.3).abs() < 1e-12 && (at[1] - 1.0).abs() < 1e-12, "{at:?}");
+    // Near the edge's end: the corner, not the edge's handle.
+    mode.hover(Some([0.95, 1.05]), REACH, None);
+    assert_eq!(mode.cursor, Some(([1.0, 1.0], true)));
+    // Away from both, the cursor stays where it is.
     mode.hover(Some([0.3, 1.5]), REACH, None);
     assert_eq!(mode.cursor, Some(([0.3, 1.5], false)));
+
+    click(&mut doc, &mut mode, [0.3, 1.06]);
+    click(&mut doc, &mut mode, [0.0, 0.0]);
+    click(&mut doc, &mut mode, [0.95, 1.05]);
+    let sketch = sketch_of(&doc, &mode);
+    // The edge and the corner are kept with what they are; the unused edge is not.
+    let references = references_of(&doc, &mode);
+    assert_eq!(references.iter().map(|(_, m)| *m).collect::<Vec<_>>(), [edge, corner]);
+    let (edge_id, corner_id) = (references[0].0, references[1].0);
+    let on_edge = sketch.constraints().any(|(_, c)| matches!(*c, Constraint::PointOnLine(_, l) if l == edge_id));
+    assert!(on_edge, "{:?}", sketch.constraints().collect::<Vec<_>>());
+    let from_corner = sketch.entities().any(|(_, e)| matches!(*e, Entity::Line { end, .. } if end == corner_id));
+    assert!(from_corner);
+    // Nothing of the model shown is lost: the next commit offers it again.
+    assert!(mode.shown().references().count() >= 3);
 }
 
 #[test]

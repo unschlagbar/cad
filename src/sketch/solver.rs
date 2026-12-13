@@ -35,16 +35,18 @@ enum Owner {
 }
 
 impl Layout {
-    /// Every point but the origin and `held`, every circle's radius.
+    /// Every point but the fixed ones and `held`, every circle's radius
+    /// but references'.
     fn new(sketch: &Sketch, held: Option<EntityId>) -> Self {
         let (mut points, mut radii, mut count) = (BTreeMap::new(), BTreeMap::new(), 0);
+        let fixed = sketch.fixed_points();
         for (&id, entity) in &sketch.entities {
             match entity {
-                Entity::Point { .. } if id != Sketch::ORIGIN && Some(id) != held => {
+                Entity::Point { .. } if !fixed.contains(&id) && Some(id) != held => {
                     points.insert(id, count);
                     count += 2;
                 }
-                Entity::Circle { .. } => {
+                Entity::Circle { .. } if !sketch.is_reference(id) => {
                     radii.insert(id, count);
                     count += 1;
                 }
@@ -308,7 +310,7 @@ fn step(j: &SparseRows, r: &[f64], lambda: f64) -> Option<Vec<f64>> {
     solve_damped(j, lambda * scale, r).map(|y| j.transpose_times(&y))
 }
 
-/// Moves the unknowns (all but the origin and `held`) until every residual
+/// Moves the unknowns (all but the fixed points and `held`) until every residual
 /// is satisfied, and writes them; false, writing nothing, when that fails.
 pub fn solve(sketch: &mut Sketch, held: Option<EntityId>) -> bool {
     let layout = Layout::new(sketch, held);

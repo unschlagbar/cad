@@ -14,6 +14,7 @@ pub mod intersect;
 pub mod mesh_index;
 mod primitives;
 pub mod region;
+pub mod section;
 pub mod self_intersect;
 pub mod soup;
 
@@ -170,7 +171,7 @@ impl Surface {
 /// A polyline between two faces.
 #[derive(Clone, Debug)]
 pub struct Edge {
-    #[cfg(test)]
+    /// The faces it lies between, the lower index first.
     pub faces: [u32; 2],
     /// In order along the edge. A closed edge does not repeat its first point.
     pub points: Vec<u32>,
@@ -236,7 +237,6 @@ impl Mesh {
 
         let mut edges = Vec::new();
         for group in segments.chunk_by(|a, b| a.0 == b.0) {
-            #[cfg(test)]
             let pair = group[0].0;
             let mut neighbours: HashMap<u32, Vec<u32>> = HashMap::new();
             for &(_, p, q) in group {
@@ -254,7 +254,6 @@ impl Mesh {
                         points.pop();
                     }
                     edges.push(Edge {
-                        #[cfg(test)]
                         faces: pair,
                         points,
                         closed,

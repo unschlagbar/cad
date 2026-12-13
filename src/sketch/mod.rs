@@ -7,10 +7,12 @@ mod draw;
 mod dual;
 mod label;
 mod offer;
+mod reference;
 mod solver;
 
 pub use draw::Anchor;
 pub use label::Measured;
+pub use reference::Reference;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
@@ -216,6 +218,8 @@ pub struct Sketch {
     constraints: BTreeMap<ConstraintId, Constraint>,
     /// Where dimensions' labels were placed, each in its dimension's frame.
     labels: BTreeMap<ConstraintId, [f64; 2]>,
+    /// Entities placed from outside, which the solver never moves.
+    references: BTreeSet<EntityId>,
     next_entity: u32,
     next_constraint: u32,
 }
@@ -235,6 +239,7 @@ impl Sketch {
             entities: BTreeMap::from([(Self::ORIGIN, Entity::Point { at: [0.0, 0.0] })]),
             constraints: BTreeMap::new(),
             labels: BTreeMap::new(),
+            references: BTreeSet::new(),
             next_entity: 1,
             next_constraint: 0,
         }
@@ -248,6 +253,7 @@ impl Sketch {
         entities: Vec<(EntityId, Entity)>,
         constraints: Vec<(ConstraintId, Constraint)>,
         labels: Vec<(ConstraintId, [f64; 2])>,
+        references: Vec<EntityId>,
         next_entity: u32,
         next_constraint: u32,
     ) -> Result<Self, &'static str> {
@@ -255,6 +261,7 @@ impl Sketch {
             entities: entities.into_iter().collect(),
             constraints: constraints.into_iter().collect(),
             labels: labels.into_iter().collect(),
+            references: references.into_iter().collect(),
             next_entity,
             next_constraint,
         };
@@ -284,6 +291,10 @@ impl Sketch {
         let dimension = |id| sketch.constraints.get(id).is_some_and(|c: &Constraint| c.value().is_some());
         if !sketch.labels.iter().all(|(id, at)| dimension(id) && at.iter().all(|x| x.is_finite())) {
             return Err("a sketch's labels");
+        }
+        let placed = |id: &EntityId| matches!(sketch.entities.get(id), Some(Entity::Point { .. } | Entity::Line { .. } | Entity::Circle { .. }));
+        if !sketch.references.iter().all(placed) || sketch.references.contains(&Self::ORIGIN) {
+            return Err("a sketch's references");
         }
         Ok(sketch)
     }
@@ -406,7 +417,7 @@ impl Sketch {
     /// the rest of the sketch as little as they need. False when nothing
     /// moved: the point is fixed, or no solution was found.
     pub fn drag(&mut self, point: EntityId, to: [f64; 2]) -> bool {
-        if point == Self::ORIGIN || !self.is_point(point) {
+        if !self.is_point(point) || self.fixed_points().contains(&point) {
             return false;
         }
         let before = self.entities.clone();
@@ -442,6 +453,7 @@ impl Sketch {
         self.entities.retain(|id, _| !gone.contains(id));
         self.constraints.retain(|_, c| c.entities().iter().all(|e| !gone.contains(e)));
         self.labels.retain(|id, _| self.constraints.contains_key(id));
+        self.references.retain(|id| self.entities.contains_key(id));
     }
 
     /// Removes constraints; what they held keeps its place.
@@ -452,7 +464,10 @@ impl Sketch {
 
     /// The closed regions its curves bound; a piece's tag is its curve's id.
     pub fn profiles(&self) -> Vec<Region> {
-        let curves: Vec<(u32, Curve)> = self.entities.keys().filter_map(|&id| Some((id.0, self.curve(id)?))).collect();
+        let curves: Vec<(u32, Curve)> = (self.entities.keys())
+            .filter(|id| !self.references.contains(id))
+            .filter_map(|&id| Some((id.0, self.curve(id)?)))
+            .collect();
         region::regions(&curves)
     }
 

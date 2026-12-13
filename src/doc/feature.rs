@@ -1,7 +1,9 @@
 //! The features a part is made of, in order: what the user edits. Bodies
 //! are what evaluating them gives (`doc/evaluate.rs`).
 
-use super::{BodyId, Hole, Op, Solid, Source, op_name};
+use std::collections::BTreeMap;
+
+use super::{BodyId, Hole, ModelRef, Op, Solid, Source, op_name};
 use crate::kernel::region::RegionName;
 use crate::kernel::sweep::Origin;
 use crate::math::Transform;
@@ -57,10 +59,15 @@ impl Feature {
     pub fn references(&self) -> (Vec<FeatureId>, Vec<BodyId>) {
         match &self.kind {
             FeatureKind::Solid(_) => (Vec::new(), Vec::new()),
-            FeatureKind::Sketch(sketch) => match &sketch.plane {
-                SketchPlane::Placed(_) => (Vec::new(), Vec::new()),
-                SketchPlane::OnFace { face, .. } => (vec![face.feature], Vec::new()),
-            },
+            FeatureKind::Sketch(sketch) => {
+                let mut features: Vec<FeatureId> = sketch.references.values().flat_map(ModelRef::faces).map(|f| f.feature).collect();
+                if let SketchPlane::OnFace { face, .. } = &sketch.plane {
+                    features.push(face.feature);
+                }
+                features.sort_unstable();
+                features.dedup();
+                (features, Vec::new())
+            }
             FeatureKind::Extrude(Extrude { sketch, op, .. }) | FeatureKind::Revolve(Revolve { sketch, op, .. }) => {
                 (vec![*sketch], op.target().into_iter().collect())
             }
@@ -73,9 +80,14 @@ impl Feature {
     pub fn mapped(&self, feature: impl Fn(FeatureId) -> FeatureId, body: impl Fn(BodyId) -> BodyId) -> FeatureKind {
         let mut kind = self.kind.clone();
         match &mut kind {
-            FeatureKind::Solid(_) | FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Placed(_), .. }) => {}
-            FeatureKind::Sketch(SketchFeature { plane: SketchPlane::OnFace { face, .. }, .. }) => {
-                face.feature = feature(face.feature);
+            FeatureKind::Solid(_) => {}
+            FeatureKind::Sketch(sketch) => {
+                if let SketchPlane::OnFace { face, .. } = &mut sketch.plane {
+                    face.feature = feature(face.feature);
+                }
+                for face in sketch.references.values_mut().flat_map(ModelRef::faces_mut) {
+                    face.feature = feature(face.feature);
+                }
             }
             FeatureKind::Extrude(Extrude { sketch, op, .. }) | FeatureKind::Revolve(Revolve { sketch, op, .. }) => {
                 *sketch = feature(*sketch);
@@ -97,6 +109,8 @@ impl Feature {
 pub struct SketchFeature {
     pub plane: SketchPlane,
     pub sketch: Sketch,
+    /// What of the model each of the sketch's references is.
+    pub references: BTreeMap<EntityId, ModelRef>,
 }
 
 /// Where a sketch lies: its frame maps the sketch's X and Y into the world,

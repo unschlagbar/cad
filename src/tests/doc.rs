@@ -525,7 +525,7 @@ fn sketch_on_top(doc: &mut Document, block: BodyId) -> (Feature, RegionName) {
     sketch.add_circle(Sketch::ORIGIN, 1.0).unwrap();
     let region = sketch.profiles()[0].name();
     let plane = SketchPlane::OnFace { face, fallback: Transform::IDENTITY };
-    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
     (feature, region)
 }
 
@@ -567,7 +567,7 @@ fn a_sweep_is_kept_while_its_inputs_stay_and_follows_a_moved_sketch() {
     let mut sketch = Sketch::new();
     let circle = sketch.add_circle(Sketch::ORIGIN, 2.0).unwrap();
     let plane = SketchPlane::Placed(Transform::IDENTITY);
-    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
     let pin = Extrude { sketch: sketch.id, regions: vec![vec![(circle.0, true)]], from: 0.0, to: 5.0, op: Combine::New };
     let pin = doc.new_feature(FeatureKind::Extrude(pin));
     add(&mut doc, vec![sketch.clone(), pin.clone()]);
@@ -597,7 +597,7 @@ fn a_revolve_turns_a_region_round_a_line_of_its_sketch() {
     let (beside, through) = (sketch.add_line(a, b).unwrap(), sketch.add_line(c, d).unwrap());
     let region = vec![(circle.0, true)];
     let plane = SketchPlane::Placed(Transform::IDENTITY);
-    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
     let revolve = |axis: EntityId| Revolve { sketch: sketch.id, regions: vec![region.clone()], axis, angle: std::f64::consts::PI, op: Combine::New };
     let ring = doc.new_feature(FeatureKind::Revolve(revolve(beside)));
     let across = doc.new_feature(FeatureKind::Revolve(revolve(through)));
@@ -606,4 +606,60 @@ fn a_revolve_turns_a_region_round_a_line_of_its_sketch() {
     assert_eq!(doc.errors(), [(across.id, FeatureError::CrossesAxis), (not_a_line.id, FeatureError::MissingAxis)]);
     assert_eq!(tops(&doc), [ring.id.body()]);
     assert_eq!(doc.solid(ring.id.body()).unwrap().source.name(), "Revolve");
+}
+
+/// The face of box `block` named `name`.
+fn box_face(doc: &Document, block: BodyId, name: &str) -> (u32, crate::doc::FaceRef) {
+    let solid = doc.solid(doc.solids(block)[0]).unwrap();
+    let face = (0..doc.face_count(block)).find(|&f| solid.source.face_name(f).to_string() == name).unwrap();
+    (face, doc.face_ref(block, face).unwrap())
+}
+
+#[test]
+fn a_sketch_on_the_model_follows_its_edges_and_corners() {
+    use crate::doc::ModelRef;
+    use crate::sketch::{Constraint, Reference};
+
+    let mut doc = Document::empty();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
+    add(&mut doc, vec![block.clone()]);
+    let body = block.id.body();
+    let ((top_index, top), (_, side), (_, front)) = (box_face(&doc, body, "box +Z"), box_face(&doc, body, "box +X"), box_face(&doc, body, "box +Y"));
+    let frame = doc.face_frame(body, top_index).unwrap();
+    // The +X edge of the top, and its corner with the +Y edge, in the sketch's axes.
+    let edge = doc.place_reference(&ModelRef::Section(side), frame, Reference::Line([0.0, 0.0], [0.0, 1.0])).unwrap();
+    let corner = doc.place_reference(&ModelRef::Corner(side, front), frame, Reference::Point([0.0, 0.0])).unwrap();
+    let Reference::Line(a, b) = edge else { panic!("{edge:?}") };
+    assert!((a[0] - 5.0).abs() < 1e-12 && (b[0] - 5.0).abs() < 1e-12, "{edge:?}");
+    assert_eq!(corner, Reference::Point([5.0, 5.0]));
+
+    let mut sketch = Sketch::new();
+    let (edge, corner) = (sketch.add_reference(edge), sketch.add_reference(corner));
+    let on = sketch.add_point([1.0, 2.0]);
+    sketch.constrain(Constraint::PointOnLine(on, edge)).unwrap();
+    let end = sketch.add_point([-1.0, -1.0]);
+    let line = sketch.add_line(corner, end).unwrap();
+    let close = |a: Option<[f64; 2]>, b: [f64; 2]| a.is_some_and(|a| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9);
+    assert!(close(sketch.point(on), [5.0, 2.0]), "{:?}", sketch.point(on));
+    assert!(sketch.profiles().is_empty(), "references bound no region");
+    let references = [(edge, ModelRef::Section(side)), (corner, ModelRef::Corner(side, front))].into();
+    let plane = SketchPlane::OnFace { face: top, fallback: frame };
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references }));
+    add(&mut doc, vec![feature.clone()]);
+    assert!(doc.errors().is_empty(), "{:?}", doc.errors());
+
+    // A wider box: the point stays on the edge and the line on the corner.
+    let wider = Solid { source: Source::Shape(Shape::Box { size: Vec3::new(20.0, 10.0, 10.0) }), ..solid_of(&block) };
+    doc.commit(Command::SetFeatures(vec![Feature { id: block.id, kind: FeatureKind::Solid(wider) }]));
+    assert!(doc.errors().is_empty(), "{:?}", doc.errors());
+    let evaluated = doc.sketch(feature.id).unwrap();
+    let at = evaluated.point(on).unwrap();
+    assert!((at[0] - 10.0).abs() < 1e-9 && (at[1] - 2.0).abs() < 1e-9, "{at:?}");
+    assert_eq!(evaluated.reference(corner), Some(Reference::Point([10.0, 5.0])));
+    assert_eq!(evaluated.entity(line), Some(&crate::sketch::Entity::Line { start: corner, end }));
+    assert_eq!(evaluated.point(end), Some([-1.0, -1.0]), "what is free does not move");
+
+    // An undo puts it back.
+    doc.undo();
+    assert!(close(doc.sketch(feature.id).unwrap().point(on), [5.0, 2.0]));
 }

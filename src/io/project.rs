@@ -7,9 +7,10 @@
 //! Counts and string lengths are u32 prefixes. Reading checks what a
 //! damaged file could break: numbers, indices and sketches. Version 1 held
 //! bodies (solids and booleans of them); it is read as the features that
-//! make them; version 2 sketches have no placed labels.
+//! make them; version 2 sketches have no placed labels, version 3 ones
+//! no references.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 
 use iron_oxide::serial::{PrefixedRead, PrefixedWrite, ReadFrom, WriteTo};
@@ -17,7 +18,7 @@ use iron_oxide::serial::{PrefixedRead, PrefixedWrite, ReadFrom, WriteTo};
 use super::Error;
 use crate::doc::{
     BodyId, Combine, Document, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Hole, Op, Revolve,
-    SketchFeature, SketchPlane, Solid, Source,
+    ModelRef, SketchFeature, SketchPlane, Solid, Source,
 };
 use crate::kernel::import::Report;
 use crate::kernel::region::RegionName;
@@ -28,7 +29,7 @@ use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Sketch};
 
 pub const EXTENSION: &str = "cad";
 const MAGIC: [u8; 8] = *b"cad\0proj";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// Whether `path` names a project file, by its extension.
 pub fn is_project(path: &std::path::Path) -> bool {
@@ -86,7 +87,7 @@ fn put_feature(w: &mut Vec<u8>, kind: &FeatureKind, imports: &HashMap<u64, u32>)
             }
             put_transform(w, &solid.transform);
         }
-        FeatureKind::Sketch(SketchFeature { plane, sketch }) => {
+        FeatureKind::Sketch(SketchFeature { plane, sketch, references }) => {
             put(w, 1u8);
             match plane {
                 SketchPlane::Placed(frame) => {
@@ -95,20 +96,26 @@ fn put_feature(w: &mut Vec<u8>, kind: &FeatureKind, imports: &HashMap<u64, u32>)
                 }
                 SketchPlane::OnFace { face, fallback } => {
                     put(w, 1u8);
-                    put(w, face.feature.0);
-                    put(w, face.solid);
-                    let (tag, number) = match face.face {
-                        FaceKey::Index(i) => (0u8, i),
-                        FaceKey::Swept(Origin::Start) => (1, 0),
-                        FaceKey::Swept(Origin::End) => (2, 0),
-                        FaceKey::Swept(Origin::Side(curve)) => (3, curve),
-                    };
-                    put(w, tag);
-                    put(w, number);
+                    put_face(w, face);
                     put_transform(w, fallback);
                 }
             }
             put_sketch(w, sketch);
+            put(w, references.len() as u32);
+            for (id, model) in references {
+                put(w, id.0);
+                match model {
+                    ModelRef::Section(face) => {
+                        put(w, 0u8);
+                        put_face(w, face);
+                    }
+                    ModelRef::Corner(a, b) => {
+                        put(w, 1u8);
+                        put_face(w, a);
+                        put_face(w, b);
+                    }
+                }
+            }
         }
         FeatureKind::Extrude(Extrude { sketch, regions, from, to, op }) => {
             put(w, 2u8);
@@ -168,6 +175,34 @@ fn put_combine(w: &mut Vec<u8>, op: Combine) {
     }
 }
 
+/// A face by its stable name: its feature, its solid there, and its key
+/// as a tag and a number.
+fn put_face(w: &mut Vec<u8>, face: &FaceRef) {
+    put(w, face.feature.0);
+    put(w, face.solid);
+    let (tag, number) = match face.face {
+        FaceKey::Index(i) => (0u8, i),
+        FaceKey::Swept(Origin::Start) => (1, 0),
+        FaceKey::Swept(Origin::End) => (2, 0),
+        FaceKey::Swept(Origin::Side(curve)) => (3, curve),
+    };
+    put(w, tag);
+    put(w, number);
+}
+
+fn get_face(r: &mut Cursor<&[u8]>) -> Result<FaceRef, Error> {
+    let feature = FeatureId(get(r)?);
+    let solid: u32 = get(r)?;
+    let face = match (get::<u8>(r)?, get::<u32>(r)?) {
+        (0, i) => FaceKey::Index(i),
+        (1, _) => FaceKey::Swept(Origin::Start),
+        (2, _) => FaceKey::Swept(Origin::End),
+        (3, curve) => FaceKey::Swept(Origin::Side(curve)),
+        _ => return Err(broken("a face's name")),
+    };
+    Ok(FaceRef { feature, solid, face })
+}
+
 fn op_tag(op: Op) -> u8 {
     match op {
         Op::Union => 0,
@@ -179,7 +214,8 @@ fn op_tag(op: Op) -> u8 {
 /// A sketch: its next ids, its entities, then its constraints, each with
 /// its id; a constraint as a tag, its entities, its value if it is a
 /// dimension, and whether a tangent is inside; then the placed labels,
-/// each its dimension's id and its place in the dimension's frame.
+/// each its dimension's id and its place in the dimension's frame; then
+/// the references' ids.
 fn put_sketch(w: &mut Vec<u8>, sketch: &Sketch) {
     let (next_entity, next_constraint) = sketch.next_ids();
     put(w, [next_entity, next_constraint]);
@@ -226,6 +262,9 @@ fn put_sketch(w: &mut Vec<u8>, sketch: &Sketch) {
         put(w, id.0);
         put(w, at);
     }
+    let references: Vec<_> = sketch.references().collect();
+    put(w, references.len() as u32);
+    references.iter().for_each(|id| put(w, id.0));
 }
 
 fn constraint_tag(constraint: &Constraint) -> u8 {
@@ -298,28 +337,31 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
     Ok(doc)
 }
 
-/// A feature of a file of `version`: before 3, sketches have no labels.
+/// A feature of a file of `version`: before 3, sketches have no labels,
+/// before 4 no references.
 fn get_feature(r: &mut Cursor<&[u8]>, imports: &[Source], version: u32) -> Result<FeatureKind, Error> {
     Ok(match get::<u8>(r)? {
         0 => FeatureKind::Solid(Solid { source: get_source(r, imports)?, transform: get_transform(r)? }),
         1 => {
             let plane = match get::<u8>(r)? {
                 0 => SketchPlane::Placed(get_transform(r)?),
-                1 => {
-                    let feature = FeatureId(get(r)?);
-                    let solid: u32 = get(r)?;
-                    let face = match (get::<u8>(r)?, get::<u32>(r)?) {
-                        (0, i) => FaceKey::Index(i),
-                        (1, _) => FaceKey::Swept(Origin::Start),
-                        (2, _) => FaceKey::Swept(Origin::End),
-                        (3, curve) => FaceKey::Swept(Origin::Side(curve)),
-                        _ => return Err(broken("a sketch's face")),
-                    };
-                    SketchPlane::OnFace { face: FaceRef { feature, solid, face }, fallback: get_transform(r)? }
-                }
+                1 => SketchPlane::OnFace { face: get_face(r)?, fallback: get_transform(r)? },
                 _ => return Err(broken("a sketch's plane")),
             };
-            FeatureKind::Sketch(SketchFeature { plane, sketch: get_sketch(r, version)? })
+            let sketch = get_sketch(r, version)?;
+            let mut references = BTreeMap::new();
+            if version >= 4 {
+                for _ in 0..get::<u32>(r)? {
+                    let id = EntityId(get(r)?);
+                    let model = match get::<u8>(r)? {
+                        0 => ModelRef::Section(get_face(r)?),
+                        1 => ModelRef::Corner(get_face(r)?, get_face(r)?),
+                        _ => return Err(broken("a sketch's reference")),
+                    };
+                    references.insert(id, model);
+                }
+            }
+            FeatureKind::Sketch(SketchFeature { plane, sketch, references })
         }
         2 => {
             let sketch = FeatureId(get(r)?);
@@ -431,7 +473,13 @@ fn get_sketch(r: &mut Cursor<&[u8]>, version: u32) -> Result<Sketch, Error> {
             labels.push((ConstraintId(get(r)?), get::<[f64; 2]>(r)?));
         }
     }
-    Sketch::restore(entities, constraints, labels, next_entity, next_constraint).map_err(broken)
+    let mut references = Vec::new();
+    if version >= 4 {
+        for _ in 0..get::<u32>(r)? {
+            references.push(EntityId(get(r)?));
+        }
+    }
+    Sketch::restore(entities, constraints, labels, references, next_entity, next_constraint).map_err(broken)
 }
 
 fn get_constraint(r: &mut Cursor<&[u8]>) -> Result<Constraint, Error> {

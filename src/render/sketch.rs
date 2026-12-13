@@ -26,6 +26,8 @@ const IDLE: RGBA = RGBA::rgb(0x8a, 0x86, 0x80);
 const DEFINED: RGBA = RGBA::grey(0xe8);
 /// Still free to move.
 const FREE: RGBA = RGBA::rgb(0x5c, 0xa8, 0xff);
+/// The model where it meets the sketch's plane.
+const REFERENCE: RGBA = RGBA::rgb(0xc4, 0x8c, 0xff);
 const HOVERED: RGBA = RGBA::rgb(0xff, 0xd0, 0x80);
 const SELECTED: RGBA = RGBA::rgb(0xff, 0x9a, 0x3c);
 /// Constraint icons and dimension lines.
@@ -221,15 +223,14 @@ impl SketchOverlay {
     ) {
         let skip = edited.and_then(|e| e.feature);
         for feature in doc.features().iter().take(doc.rollback()) {
-            let FeatureKind::Sketch(sketch) = &feature.kind else { continue };
-            if Some(feature.id) == skip {
+            if !matches!(feature.kind, FeatureKind::Sketch(_)) || Some(feature.id) == skip {
                 continue;
             }
-            let Some(frame) = doc.frame(feature.id) else { continue };
+            let (Some(sketch), Some(frame)) = (doc.sketch(feature.id), doc.frame(feature.id)) else { continue };
             let projection = Projection::new(camera, viewport, frame);
-            for (id, entity) in sketch.sketch.entities() {
-                if !matches!(entity, Entity::Point { .. }) {
-                    self.curve(overlay, &projection, &sketch.sketch, id, Stroke::solid(IDLE, 1.0));
+            for (id, entity) in sketch.entities() {
+                if !matches!(entity, Entity::Point { .. }) && !sketch.is_reference(id) {
+                    self.curve(overlay, &projection, sketch, id, Stroke::solid(IDLE, 1.0));
                 }
             }
         }
@@ -244,20 +245,30 @@ impl SketchOverlay {
                 None
             }
         };
+        let sketch = edited.sketch;
+        // References nothing uses are the model's edges and corners on the
+        // plane, shown only under the pointer.
+        let mut unused: BTreeSet<EntityId> = BTreeSet::new();
+        for id in sketch.unused_references() {
+            unused.insert(id);
+            unused.extend(sketch.entity(id).map(Entity::points).unwrap_or_default());
+        }
+        let shown = |id: EntityId| !sketch.is_handle(id) && (!unused.contains(&id) || highlight(Item::Entity(id)).is_some());
         let color = |id: EntityId| {
             highlight(Item::Entity(id)).unwrap_or(match edited.moving.contains(&id) {
                 true => FREE,
+                false if sketch.is_reference(id) || (id != Sketch::ORIGIN && sketch.is_fixed(id)) => REFERENCE,
                 false => DEFINED,
             })
         };
-        let sketch = edited.sketch;
         for (id, entity) in sketch.entities() {
-            if !matches!(entity, Entity::Point { .. }) {
+            if !matches!(entity, Entity::Point { .. }) && shown(id) {
                 self.curve(overlay, &projection, sketch, id, Stroke::solid(color(id), 1.5));
             }
         }
         for (id, entity) in sketch.entities() {
             if let Entity::Point { at } = entity
+                && shown(id)
                 && let Some(p) = projection.point(*at)
             {
                 let stroke = Stroke::solid(color(id), POINT * 2.0);

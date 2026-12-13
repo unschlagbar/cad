@@ -9,7 +9,8 @@ use crate::io::project::{read, write};
 use crate::kernel::Shape;
 use crate::kernel::import::import;
 use crate::math::{Quat, Transform, Vec3};
-use crate::sketch::{Constraint, Sketch};
+use crate::doc::ModelRef;
+use crate::sketch::{Constraint, Reference, Sketch};
 
 /// A box, an imported cylinder and a copy of it sharing its mesh, a
 /// difference of the box and the import, a hole, and a sketch on the box's
@@ -51,8 +52,16 @@ fn project() -> Document {
     let ring = sketch.add_point([0.6, 0.6]);
     let ring = sketch.add_circle(ring, 0.05).unwrap();
     let names: Vec<_> = sketch.profiles().iter().map(|r| r.name()).collect();
+    // The block's +X face where it crosses the sketch's plane, with a point on it.
+    let side = crate::doc::FaceRef { face: crate::doc::FaceKey::Index(0), ..top };
+    let frame = doc.face_frame(block_body, 4).unwrap();
+    let edge = doc.place_reference(&ModelRef::Section(side), frame, Reference::Line([0.0, 0.0], [0.0, 1.0])).unwrap();
+    let edge = sketch.add_reference(edge);
+    let on = sketch.add_point([0.0, 0.2]);
+    sketch.constrain(Constraint::PointOnLine(on, edge)).unwrap();
     let plane = SketchPlane::OnFace { face: top, fallback: Transform::IDENTITY };
-    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let references = [(edge, ModelRef::Section(side))].into();
+    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references }));
     let boss = Extrude {
         sketch: sketch.id,
         regions: vec![names.iter().find(|n| n[0].0 == circle.0).unwrap().clone()],

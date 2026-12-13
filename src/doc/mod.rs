@@ -6,6 +6,7 @@ mod derived;
 mod evaluate;
 mod feature;
 mod hole;
+mod reference;
 mod selection;
 mod source;
 mod transform;
@@ -14,6 +15,7 @@ pub use derived::Derived;
 pub use evaluate::FeatureError;
 pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, SketchFeature, SketchPlane};
 pub use hole::Hole;
+pub use reference::ModelRef;
 pub use source::{FaceName, Import, Source};
 pub use selection::{PickMode, Selected, Selection, select_all};
 pub use transform::{Space, TransformValue, transformed};
@@ -27,6 +29,7 @@ pub use crate::kernel::boolean::Op;
 use crate::kernel::import::Report;
 use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
 use crate::math::{Transform, Vec3, bounding_sphere};
+use crate::sketch::{Reference, Sketch};
 
 /// Names a body: a top body, or one a boolean used up, by the feature that
 /// made it; the nodes features add over it by ids of their own.
@@ -230,6 +233,23 @@ impl Document {
         self.evaluation.frames.get(&sketch).copied()
     }
 
+    /// A sketch as evaluated: solved again where its references moved.
+    pub fn sketch(&self, id: FeatureId) -> Option<&Sketch> {
+        match &self.feature(id)?.kind {
+            FeatureKind::Sketch(feature) => Some(self.evaluation.sketches.get(&id).unwrap_or(&feature.sketch)),
+            _ => None,
+        }
+    }
+
+    /// `model` placed in the sketch on `frame` as the model is now, nearest
+    /// `near`, of its kind; `None` where it is not.
+    pub fn place_reference(&self, model: &ModelRef, frame: Transform, near: Reference) -> Option<Reference> {
+        reference::place(model, frame, near, |face| {
+            let (&leaf, _) = self.evaluation.solids.iter().find(|(_, made)| **made == (face.feature, face.solid))?;
+            reference::face_surface(self.solid(leaf)?, face.face, self.tolerance)
+        })
+    }
+
     /// The bodies the features make: the top bodies and what they are made
     /// of, sorted by id.
     pub fn bodies(&self) -> &[Body] {
@@ -377,6 +397,13 @@ impl Document {
         }
         if ids.last().is_some_and(|id| id.0 >= evaluate::FEATURE_IDS) {
             return Err("a feature id is too large");
+        }
+        let references = |feature: &Feature| match &feature.kind {
+            FeatureKind::Sketch(sketch) => sketch.references.keys().all(|&id| sketch.sketch.is_reference(id)),
+            _ => true,
+        };
+        if !features.iter().all(references) {
+            return Err("a sketch's model reference is not a reference of it");
         }
         self.next_id = ids.last().map_or(0, |id| id.0 + 1);
         self.features = features;

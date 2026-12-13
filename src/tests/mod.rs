@@ -22,6 +22,7 @@ mod predicates;
 mod project;
 mod properties;
 mod region;
+mod section;
 mod render;
 mod selection;
 mod self_intersect;

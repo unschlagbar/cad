@@ -4,7 +4,7 @@
 //! The document holds the sketch; this holds what is drawn toward the cursor.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write,
     time::{Duration, Instant},
 };
@@ -18,12 +18,12 @@ use winit::{
 
 use super::{App, redraw::RedrawFlags};
 use crate::{
-    doc::{Command, Document, Feature, FeatureId, FeatureKind, Recipe, Selected, SketchFeature, SketchPlane},
-    kernel::Element,
+    doc::{Command, Document, FaceRef, Feature, FeatureId, FeatureKind, ModelRef, Recipe, Selected, SketchFeature, SketchPlane},
+    kernel::{Element, Surface},
     math::{Transform, Vec3, ray_plane},
     render::{EditedSketch, Renderer, sketch_marks},
     ui,
-    sketch::{Anchor, Constraint, ConstraintId, Entity, EntityId, Item, Refused, Sketch},
+    sketch::{Anchor, Constraint, ConstraintId, Entity, EntityId, Item, Reference, Refused, Sketch},
 };
 
 /// Two clicks on one item within this are a double click.
@@ -70,16 +70,21 @@ pub struct SketchMode {
     pub tool: Option<SketchTool>,
     /// The points the running tool has placed.
     placed: Vec<Anchor>,
-    /// The sketch as the document holds it.
+    /// The sketch as the document evaluates it, and what of the model its
+    /// references are.
+    document: Sketch,
+    document_references: BTreeMap<EntityId, ModelRef>,
+    /// What of the model lies on the sketch's plane, as references.
+    model: Vec<(ModelRef, Reference)>,
+    /// `document` with a reference for each of `model` it does not hold,
+    /// which is what tools snap to and draw on; a commit keeps the
+    /// references something uses.
     base: Sketch,
+    references: BTreeMap<EntityId, ModelRef>,
     /// What can still move in `base`.
     base_moving: BTreeSet<EntityId>,
     /// `base` with the tool's next curve drawn to the cursor.
     shown: Option<Sketch>,
-    /// What points snap to of the model on the sketch's plane: vertices
-    /// and straight edges' middles, then the edges' segments.
-    model_points: Vec<[f64; 2]>,
-    model_edges: Vec<[[f64; 2]; 2]>,
     /// Where a click would put a point, and whether it snapped.
     pub cursor: Option<([f64; 2], bool)>,
     cursor_anchor: Option<Anchor>,
@@ -126,11 +131,13 @@ impl SketchMode {
             frame,
             tool: None,
             placed: Vec::new(),
+            document: Sketch::new(),
+            document_references: BTreeMap::new(),
+            model: Vec::new(),
             base: Sketch::new(),
+            references: BTreeMap::new(),
             base_moving: BTreeSet::new(),
             shown: None,
-            model_points: Vec::new(),
-            model_edges: Vec::new(),
             cursor: None,
             cursor_anchor: None,
             hovered: None,
@@ -154,34 +161,49 @@ impl SketchMode {
             return true;
         }
         let Some(id) = self.feature else {
-            self.set_base(Sketch::new());
+            self.set_document(Sketch::new(), BTreeMap::new());
             return true;
         };
-        let Some(Feature { kind: FeatureKind::Sketch(feature), .. }) = doc.feature(id) else {
+        let (Some(Feature { kind: FeatureKind::Sketch(feature), .. }), Some(evaluated)) = (doc.feature(id), doc.sketch(id)) else {
             return false;
         };
         if let Some(frame) = doc.frame(id) {
             self.frame = frame;
         }
         self.plane = feature.plane.clone();
-        let sketch = feature.sketch.clone();
-        let exists = |item: &Item| match *item {
-            Item::Entity(id) => sketch.entity(id).is_some(),
-            Item::Constraint(id) => sketch.constraint(id).is_some(),
-        };
-        self.selected.retain(exists);
-        self.editing.take_if(|(id, _)| !exists(&Item::Constraint(*id)));
-        self.placed.retain(|anchor| match *anchor {
-            Anchor::Point(p) | Anchor::On { curve: p, .. } => sketch.entity(p).is_some(),
-            Anchor::Free(_) => true,
-        });
-        self.set_base(sketch);
+        self.set_document(evaluated.clone(), feature.references.clone());
         true
     }
 
-    fn set_base(&mut self, sketch: Sketch) {
-        self.base_moving = sketch.freedom().moving;
-        self.base = sketch;
+    fn set_document(&mut self, sketch: Sketch, references: BTreeMap<EntityId, ModelRef>) {
+        self.document = sketch;
+        self.document_references = references;
+        self.rebuild_base();
+    }
+
+    /// The document's sketch with a reference for each of the model's
+    /// edges and corners on the plane it does not refer to yet.
+    fn rebuild_base(&mut self) {
+        let mut base = self.document.clone();
+        let mut references = self.document_references.clone();
+        for &(model, geometry) in &self.model {
+            if !references.values().any(|&m| m == model) {
+                references.insert(base.add_reference(geometry), model);
+            }
+        }
+        let exists = |item: &Item| match *item {
+            Item::Entity(id) => base.entity(id).is_some(),
+            Item::Constraint(id) => base.constraint(id).is_some(),
+        };
+        self.selected.retain(exists);
+        self.editing.take_if(|(id, _)| base.constraint(*id).is_none());
+        self.placed.retain(|anchor| match *anchor {
+            Anchor::Point(p) | Anchor::On { curve: p, .. } => base.entity(p).is_some(),
+            Anchor::Free(_) => true,
+        });
+        self.base_moving = base.freedom().moving;
+        self.base = base;
+        self.references = references;
         self.update_shown();
     }
 
@@ -202,22 +224,8 @@ impl SketchMode {
         let mark = mark.map(|(id, _)| id);
         match at {
             Some(at) => {
-                let mut anchor = self.base.anchor(at, reach, &[]);
+                let anchor = self.base.anchor(at, reach, &[]);
                 self.hovered = (mark.map(Item::Constraint)).or(self.base.nearest(at, reach, &[]).map(Item::Entity));
-                // A point of the model before a curve of the sketch, an edge of it after.
-                let distance = |p: &[f64; 2]| (p[0] - at[0]).hypot(p[1] - at[1]);
-                let nearest = |points: &mut dyn Iterator<Item = [f64; 2]>| {
-                    points.filter(|p| distance(p) <= reach).min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                };
-                if !matches!(anchor, Anchor::Point(_))
-                    && let Some(vertex) = nearest(&mut self.model_points.iter().copied())
-                {
-                    anchor = Anchor::Free(vertex);
-                } else if anchor == Anchor::Free(at)
-                    && let Some(on) = nearest(&mut self.model_edges.iter().map(|&[a, b]| closest_on_segment(a, b, at)))
-                {
-                    anchor = Anchor::Free(on);
-                }
                 let snapped = !matches!(anchor, Anchor::Free(p) if p == at);
                 self.cursor = Some((self.base.anchor_at(anchor).unwrap_or(at), snapped));
                 self.cursor_anchor = Some(anchor);
@@ -306,7 +314,7 @@ impl SketchMode {
     pub fn start_drag(&mut self) -> bool {
         let Some(from) = self.pointer.filter(|_| self.tool.is_none()) else { return false };
         let what = match self.hovered {
-            Some(Item::Entity(id)) if id != Sketch::ORIGIN && self.base.point(id).is_some() => Dragged::Point(id),
+            Some(Item::Entity(id)) if self.base.point(id).is_some() && !self.base.is_fixed(id) => Dragged::Point(id),
             Some(Item::Constraint(constraint)) => match self.hovered_label {
                 Some(place) => Dragged::Label { constraint, grab: [place[0] - from[0], place[1] - from[1]] },
                 None => return false,
@@ -352,11 +360,15 @@ impl SketchMode {
         Some(sketch)
     }
 
-    /// What of the model lies on the sketch's plane, in its coordinates,
-    /// for points to snap to: points, then segments of edges.
-    pub fn set_model_snaps(&mut self, points: Vec<[f64; 2]>, edges: Vec<[[f64; 2]; 2]>) {
-        self.model_points = points;
-        self.model_edges = edges;
+    /// What of the model lies on the sketch's plane, as references for
+    /// points to snap to.
+    pub fn set_model(&mut self, model: Vec<(ModelRef, Reference)>) {
+        if model != self.model {
+            self.model = model;
+            if self.drag.is_none() {
+                self.rebuild_base();
+            }
+        }
     }
 
     /// Ends a drag; the document then holds the result, or the sketch as it was.
@@ -461,10 +473,13 @@ impl SketchMode {
         Some(sketch.set_value(id, value?).map(|()| sketch))
     }
 
-    /// The command that makes the document hold `sketch`: its feature
-    /// changed, or the feature added at the rollback marker.
-    pub fn command(&mut self, doc: &mut Document, sketch: Sketch) -> Command {
-        let kind = FeatureKind::Sketch(SketchFeature { plane: self.plane.clone(), sketch });
+    /// The command that makes the document hold `sketch`, without the
+    /// references nothing uses: its feature changed, or the feature added
+    /// at the rollback marker.
+    pub fn command(&mut self, doc: &mut Document, mut sketch: Sketch) -> Command {
+        sketch.prune_references();
+        let references = (self.references.iter()).filter(|(id, _)| sketch.is_reference(**id)).map(|(&id, &m)| (id, m)).collect();
+        let kind = FeatureKind::Sketch(SketchFeature { plane: self.plane.clone(), sketch, references });
         match self.feature {
             Some(id) => Command::SetFeatures(vec![Feature { id, kind }]),
             None => {
@@ -557,15 +572,32 @@ fn draw(base: &Sketch, tool: SketchTool, anchors: &[Anchor]) -> Option<Sketch> {
     Some(sketch)
 }
 
-/// The point nearest `at` on the segment from `a` to `b`.
-fn closest_on_segment(a: [f64; 2], b: [f64; 2], at: [f64; 2]) -> [f64; 2] {
-    let d = [b[0] - a[0], b[1] - a[1]];
-    let length = d[0] * d[0] + d[1] * d[1];
-    if length == 0.0 {
-        return a;
+/// What an edge's polyline is, roughly: a line where its points lie in
+/// one within `near`, else the circle through its first, middle and last
+/// points (a third of the way round for a closed one).
+fn edge_shape(points: &[[f64; 2]], near: f64) -> Option<Reference> {
+    let (a, b) = (points[0], points[points.len() - 1]);
+    let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let off_chord = |p: &[f64; 2]| ((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])).abs() / chord;
+    if chord > 0.0 && points.iter().all(|p| off_chord(p) <= near) {
+        return Some(Reference::Line(a, b));
     }
-    let t = (((at[0] - a[0]) * d[0] + (at[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0);
-    [a[0] + d[0] * t, a[1] + d[1] * t]
+    let n = points.len();
+    let [p, q, r] = match chord > 0.0 {
+        true => [a, points[n / 2], b],
+        false => [points[0], points[n / 3], points[2 * n / 3]],
+    };
+    // The circle through three points.
+    let d = 2.0 * (p[0] * (q[1] - r[1]) + q[0] * (r[1] - p[1]) + r[0] * (p[1] - q[1]));
+    if d == 0.0 {
+        return None;
+    }
+    let s = |v: [f64; 2]| v[0] * v[0] + v[1] * v[1];
+    let center = [
+        (s(p) * (q[1] - r[1]) + s(q) * (r[1] - p[1]) + s(r) * (p[1] - q[1])) / d,
+        (s(p) * (r[0] - q[0]) + s(q) * (p[0] - r[0]) + s(r) * (q[0] - p[0])) / d,
+    ];
+    Some(Reference::Circle { center, radius: (p[0] - center[0]).hypot(p[1] - center[1]) })
 }
 
 /// The end point of the newest line.
@@ -623,41 +655,65 @@ impl App {
         self.refresh_hover();
     }
 
-    /// Gives the sketch being edited what of the model lies on its plane:
-    /// vertices, straight edges' middles and edges.
+    /// Gives the sketch being edited what of the model lies on its plane,
+    /// as references: each edge on it as the section of the face beside it
+    /// that is not the plane, each corner where two such faces meet. Faces
+    /// of features after the sketch are left out, since it cannot refer to them.
     pub(super) fn refresh_sketch_snaps(&mut self) {
         let Some(mode) = &self.sketching else { return };
-        let Some(to_plane) = mode.frame.matrix().inverse() else { return };
-        // Points of the model's faces on the plane, within a hundredth of the meshing tolerance.
+        let frame = mode.frame;
+        let Some(to_plane) = frame.matrix().inverse() else { return };
+        let normal = frame.rotation.rotate(Vec3::Z);
+        let features = self.doc.features();
+        let end = mode.feature.and_then(|id| features.iter().position(|f| f.id == id)).unwrap_or(self.doc.rollback());
+        let before = |face: &FaceRef| features[..end].iter().any(|f| f.id == face.feature);
+        // On the plane within a hundredth of the meshing tolerance.
         let near = self.doc.tolerance() * 0.01;
-        let mut points = Vec::new();
-        let mut edges = Vec::new();
+        let mut model: Vec<(ModelRef, Reference)> = Vec::new();
         for body in self.doc.tops() {
             let (mesh, placement) = match &body.recipe {
-                Recipe::Solid(solid) => (solid.source.mesh(self.doc.tolerance()), solid.transform.matrix()),
+                Recipe::Solid(solid) => (solid.source.mesh(self.doc.tolerance()), solid.transform),
                 Recipe::Boolean { .. } => match self.derived.shown(body.id) {
-                    Some(shown) => (shown.mesh.clone(), Transform::IDENTITY.matrix()),
+                    Some(shown) => (shown.mesh.clone(), Transform::IDENTITY),
                     None => continue,
                 },
             };
+            let matrix = placement.matrix();
             let on_plane = |point: u32| {
-                let local = to_plane.transform_point(placement.transform_point(mesh.points[point as usize]));
+                let local = to_plane.transform_point(matrix.transform_point(mesh.points[point as usize]));
                 (local.z.abs() <= near).then_some([local.x, local.y])
             };
-            points.extend(mesh.vertices.iter().filter_map(|vertex| on_plane(vertex.point)));
+            let flat = |face: u32| match mesh.faces[face as usize].surface.placed(&placement) {
+                Surface::Plane { origin, normal: n } => n.cross(normal).length() < 1e-9 && (origin - frame.translation).dot(normal).abs() <= near,
+                _ => false,
+            };
+            // The faces of the edges on the plane at each of their ends.
+            let mut ends: Vec<(u32, [f64; 2], FaceRef)> = Vec::new();
             for edge in &mesh.edges {
                 let Some(line) = edge.points.iter().map(|&p| on_plane(p)).collect::<Option<Vec<_>>>() else { continue };
-                if let [a, b] = line[..] {
-                    points.push([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                let Some(&face) = edge.faces.iter().find(|&&f| !flat(f)) else { continue };
+                let Some(face) = self.doc.face_ref(body.id, face).filter(before) else { continue };
+                if !edge.closed {
+                    ends.extend([(edge.points[0], line[0], face), (*edge.points.last().unwrap(), line[line.len() - 1], face)]);
                 }
-                edges.extend(line.windows(2).map(|w| [w[0], w[1]]));
-                if edge.closed && line.len() > 2 {
-                    edges.push([line[line.len() - 1], line[0]]);
+                let Some(along) = edge_shape(&line, near) else { continue };
+                let section = ModelRef::Section(face);
+                if let Some(placed) = self.doc.place_reference(&section, frame, along) {
+                    model.push((section, placed));
+                }
+            }
+            ends.sort_by_key(|&(point, ..)| point);
+            for run in ends.chunk_by(|a, b| a.0 == b.0) {
+                let (_, at, a) = run[0];
+                let Some(&(.., b)) = run.iter().find(|(.., f)| *f != a) else { continue };
+                let corner = ModelRef::Corner(a, b);
+                if let Some(placed) = self.doc.place_reference(&corner, frame, Reference::Point(at)) {
+                    model.push((corner, placed));
                 }
             }
         }
         if let Some(mode) = &mut self.sketching {
-            mode.set_model_snaps(points, edges);
+            mode.set_model(model);
         }
     }
 

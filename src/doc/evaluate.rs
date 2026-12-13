@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use super::feature::{Combine, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, SketchPlane};
+use super::feature::{Combine, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, SketchFeature, SketchPlane};
+use super::reference;
 use super::source::Swept;
 use super::{Body, BodyId, Op, Recipe, Solid, Source};
 use crate::kernel::region::{Region, RegionName};
@@ -36,6 +37,11 @@ pub enum FeatureError {
     CrossesAxis,
     /// An extrude without length, or a revolve without angle.
     Flat,
+    /// What of the model a sketch's reference names is gone; the
+    /// reference stays where it was.
+    MissingReference,
+    /// A sketch cannot follow its references; it keeps its own positions.
+    Unsolved,
 }
 
 impl fmt::Display for FeatureError {
@@ -50,6 +56,8 @@ impl fmt::Display for FeatureError {
             FeatureError::MissingAxis => write!(f, "its axis is not a line of the sketch"),
             FeatureError::CrossesAxis => write!(f, "its regions cross the axis"),
             FeatureError::Flat => write!(f, "it has no length"),
+            FeatureError::MissingReference => write!(f, "an edge it refers to is gone"),
+            FeatureError::Unsolved => write!(f, "it cannot follow the edges it refers to"),
         }
     }
 }
@@ -68,6 +76,8 @@ pub(super) struct Evaluation {
     pub solids: HashMap<BodyId, (FeatureId, u32)>,
     /// Each sketch's frame.
     pub frames: HashMap<FeatureId, Transform>,
+    /// The sketches whose references moved, solved again.
+    pub sketches: HashMap<FeatureId, Sketch>,
 }
 
 /// What evaluations keep for the next: sweeps by their inputs, and where
@@ -76,6 +86,8 @@ pub(super) struct Evaluation {
 pub(super) struct Cache {
     sweeps: HashMap<FeatureId, (SweepKey, Vec<Source>)>,
     faces: HashMap<FeatureId, (FaceRef, Solid, bool, Transform)>,
+    /// The faces references name: their solid, and their surface and a point of it.
+    surfaces: HashMap<FaceRef, (Solid, Option<(Surface, Vec3)>)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -128,6 +140,7 @@ pub(super) fn evaluate(features: &[Feature], tolerance: f64, cache: &mut Cache) 
     let live: Vec<FeatureId> = features.iter().map(|f| f.id).collect();
     state.cache.sweeps.retain(|id, _| live.contains(id));
     state.cache.faces.retain(|id, _| live.contains(id));
+    state.cache.surfaces.retain(|face, _| live.contains(&face.feature));
     state.finish()
 }
 
@@ -155,6 +168,7 @@ impl State<'_> {
                 if let Some(error) = error {
                     return Err(error);
                 }
+                self.follow_references(id, sketch, frame)?;
             }
             FeatureKind::Extrude(extrude) => {
                 let (sketch, frame) = self.sketch(id, extrude.sketch)?;
@@ -250,7 +264,7 @@ impl State<'_> {
     fn sketch(&self, feature: FeatureId, sketch: FeatureId) -> Result<(&Sketch, Transform), FeatureError> {
         let before = self.features.iter().take_while(|f| f.id != feature);
         match before.into_iter().find(|f| f.id == sketch).map(|f| &f.kind) {
-            Some(FeatureKind::Sketch(s)) => Ok((&s.sketch, self.found.frames[&sketch])),
+            Some(FeatureKind::Sketch(s)) => Ok((self.found.sketches.get(&sketch).unwrap_or(&s.sketch), self.found.frames[&sketch])),
             _ => Err(FeatureError::MissingSketch),
         }
     }
@@ -351,6 +365,55 @@ impl State<'_> {
         let frame = plane_frame(origin, normal);
         self.cache.faces.insert(sketch, (*face, solid, subtracted, frame));
         Ok(frame)
+    }
+
+    /// Places a sketch's references where the model is now and solves it
+    /// again when one moved.
+    fn follow_references(&mut self, id: FeatureId, feature: &SketchFeature, frame: Transform) -> Result<(), FeatureError> {
+        let mut sketch = feature.sketch.clone();
+        let (mut moved, mut missing) = (false, false);
+        for (&entity, model) in &feature.references {
+            let Some(now) = sketch.reference(entity) else { continue };
+            for face in model.faces() {
+                self.face_surface(&face);
+            }
+            let surfaces = &self.cache.surfaces;
+            let placed = reference::place(model, frame, now, |face| surfaces.get(face).and_then(|(_, found)| *found));
+            match placed {
+                Some(to) if to != now => {
+                    sketch.place_reference(entity, to);
+                    moved = true;
+                }
+                Some(_) => {}
+                None => missing = true,
+            }
+        }
+        if moved {
+            if !sketch.solve() {
+                return Err(FeatureError::Unsolved);
+            }
+            self.found.sketches.insert(id, sketch);
+        }
+        match missing {
+            true => Err(FeatureError::MissingReference),
+            false => Ok(()),
+        }
+    }
+
+    /// Finds the surface of a face a reference names, among the solids
+    /// made so far, and keeps it while its solid stays the same.
+    fn face_surface(&mut self, face: &FaceRef) {
+        let leaf = (self.found.solids.iter()).find(|(_, made)| **made == (face.feature, face.solid)).map(|(&leaf, _)| leaf);
+        let Some(leaf) = leaf else {
+            self.cache.surfaces.remove(face);
+            return;
+        };
+        let Recipe::Solid(solid) = &self.node(leaf).recipe else { unreachable!() };
+        if self.cache.surfaces.get(face).is_some_and(|(s, _)| s == solid) {
+            return;
+        }
+        let found = reference::face_surface(solid, face.face, self.tolerance);
+        self.cache.surfaces.insert(*face, (solid.clone(), found));
     }
 
     /// Whether a solid is subtracted in the body it is part of now.
