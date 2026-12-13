@@ -7,6 +7,8 @@
 pub mod boolean;
 pub mod bvh;
 pub mod cdt;
+#[cfg_attr(not(test), expect(dead_code))]
+pub mod extrude;
 pub mod import;
 pub mod inside;
 pub mod intersect;

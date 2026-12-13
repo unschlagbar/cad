@@ -7,6 +7,7 @@ mod bvh;
 mod cdt;
 mod doc;
 mod expansion;
+mod extrude;
 mod files;
 mod hole;
 mod import;

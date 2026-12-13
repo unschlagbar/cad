@@ -8,6 +8,10 @@
 use std::cmp::Ordering;
 use std::f64::consts::TAU;
 
+use super::primitives::circle_segments;
+use crate::math::Vec3;
+use crate::math::predicates::{Point, Sign, orient2d_points};
+
 /// A curve in the plane, as given.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {
@@ -71,6 +75,53 @@ impl Loop {
     /// Signed: positive counter-clockwise.
     pub fn area(&self) -> f64 {
         self.pieces.iter().map(Piece::area_term).sum()
+    }
+
+    /// Its points in order, each with the index of the piece that leaves
+    /// it: the pieces' ends, and on an arc the points between them at the
+    /// angles a full circle of its radius takes (`k` turns of `TAU / n`
+    /// from the sketch's X axis), so equal circles share points. Where
+    /// chords cross, as they do near curves touching, the fold between
+    /// them is cut off at the crossing, which lies within the tolerance of
+    /// both curves: the polygon is simple, but for points it passes twice.
+    pub fn polygon(&self, tolerance: f64) -> Vec<([f64; 2], usize)> {
+        let mut points = self.chords(tolerance);
+        let sign = self.area().signum();
+        while let Some((i, j, at)) = first_crossing(&points) {
+            // Between the crossing chords `i` and `j` lies one loop, around the
+            // rest the other; the fold winds the wrong way.
+            let inside: Vec<_> = std::iter::once((at, points[i].1)).chain(points[i + 1..=j].iter().copied()).collect();
+            let mut outside: Vec<_> = points[j + 1..].iter().chain(&points[..=i]).copied().collect();
+            outside.push((at, points[j].1));
+            points = if sign * polygon_area(&inside) > sign * polygon_area(&outside) { inside } else { outside };
+        }
+        points
+    }
+
+    fn chords(&self, tolerance: f64) -> Vec<([f64; 2], usize)> {
+        let mut points = Vec::new();
+        for (i, piece) in self.pieces.iter().enumerate() {
+            points.push((piece.from, i));
+            let PieceShape::Arc { center, radius, start, sweep } = piece.shape else {
+                continue;
+            };
+            let n = i64::from(circle_segments(radius, tolerance));
+            let step = TAU / n as f64;
+            // Grid angles closer to an end than this would make a sliver.
+            let gap = step * 1e-3;
+            let (low, high) = if sweep > 0.0 { (start, start + sweep) } else { (start + sweep, start) };
+            let mut ks: Vec<i64> = ((((low + gap) / step).ceil() as i64)..)
+                .take_while(|&k| (k as f64) * step < high - gap)
+                .collect();
+            if sweep < 0.0 {
+                ks.reverse();
+            }
+            for k in ks {
+                let angle = TAU * k.rem_euclid(n) as f64 / n as f64;
+                points.push((Piece::on_circle(center, radius, angle), i));
+            }
+        }
+        points
     }
 
     /// Whether `p` lies inside, by the parity of the loop's crossings with
@@ -139,6 +190,42 @@ impl Piece {
             }
         }
     }
+}
+
+fn polygon_area(points: &[([f64; 2], usize)]) -> f64 {
+    (0..points.len()).map(|k| cross(points[k].0, points[(k + 1) % points.len()].0)).sum::<f64>() / 2.0
+}
+
+/// The first two chords of a closed polygon that cross or touch, other than
+/// at a point they share, and where.
+fn first_crossing(points: &[([f64; 2], usize)]) -> Option<(usize, usize, [f64; 2])> {
+    let n = points.len();
+    let chord = |k: usize| (points[k].0, points[(k + 1) % n].0);
+    let lifted = |p: [f64; 2]| Point::Explicit(Vec3::new(p[0], p[1], 0.0));
+    let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| orient2d_points(2, [&lifted(a), &lifted(b), &lifted(c)]);
+    let apart = |(a, b): ([f64; 2], [f64; 2]), (c, d): ([f64; 2], [f64; 2])| {
+        a[0].max(b[0]) < c[0].min(d[0])
+            || c[0].max(d[0]) < a[0].min(b[0])
+            || a[1].max(b[1]) < c[1].min(d[1])
+            || c[1].max(d[1]) < a[1].min(b[1])
+    };
+    for i in 0..n {
+        let (a, b) = chord(i);
+        for j in i + 2..n {
+            let (c, d) = chord(j);
+            if apart((a, b), (c, d)) || [a, b].iter().any(|p| *p == c || *p == d) {
+                continue;
+            }
+            let (s, t) = (orient(a, b, c), orient(a, b, d));
+            let (u, v) = (orient(c, d, a), orient(c, d, b));
+            if s != t && u != v && !(s == Sign::Zero && t == Sign::Zero) {
+                let (e, f) = (sub(b, a), sub(d, c));
+                let along = cross(sub(c, a), f) / cross(e, f);
+                return Some((i, j, [a[0] + along * e[0], a[1] + along * e[1]]));
+            }
+        }
+    }
+    None
 }
 
 fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {

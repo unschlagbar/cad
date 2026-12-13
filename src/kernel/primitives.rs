@@ -137,7 +137,7 @@ fn turn_segments(step: f64) -> u32 {
 
 /// A circle's segments: a chord's middle lies `radius (1 - cos(step / 2))`
 /// inside it.
-fn circle_segments(radius: f64, tolerance: f64) -> u32 {
+pub(super) fn circle_segments(radius: f64, tolerance: f64) -> u32 {
     let t = (tolerance / radius).min(1.0);
     turn_segments(2.0 * (1.0 - t).acos())
 }

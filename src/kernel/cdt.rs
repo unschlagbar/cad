@@ -402,6 +402,62 @@ impl Triangulation {
     }
 }
 
+/// Triangles covering what the closed `loops` of `points` bound in the XY
+/// plane (inside an odd number of them), counter-clockwise seen from +Z,
+/// as indices into `points`. Loops may share points but must not cross.
+pub fn fill(points: &[[f64; 2]], loops: &[Vec<u32>]) -> Vec<[u32; 3]> {
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in loops.iter().flatten().map(|&i| points[i as usize]) {
+        for k in 0..2 {
+            low[k] = low[k].min(p[k]);
+            high[k] = high[k].max(p[k]);
+        }
+    }
+    let center = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    let size = (high[0] - low[0]).max(high[1] - low[1]).max(1.0) * 4.0;
+    let point = |p: [f64; 2]| Point::Explicit(Vec3::new(p[0], p[1], 0.0));
+    // A triangle around them all, counter-clockwise; its corners' ids follow the points'.
+    let outer = points.len() as u32;
+    let corners = [[-2.0, -1.0], [2.0, -1.0], [0.0, 2.0]]
+        .map(|[x, y]| point([center[0] + x * size, center[1] + y * size]));
+    let mut cdt = Triangulation::new([0, 1, 2].map(|k| (outer + k, corners[k as usize].clone())));
+    for &i in loops.iter().flatten() {
+        let p = point(points[i as usize]);
+        let near = p.approx();
+        cdt.insert_point(i, p, near);
+    }
+    let mut walls = HashSet::new();
+    for l in loops {
+        for (k, &from) in l.iter().enumerate() {
+            cdt.insert_segment(from, l[(k + 1) % l.len()], |a, b| {
+                walls.insert((a.min(b), a.max(b)));
+            });
+        }
+    }
+    cdt.improve();
+
+    // Parity flips across each wall, from the outside at the corners.
+    let triangles: Vec<[u32; 3]> = cdt.triangles().collect();
+    let by_edge: HashMap<(u32, u32), usize> =
+        (triangles.iter().enumerate()).flat_map(|(t, &[a, b, c])| [((a, b), t), ((b, c), t), ((c, a), t)]).collect();
+    let mut parity: Vec<Option<bool>> = vec![None; triangles.len()];
+    let start = triangles.iter().position(|t| t.contains(&outer)).expect("a triangle at a corner");
+    parity[start] = Some(false);
+    let mut pending = vec![start];
+    while let Some(t) = pending.pop() {
+        let [a, b, c] = triangles[t];
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            if let Some(&n) = by_edge.get(&(j, i))
+                && parity[n].is_none()
+            {
+                parity[n] = Some(parity[t].unwrap() != walls.contains(&(i.min(j), i.max(j))));
+                pending.push(n);
+            }
+        }
+    }
+    (triangles.into_iter().zip(parity)).filter(|(_, p)| *p == Some(true)).map(|(t, _)| t).collect()
+}
+
 /// The vertex of `t` other than `i` and `j`.
 fn third(t: [u32; 3], i: u32, j: u32) -> u32 {
     *t.iter().find(|&&x| x != i && x != j).unwrap()
