@@ -26,6 +26,8 @@ pub enum Curve {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Piece {
     pub tag: u32,
+    /// Whether it runs the way its curve does (a circle counter-clockwise).
+    pub forward: bool,
     pub from: [f64; 2],
     pub to: [f64; 2],
     pub shape: PieceShape,
@@ -45,6 +47,9 @@ pub struct Loop {
     pub pieces: Vec<Piece>,
 }
 
+/// A region by its curves' tags and the way it runs each (`Region::name`).
+pub type RegionName = Vec<(u32, bool)>;
+
 /// An outer loop (counter-clockwise) and the holes in it (clockwise).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
@@ -53,21 +58,19 @@ pub struct Region {
 }
 
 impl Region {
-    /// The tags of the curves around it, ascending, each once: a name for
-    /// the region that survives edits keeping those curves.
-    pub fn tags(&self) -> Vec<u32> {
-        let mut tags: Vec<u32> = self.loops().flat_map(|l| l.pieces.iter().map(|p| p.tag)).collect();
-        tags.sort_unstable();
-        tags.dedup();
-        tags
+    /// The curves around it, each with the way it runs them, ascending:
+    /// a name for the region that survives edits keeping those curves. The
+    /// way tells apart regions on either side of a curve, such as the
+    /// halves of a circle a line splits.
+    pub fn name(&self) -> RegionName {
+        let mut name: RegionName = self.loops().flat_map(|l| l.pieces.iter().map(|p| (p.tag, p.forward))).collect();
+        name.sort_unstable();
+        name.dedup();
+        name
     }
 
     pub fn loops(&self) -> impl Iterator<Item = &Loop> {
         std::iter::once(&self.outer).chain(&self.holes)
-    }
-
-    pub fn area(&self) -> f64 {
-        self.loops().map(Loop::area).sum()
     }
 
     /// Its loops tessellated: each point with the piece that leaves it. An
@@ -361,7 +364,7 @@ impl Path {
                 sweep: (b - a) * sweep.signum(),
             },
         };
-        Piece { tag: self.tag, from, to, shape }
+        Piece { tag: self.tag, forward: true, from, to, shape }
     }
 }
 
@@ -594,6 +597,7 @@ fn loop_of(edges: &[Edge], cycle: &[(usize, bool)]) -> Loop {
             match forward {
                 true => p,
                 false => Piece {
+                    forward: false,
                     from: p.to,
                     to: p.from,
                     shape: match p.shape {

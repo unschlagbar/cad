@@ -1,11 +1,13 @@
-//! The project file: a document's bodies and its tolerance, without its
-//! history. Binary, little endian (`iron_oxide::serial`): a magic and a
-//! version, the tolerance, each imported mesh once (its name, report,
-//! points, triangles and face surfaces, so face indices stay what they
-//! were), then the bodies with their ids: a solid's shape or import and
-//! transform, or a boolean's op and operands. Counts and string lengths are
-//! u32 prefixes. Reading checks what a damaged file could break: numbers,
-//! indices and the bodies' trees.
+//! The project file: a document's features, its rollback marker and its
+//! tolerance, without its history. Binary, little endian
+//! (`iron_oxide::serial`): a magic and a version, the tolerance, each
+//! imported mesh once (its name, report, points, triangles and face
+//! surfaces, so face indices stay what they were), then the features with
+//! their ids, each a kind tag and its fields, and the rollback marker.
+//! Counts and string lengths are u32 prefixes. Reading checks what a
+//! damaged file could break: numbers, indices and sketches. Version 1 held
+//! bodies (solids and booleans of them); it is read as the features that
+//! make them.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -13,36 +15,44 @@ use std::io::Cursor;
 use iron_oxide::serial::{PrefixedRead, PrefixedWrite, ReadFrom, WriteTo};
 
 use super::Error;
-use crate::doc::{Body, BodyId, Document, Op, Recipe, Solid, Source};
+use crate::doc::{
+    BodyId, Combine, Document, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Hole, Op, Revolve,
+    SketchFeature, SketchPlane, Solid, Source,
+};
 use crate::kernel::import::Report;
+use crate::kernel::region::RegionName;
+use crate::kernel::sweep::Origin;
 use crate::kernel::{Face, Mesh, Shape, Surface, Triangle};
 use crate::math::{Quat, Transform, Vec3};
+use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Sketch};
 
 pub const EXTENSION: &str = "cad";
 const MAGIC: [u8; 8] = *b"cad\0proj";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Whether `path` names a project file, by its extension.
 pub fn is_project(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION))
 }
 
-/// The bytes of a project of `bodies`, meshed at `tolerance`.
-pub fn write(tolerance: f64, bodies: &[Body]) -> Vec<u8> {
+/// The bytes of a project of `features`, the first `rollback` evaluated,
+/// meshed at `tolerance`.
+pub fn write(tolerance: f64, features: &[Feature], rollback: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let w = &mut out;
     put(w, MAGIC);
     put(w, VERSION);
     put(w, tolerance);
-    // Each import once, by its id, in the order bodies first use it.
+    // Each import once, by its id, in the order features first use it.
     let mut imports: Vec<&crate::doc::Import> = Vec::new();
     let mut index: HashMap<u64, u32> = HashMap::new();
-    for body in bodies {
-        if let Recipe::Solid(Solid { source: Source::Import(import), .. }) = &body.recipe
-            && !index.contains_key(&import.id())
-        {
-            index.insert(import.id(), imports.len() as u32);
-            imports.push(import);
+    for feature in features {
+        if let FeatureKind::Solid(Solid { source: source @ Source::Import(import), .. }) = &feature.kind {
+            let id = source.mesh_id().expect("an import's id");
+            if let std::collections::hash_map::Entry::Vacant(entry) = index.entry(id) {
+                entry.insert(imports.len() as u32);
+                imports.push(import);
+            }
         }
     }
     put(w, imports.len() as u32);
@@ -51,40 +61,188 @@ pub fn write(tolerance: f64, bodies: &[Body]) -> Vec<u8> {
         put_report(w, &import.report);
         put_mesh(w, &import.mesh);
     }
-    put(w, bodies.len() as u32);
-    for body in bodies {
-        put(w, body.id.0);
-        match &body.recipe {
-            Recipe::Solid(solid) => {
-                put(w, 0u8);
-                match &solid.source {
-                    Source::Shape(shape) => {
-                        put(w, 0u8);
-                        put_shape(w, shape);
-                    }
-                    Source::Import(import) => {
-                        put(w, 1u8);
-                        put(w, index[&import.id()]);
-                    }
+    put(w, features.len() as u32);
+    for feature in features {
+        put(w, feature.id.0);
+        put_feature(w, &feature.kind, &index);
+    }
+    put(w, rollback as u32);
+    out
+}
+
+fn put_feature(w: &mut Vec<u8>, kind: &FeatureKind, imports: &HashMap<u64, u32>) {
+    match kind {
+        FeatureKind::Solid(solid) => {
+            put(w, 0u8);
+            match &solid.source {
+                Source::Shape(shape) => {
+                    put(w, 0u8);
+                    put_shape(w, shape);
                 }
-                let t = &solid.transform;
-                put(w, t.translation.to_array());
-                put(w, [t.rotation.w, t.rotation.x, t.rotation.y, t.rotation.z]);
-                put(w, t.scale.to_array());
+                source => {
+                    put(w, 1u8);
+                    put(w, imports[&source.mesh_id().expect("an import's id")]);
+                }
             }
-            Recipe::Boolean { op, operands } => {
+            put_transform(w, &solid.transform);
+        }
+        FeatureKind::Sketch(SketchFeature { plane, sketch }) => {
+            put(w, 1u8);
+            match plane {
+                SketchPlane::Placed(frame) => {
+                    put(w, 0u8);
+                    put_transform(w, frame);
+                }
+                SketchPlane::OnFace { face, fallback } => {
+                    put(w, 1u8);
+                    put(w, face.feature.0);
+                    put(w, face.solid);
+                    let (tag, number) = match face.face {
+                        FaceKey::Index(i) => (0u8, i),
+                        FaceKey::Swept(Origin::Start) => (1, 0),
+                        FaceKey::Swept(Origin::End) => (2, 0),
+                        FaceKey::Swept(Origin::Side(curve)) => (3, curve),
+                    };
+                    put(w, tag);
+                    put(w, number);
+                    put_transform(w, fallback);
+                }
+            }
+            put_sketch(w, sketch);
+        }
+        FeatureKind::Extrude(Extrude { sketch, regions, from, to, op }) => {
+            put(w, 2u8);
+            put(w, sketch.0);
+            put_regions(w, regions);
+            put(w, [*from, *to]);
+            put_combine(w, *op);
+        }
+        FeatureKind::Revolve(Revolve { sketch, regions, axis, angle, op }) => {
+            put(w, 3u8);
+            put(w, sketch.0);
+            put_regions(w, regions);
+            put(w, axis.0);
+            put(w, *angle);
+            put_combine(w, *op);
+        }
+        FeatureKind::Boolean { op, target, tool } => {
+            put(w, 4u8);
+            put(w, op_tag(*op));
+            put(w, [target.0, tool.0]);
+        }
+        FeatureKind::Hole { target, hole } => {
+            put(w, 5u8);
+            put(w, target.0);
+            put(w, [hole.at.to_array(), hole.normal.to_array()]);
+            put(w, [hole.diameter, hole.depth]);
+        }
+    }
+}
+
+fn put_transform(w: &mut Vec<u8>, t: &Transform) {
+    put(w, t.translation.to_array());
+    put(w, [t.rotation.w, t.rotation.x, t.rotation.y, t.rotation.z]);
+    put(w, t.scale.to_array());
+}
+
+/// Each region's name: its curves' tags, each with whether it runs it forward.
+fn put_regions(w: &mut Vec<u8>, regions: &[RegionName]) {
+    put(w, regions.len() as u32);
+    for name in regions {
+        put(w, name.len() as u32);
+        for &(tag, forward) in name {
+            put(w, tag);
+            put(w, u8::from(forward));
+        }
+    }
+}
+
+fn put_combine(w: &mut Vec<u8>, op: Combine) {
+    match op {
+        Combine::New => put(w, 0u8),
+        Combine::With(op, target) => {
+            put(w, 1u8);
+            put(w, op_tag(op));
+            put(w, target.0);
+        }
+    }
+}
+
+fn op_tag(op: Op) -> u8 {
+    match op {
+        Op::Union => 0,
+        Op::Difference => 1,
+        Op::Intersection => 2,
+    }
+}
+
+/// A sketch: its next ids, its entities, then its constraints, each with
+/// its id; a constraint as a tag, its entities, its value if it is a
+/// dimension, and whether a tangent is inside.
+fn put_sketch(w: &mut Vec<u8>, sketch: &Sketch) {
+    let (next_entity, next_constraint) = sketch.next_ids();
+    put(w, [next_entity, next_constraint]);
+    let entities: Vec<_> = sketch.entities().collect();
+    put(w, entities.len() as u32);
+    for (id, entity) in entities {
+        put(w, id.0);
+        match *entity {
+            Entity::Point { at } => {
+                put(w, 0u8);
+                put(w, at);
+            }
+            Entity::Line { start, end } => {
                 put(w, 1u8);
-                let op: u8 = match op {
-                    Op::Union => 0,
-                    Op::Difference => 1,
-                    Op::Intersection => 2,
-                };
-                put(w, op);
-                put(w, operands.map(|id| id.0));
+                put(w, [start.0, end.0]);
+            }
+            Entity::Circle { center, radius } => {
+                put(w, 2u8);
+                put(w, center.0);
+                put(w, radius);
+            }
+            Entity::Arc { center, start, end } => {
+                put(w, 3u8);
+                put(w, [center.0, start.0, end.0]);
             }
         }
     }
-    out
+    let constraints: Vec<_> = sketch.constraints().collect();
+    put(w, constraints.len() as u32);
+    for (id, constraint) in constraints {
+        put(w, id.0);
+        put(w, constraint_tag(constraint));
+        constraint.entities().iter().for_each(|e| put(w, e.0));
+        if let Some(value) = constraint.value() {
+            put(w, value);
+        }
+        if let Constraint::Tangent { inside, .. } = constraint {
+            put(w, u8::from(*inside));
+        }
+    }
+}
+
+fn constraint_tag(constraint: &Constraint) -> u8 {
+    use Constraint::*;
+    match constraint {
+        Coincident(..) => 0,
+        PointOnLine(..) => 1,
+        PointOnCurve(..) => 2,
+        Horizontal(_) => 3,
+        Vertical(_) => 4,
+        Parallel(..) => 5,
+        Perpendicular(..) => 6,
+        Tangent { .. } => 7,
+        Concentric(..) => 8,
+        Equal(..) => 9,
+        Symmetric { .. } => 10,
+        Midpoint(..) => 11,
+        Distance { .. } => 12,
+        LineDistance { .. } => 13,
+        Length { .. } => 14,
+        Angle { .. } => 15,
+        Radius { .. } => 16,
+        Diameter { .. } => 17,
+    }
 }
 
 /// The document a project's bytes hold, with no history.
@@ -94,8 +252,8 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
         return Err(broken("not a project file"));
     }
     let version: u32 = get(r)?;
-    if version != VERSION {
-        return Err(broken(&format!("version {version}, this program reads {VERSION}")));
+    if version != 1 && version != VERSION {
+        return Err(broken(&format!("version {version}, this program reads up to {VERSION}")));
     }
     let tolerance: f64 = get(r)?;
     if !(tolerance.is_finite() && tolerance > 0.0) {
@@ -110,41 +268,252 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
         let mesh = get_mesh(r)?;
         imports.push(doc.import_source(name, mesh, report));
     }
+    let (features, rollback) = match version {
+        1 => {
+            let features = version_1_features(r, &imports)?;
+            let rollback = features.len();
+            (features, rollback)
+        }
+        _ => {
+            let count: u32 = get(r)?;
+            let mut features = Vec::new();
+            for _ in 0..count {
+                let id = FeatureId(get(r)?);
+                features.push(Feature { id, kind: get_feature(r, &imports)? });
+            }
+            (features, get::<u32>(r)? as usize)
+        }
+    };
+    if (r.position() as usize) < bytes.len() {
+        return Err(broken("bytes after the features"));
+    }
+    doc.restore_features(features, rollback).map_err(broken)?;
+    Ok(doc)
+}
+
+fn get_feature(r: &mut Cursor<&[u8]>, imports: &[Source]) -> Result<FeatureKind, Error> {
+    Ok(match get::<u8>(r)? {
+        0 => FeatureKind::Solid(Solid { source: get_source(r, imports)?, transform: get_transform(r)? }),
+        1 => {
+            let plane = match get::<u8>(r)? {
+                0 => SketchPlane::Placed(get_transform(r)?),
+                1 => {
+                    let feature = FeatureId(get(r)?);
+                    let solid: u32 = get(r)?;
+                    let face = match (get::<u8>(r)?, get::<u32>(r)?) {
+                        (0, i) => FaceKey::Index(i),
+                        (1, _) => FaceKey::Swept(Origin::Start),
+                        (2, _) => FaceKey::Swept(Origin::End),
+                        (3, curve) => FaceKey::Swept(Origin::Side(curve)),
+                        _ => return Err(broken("a sketch's face")),
+                    };
+                    SketchPlane::OnFace { face: FaceRef { feature, solid, face }, fallback: get_transform(r)? }
+                }
+                _ => return Err(broken("a sketch's plane")),
+            };
+            FeatureKind::Sketch(SketchFeature { plane, sketch: get_sketch(r)? })
+        }
+        2 => {
+            let sketch = FeatureId(get(r)?);
+            let regions = get_regions(r)?;
+            let [from, to] = get_finite::<2>(r)?;
+            FeatureKind::Extrude(Extrude { sketch, regions, from, to, op: get_combine(r)? })
+        }
+        3 => {
+            let sketch = FeatureId(get(r)?);
+            let regions = get_regions(r)?;
+            let axis = EntityId(get(r)?);
+            let [angle] = get_finite::<1>(r)?;
+            FeatureKind::Revolve(Revolve { sketch, regions, axis, angle, op: get_combine(r)? })
+        }
+        4 => {
+            let op = get_op(r)?;
+            let [target, tool] = get::<[u64; 2]>(r)?.map(BodyId);
+            FeatureKind::Boolean { op, target, tool }
+        }
+        5 => {
+            let target = BodyId(get(r)?);
+            let (at, normal) = (get_vec3(r)?, get_vec3(r)?);
+            let [diameter, depth] = get_finite::<2>(r)?;
+            if !(diameter > 0.0 && depth > 0.0 && (normal.length() - 1.0).abs() < 1e-6) {
+                return Err(broken("a hole"));
+            }
+            FeatureKind::Hole { target, hole: Hole { at, normal, diameter, depth } }
+        }
+        _ => return Err(broken("a feature's kind")),
+    })
+}
+
+fn get_source(r: &mut Cursor<&[u8]>, imports: &[Source]) -> Result<Source, Error> {
+    match get::<u8>(r)? {
+        0 => Ok(Source::Shape(get_shape(r)?)),
+        1 => {
+            let i: u32 = get(r)?;
+            imports.get(i as usize).cloned().ok_or_else(|| broken("an import's index"))
+        }
+        _ => Err(broken("a solid's source")),
+    }
+}
+
+fn get_finite<const N: usize>(r: &mut Cursor<&[u8]>) -> Result<[f64; N], Error> {
+    let values: [f64; N] = get(r)?;
+    match values.iter().all(|x| x.is_finite()) {
+        true => Ok(values),
+        false => Err(broken("a number that is not finite")),
+    }
+}
+
+fn get_regions(r: &mut Cursor<&[u8]>) -> Result<Vec<RegionName>, Error> {
     let count: u32 = get(r)?;
-    let mut bodies = Vec::new();
+    (0..count)
+        .map(|_| {
+            let count: u32 = get(r)?;
+            (0..count).map(|_| Ok((get::<u32>(r)?, get::<u8>(r)? != 0))).collect()
+        })
+        .collect()
+}
+
+fn get_combine(r: &mut Cursor<&[u8]>) -> Result<Combine, Error> {
+    match get::<u8>(r)? {
+        0 => Ok(Combine::New),
+        1 => Ok(Combine::With(get_op(r)?, BodyId(get(r)?))),
+        _ => Err(broken("a sweep's op")),
+    }
+}
+
+fn get_op(r: &mut Cursor<&[u8]>) -> Result<Op, Error> {
+    match get::<u8>(r)? {
+        0 => Ok(Op::Union),
+        1 => Ok(Op::Difference),
+        2 => Ok(Op::Intersection),
+        _ => Err(broken("a boolean's op")),
+    }
+}
+
+fn get_sketch(r: &mut Cursor<&[u8]>) -> Result<Sketch, Error> {
+    let [next_entity, next_constraint] = get::<[u32; 2]>(r)?;
+    let count: u32 = get(r)?;
+    let mut entities = Vec::new();
     for _ in 0..count {
-        let id = BodyId(get(r)?);
-        let recipe = match get::<u8>(r)? {
-            0 => {
-                let source = match get::<u8>(r)? {
-                    0 => Source::Shape(get_shape(r)?),
-                    1 => {
-                        let i: u32 = get(r)?;
-                        imports.get(i as usize).cloned().ok_or_else(|| broken("an import's index"))?
-                    }
-                    _ => return Err(broken("a solid's source")),
-                };
-                Recipe::Solid(Solid { source, transform: get_transform(r)? })
-            }
+        let id = EntityId(get(r)?);
+        let entity = match get::<u8>(r)? {
+            0 => Entity::Point { at: get::<[f64; 2]>(r)? },
             1 => {
-                let op = match get::<u8>(r)? {
-                    0 => Op::Union,
-                    1 => Op::Difference,
-                    2 => Op::Intersection,
-                    _ => return Err(broken("a boolean's op")),
-                };
-                let operands = get::<[u64; 2]>(r)?.map(BodyId);
-                Recipe::Boolean { op, operands }
+                let [start, end] = get::<[u32; 2]>(r)?.map(EntityId);
+                Entity::Line { start, end }
             }
+            2 => Entity::Circle { center: EntityId(get(r)?), radius: get(r)? },
+            3 => {
+                let [center, start, end] = get::<[u32; 3]>(r)?.map(EntityId);
+                Entity::Arc { center, start, end }
+            }
+            _ => return Err(broken("a sketch's entity")),
+        };
+        entities.push((id, entity));
+    }
+    let count: u32 = get(r)?;
+    let mut constraints = Vec::new();
+    for _ in 0..count {
+        let id = ConstraintId(get(r)?);
+        constraints.push((id, get_constraint(r)?));
+    }
+    Sketch::restore(entities, constraints, next_entity, next_constraint).map_err(broken)
+}
+
+fn get_constraint(r: &mut Cursor<&[u8]>) -> Result<Constraint, Error> {
+    use Constraint::*;
+    let tag: u8 = get(r)?;
+    let count = match tag {
+        3 | 4 | 14 | 16 | 17 => 1,
+        10 => 3,
+        0..=17 => 2,
+        _ => return Err(broken("a sketch's constraint")),
+    };
+    let e: Vec<EntityId> = (0..count).map(|_| get::<u32>(r).map(EntityId)).collect::<Result<_, _>>()?;
+    let mut value = || get_finite::<1>(r).map(|[v]| v);
+    Ok(match tag {
+        0 => Coincident(e[0], e[1]),
+        1 => PointOnLine(e[0], e[1]),
+        2 => PointOnCurve(e[0], e[1]),
+        3 => Horizontal(e[0]),
+        4 => Vertical(e[0]),
+        5 => Parallel(e[0], e[1]),
+        6 => Perpendicular(e[0], e[1]),
+        7 => Tangent { a: e[0], b: e[1], inside: get::<u8>(r)? != 0 },
+        8 => Concentric(e[0], e[1]),
+        9 => Equal(e[0], e[1]),
+        10 => Symmetric { a: e[0], b: e[1], axis: e[2] },
+        11 => Midpoint(e[0], e[1]),
+        12 => Distance { a: e[0], b: e[1], value: value()? },
+        13 => LineDistance { point: e[0], line: e[1], value: value()? },
+        14 => Length { line: e[0], value: value()? },
+        15 => Angle { a: e[0], b: e[1], value: value()? },
+        16 => Radius { curve: e[0], value: value()? },
+        _ => Diameter { curve: e[0], value: value()? },
+    })
+}
+
+/// Version 1's bodies as the features that make them: a solid as a solid
+/// feature with its id, a boolean as a boolean feature with its id on the
+/// body its first operand is made from, after its operands. Fails unless
+/// the bodies are trees: unique ids, each operand used once, no cycles.
+fn version_1_features(r: &mut Cursor<&[u8]>, imports: &[Source]) -> Result<Vec<Feature>, Error> {
+    enum Saved {
+        Solid(Solid),
+        Boolean(Op, [u64; 2]),
+    }
+    let count: u32 = get(r)?;
+    let mut bodies: HashMap<u64, Saved> = HashMap::new();
+    let mut order = Vec::new();
+    for _ in 0..count {
+        let id: u64 = get(r)?;
+        let saved = match get::<u8>(r)? {
+            0 => Saved::Solid(Solid { source: get_source(r, imports)?, transform: get_transform(r)? }),
+            1 => Saved::Boolean(get_op(r)?, get(r)?),
             _ => return Err(broken("a body's recipe")),
         };
-        bodies.push(Body { id, recipe });
+        if bodies.insert(id, saved).is_some() {
+            return Err(broken("two bodies have the same id"));
+        }
+        order.push(id);
     }
-    if (r.position() as usize) < bytes.len() {
-        return Err(broken("bytes after the bodies"));
+    let mut used = HashMap::new();
+    for (&id, saved) in &bodies {
+        if let Saved::Boolean(_, operands) = saved {
+            for operand in operands {
+                if *operand == id || !bodies.contains_key(operand) || used.insert(*operand, id).is_some() {
+                    return Err(broken("a boolean's operands are not bodies of its own"));
+                }
+            }
+        }
     }
-    doc.restore_bodies(bodies).map_err(broken)?;
-    Ok(doc)
+    // Each top body's tree, operands first; the body a tree makes is named
+    // after the solid at the end of its first operands.
+    fn add(id: u64, bodies: &HashMap<u64, Saved>, features: &mut Vec<Feature>, depth: usize) -> Result<BodyId, Error> {
+        if depth > bodies.len() {
+            return Err(broken("booleans use each other in a cycle"));
+        }
+        match &bodies[&id] {
+            Saved::Solid(solid) => {
+                features.push(Feature { id: FeatureId(id), kind: FeatureKind::Solid(solid.clone()) });
+                Ok(BodyId(id))
+            }
+            Saved::Boolean(op, [a, b]) => {
+                let target = add(*a, bodies, features, depth + 1)?;
+                let tool = add(*b, bodies, features, depth + 1)?;
+                features.push(Feature { id: FeatureId(id), kind: FeatureKind::Boolean { op: *op, target, tool } });
+                Ok(target)
+            }
+        }
+    }
+    let mut features = Vec::new();
+    for &id in order.iter().filter(|id| !used.contains_key(*id)) {
+        add(id, &bodies, &mut features, 0)?;
+    }
+    if features.len() != bodies.len() {
+        return Err(broken("booleans use each other in a cycle"));
+    }
+    Ok(features)
 }
 
 fn broken(what: &str) -> Error {
@@ -204,7 +573,8 @@ fn get_shape(r: &mut Cursor<&[u8]>) -> Result<Shape, Error> {
         2 => Shape::Sphere { radius: get(r)? },
         _ => return Err(broken("a shape")),
     };
-    match shape.dimensions().iter().all(|d| d.is_finite() && *d > 0.0) {
+    let own = &shape.dimensions()[..shape.dimension_names().len()];
+    match own.iter().all(|d| d.is_finite() && *d > 0.0) {
         true => Ok(shape),
         false => Err(broken("a shape's dimensions")),
     }

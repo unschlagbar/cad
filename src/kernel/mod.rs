@@ -7,14 +7,12 @@
 pub mod boolean;
 pub mod bvh;
 pub mod cdt;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod sweep;
 pub mod import;
 pub mod inside;
 pub mod intersect;
 pub mod mesh_index;
 mod primitives;
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod region;
 pub mod self_intersect;
 pub mod soup;

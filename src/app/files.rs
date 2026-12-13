@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::jobs::Jobs;
-use crate::doc::{Body, BodyId, Derived, Document, Mark, Recipe};
+use crate::doc::{BodyId, Derived, Document, Feature, Mark, Recipe};
 use crate::io::{project, read_mesh, write_stl};
 use crate::kernel::Mesh;
 use crate::kernel::import::{Report, import};
@@ -84,15 +84,15 @@ impl Files {
         self.exports.start(name, move || write(&path, &bodies));
     }
 
-    /// Saves `bodies` at `tolerance`, the document at history `mark`, as a
-    /// project: through a file beside it, renamed over it once written, so
-    /// a failed save keeps the old one.
-    pub fn save(&mut self, path: PathBuf, mark: Mark, tolerance: f64, bodies: Vec<Body>) {
+    /// Saves `features` at `tolerance`, the first `rollback` evaluated, the
+    /// document at history `mark`, as a project: through a file beside it,
+    /// renamed over it once written, so a failed save keeps the old one.
+    pub fn save(&mut self, path: PathBuf, mark: Mark, tolerance: f64, features: Vec<Feature>, rollback: usize) {
         let name = self.remember(&path);
         self.saves.start(name, move || {
             let mut part = path.clone().into_os_string();
             part.push(".part");
-            let written = std::fs::write(&part, project::write(tolerance, &bodies)).and_then(|()| std::fs::rename(&part, &path));
+            let written = std::fs::write(&part, project::write(tolerance, &features, rollback)).and_then(|()| std::fs::rename(&part, &path));
             if written.is_err() {
                 let _ = std::fs::remove_file(&part);
             }

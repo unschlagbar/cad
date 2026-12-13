@@ -197,7 +197,7 @@ impl Part {
 enum MeshKey {
     /// The shape's key and its tolerance's bits.
     Shape((u8, [u64; 3]), u64),
-    Import(u64),
+    Fixed(u64),
     Derived(u64),
 }
 
@@ -205,7 +205,7 @@ impl MeshKey {
     fn of(source: &Source, tolerance: f64) -> Self {
         match source {
             Source::Shape(shape) => MeshKey::Shape(shape.key(), tolerance.to_bits()),
-            Source::Import(import) => MeshKey::Import(import.id()),
+            source => MeshKey::Fixed(source.mesh_id().expect("a fixed mesh")),
         }
     }
 }
@@ -441,7 +441,7 @@ impl Bodies {
                 continue;
             }
             let entry = match key {
-                MeshKey::Shape(..) | MeshKey::Import(_) => {
+                MeshKey::Shape(..) | MeshKey::Fixed(_) => {
                     let source = &doc.solid(body).expect("a solid").source;
                     self.upload(base, &source.mesh(tolerance))
                 }
@@ -560,7 +560,7 @@ impl Bodies {
         self.bounds.clear();
         for drawn in &self.drawn {
             let (transform, sphere) = match drawn.key {
-                MeshKey::Shape(..) | MeshKey::Import(_) => {
+                MeshKey::Shape(..) | MeshKey::Fixed(_) => {
                     let solid = doc.solid(drawn.body).expect("bodies changed without geometry");
                     (solid.transform, solid.bounding_sphere())
                 }

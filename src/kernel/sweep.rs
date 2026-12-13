@@ -12,7 +12,7 @@ use super::{Face, Mesh, Surface, Triangle};
 use crate::math::Vec3;
 
 /// Where a face of a swept solid comes from, which names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
     /// The cap where the sweep starts.
     Start,
@@ -257,11 +257,7 @@ impl Faces {
     }
 
     fn side(&mut self, piece: &Piece, face: impl FnOnce() -> Face) -> u32 {
-        let forward = match piece.shape {
-            PieceShape::Line => sub(piece.to, piece.from) > [0.0, 0.0],
-            PieceShape::Arc { sweep, .. } => sweep > 0.0,
-        };
-        *self.sides.entry((piece.tag, forward)).or_insert_with(|| {
+        *self.sides.entry((piece.tag, piece.forward)).or_insert_with(|| {
             self.faces.push(face());
             self.origins.push(Origin::Side(piece.tag));
             self.faces.len() as u32 - 1

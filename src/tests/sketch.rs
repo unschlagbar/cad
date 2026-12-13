@@ -1,5 +1,6 @@
 use std::f64::consts::FRAC_PI_6;
 
+use super::region::area;
 use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Refused, Sketch};
 
 fn close(a: [f64; 2], b: [f64; 2]) -> bool {
@@ -247,11 +248,14 @@ fn profiles_follow_the_solved_curves() {
     let plate = profiles.iter().find(|p| p.holes.len() == 1).unwrap();
     let mut tags: Vec<u32> = r.sides.iter().map(|s| s.0).collect();
     tags.push(hole.0);
-    assert_eq!(plate.tags(), tags);
-    assert!((plate.area() - (60.0 - std::f64::consts::PI)).abs() < 1e-9);
+    let mut names: Vec<(u32, bool)> = tags.iter().map(|&t| (t, true)).collect();
+    // The hole runs its circle clockwise.
+    names.last_mut().unwrap().1 = false;
+    assert_eq!(plate.name(), names);
+    assert!((area(&plate) - (60.0 - std::f64::consts::PI)).abs() < 1e-9);
     sketch.set_value(length, 20.0).unwrap();
     let grown = sketch.profiles().into_iter().find(|p| p.holes.len() == 1).unwrap();
-    assert!((grown.area() - (120.0 - std::f64::consts::PI)).abs() < 1e-6);
+    assert!((area(&grown) - (120.0 - std::f64::consts::PI)).abs() < 1e-6);
 }
 
 #[test]
@@ -262,5 +266,5 @@ fn an_arc_closes_a_profile() {
     sketch.add_arc(Sketch::ORIGIN, bottom, top).unwrap();
     let profiles = sketch.profiles();
     assert_eq!(profiles.len(), 1);
-    assert!((profiles[0].area() - 2.0 * std::f64::consts::PI).abs() < 1e-9);
+    assert!((area(&profiles[0]) - 2.0 * std::f64::consts::PI).abs() < 1e-9);
 }

@@ -3,7 +3,7 @@
 //! changed in place (`Document::amend`).
 
 use crate::{
-    doc::{Body, BodyId, Command, Hole, Recipe, Solid, Source, Space, TransformValue, transformed},
+    doc::{BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Solid, Source, Space, TransformValue, transformed},
     kernel::Shape,
     math::{Quat, Transform, Vec3},
     ui::{Field, Row},
@@ -14,17 +14,18 @@ use crate::{
 pub enum LastOp {
     /// A confirmed `G`, `R` or `S`.
     Transform {
-        start: Vec<(BodyId, Transform)>,
+        start: Vec<(FeatureId, Transform)>,
         pivot: Vec3,
         space: Space,
         value: TransformValue,
     },
-    /// A body from the add menu.
-    Add { id: BodyId, solid: Solid },
-    /// A hole in `target`, made of the bodies `ids` (`Hole::bodies`).
+    /// A body from the add menu: feature `id`, added at index `at`.
+    Add { at: usize, id: FeatureId, solid: Solid },
+    /// A hole in `target`: feature `id`, added at index `at`.
     Hole {
+        at: usize,
+        id: FeatureId,
         target: BodyId,
-        ids: [BodyId; 2],
         hole: Hole,
     },
 }
@@ -126,11 +127,13 @@ impl LastOp {
                 space,
                 value,
             } => transformed(start, *pivot, *value, *space),
-            LastOp::Add { id, solid } => Command::AddBodies(vec![Body {
-                id: *id,
-                recipe: Recipe::Solid(solid.clone()),
-            }]),
-            LastOp::Hole { target, ids, hole } => Command::AddBodies(hole.bodies(*target, *ids)),
+            LastOp::Add { at, id, solid } => {
+                Command::AddFeatures(vec![(*at, Feature { id: *id, kind: FeatureKind::Solid(solid.clone()) })])
+            }
+            LastOp::Hole { at, id, target, hole } => Command::AddFeatures(vec![(
+                *at,
+                Feature { id: *id, kind: FeatureKind::Hole { target: *target, hole: *hole } },
+            )]),
         }
     }
 }
@@ -196,12 +199,12 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
     solid
 }
 
-/// The command that gives solid `id`, now `solid`, the edited `edited`: its
-/// shape or its transform.
-pub fn solid_command(id: BodyId, solid: &Solid, edited: &Solid) -> Command {
-    match &edited.source {
-        Source::Shape(shape) if edited.source != solid.source => Command::SetShape(id, *shape),
-        _ => Command::SetTransforms(vec![(id, edited.transform)]),
+/// The command that gives a solid placed by feature `id`, now `solid`, the
+/// edited `edited`: its feature's shape, or its placement.
+pub fn solid_command(id: FeatureId, solid: &Solid, edited: &Solid) -> Command {
+    match edited.source != solid.source {
+        true => Command::SetFeatures(vec![Feature { id, kind: FeatureKind::Solid(edited.clone()) }]),
+        false => Command::SetTransforms(vec![(id, edited.transform)]),
     }
 }
 

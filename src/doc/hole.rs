@@ -1,7 +1,7 @@
 //! A round hole: a cylinder subtracted from a body, placed at a point of its
 //! surface along the normal there.
 
-use super::{Body, BodyId, Op, Recipe, Solid, Source};
+use super::{Solid, Source};
 use crate::kernel::Shape;
 use crate::math::{Quat, Transform, Vec3};
 
@@ -49,24 +49,6 @@ impl Hole {
             source: Source::Shape(shape),
             transform,
         }
-    }
-
-    /// The bodies that make it in `target`: the cylinder with id `ids[0]`
-    /// and the difference with id `ids[1]`.
-    pub fn bodies(&self, target: BodyId, ids: [BodyId; 2]) -> Vec<Body> {
-        vec![
-            Body {
-                id: ids[0],
-                recipe: Recipe::Solid(self.cylinder()),
-            },
-            Body {
-                id: ids[1],
-                recipe: Recipe::Boolean {
-                    op: Op::Difference,
-                    operands: [target, ids[0]],
-                },
-            },
-        ]
     }
 }
 

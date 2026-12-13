@@ -435,7 +435,7 @@ fn solid_key(solid: &Solid, tolerance: f64) -> Key {
             key.push(tolerance.to_bits());
             key
         }
-        Source::Import(import) => vec![2, import.id()],
+        source => vec![2, source.mesh_id().expect("a fixed mesh")],
     };
     let t = &solid.transform;
     let numbers = [t.translation.to_array(), t.scale.to_array()].concat();

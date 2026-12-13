@@ -1,14 +1,20 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use crate::doc::{Body, BodyId, Command, Document, Op, Recipe, Source};
+use crate::doc::{
+    BodyId, Combine, Document, Extrude, Feature, FeatureKind, Hole, Op, Recipe, Revolve, SketchFeature, SketchPlane,
+    Solid, Source,
+};
 use crate::io::project::{read, write};
 use crate::kernel::Shape;
 use crate::kernel::import::import;
 use crate::math::{Quat, Transform, Vec3};
+use crate::sketch::{Constraint, Sketch};
 
-/// A box, an imported cylinder and a copy of it sharing its mesh, and a
-/// difference of the box and the import, at a tolerance of its own.
+/// A box, an imported cylinder and a copy of it sharing its mesh, a
+/// difference of the box and the import, a hole, and a sketch on the box's
+/// top with a slot extruded from it and a ring revolved, the last rolled
+/// back, at a tolerance of its own.
 fn project() -> Document {
     let mut doc = Document::with_tolerance(0.02);
     let cylinder = Shape::Cylinder { radius: 0.4, height: 3.0 }.mesh(0.01);
@@ -20,87 +26,155 @@ fn project() -> Document {
         Shape::Box { size: Vec3::new(2.0, 1.0, 1.0) },
         Transform { translation: Vec3::new(0.5, 0.0, 0.0), rotation, scale: Vec3::new(1.0, 2.0, 1.0) },
     );
-    doc.commit(Command::AddBodies(vec![pin.clone(), block.clone()]));
-    let (copies, _) = doc.copies(&[pin.id]);
-    doc.commit(Command::AddBodies(copies));
-    let hole = doc.combine(Op::Difference, [block.id, pin.id]).unwrap();
-    doc.commit(Command::AddBodies(vec![hole]));
+    let (pin_body, block_body) = (pin.id.body(), block.id.body());
+    doc.commit(doc.adding(vec![pin, block]));
+    let (copies, _) = doc.copies(&[pin_body]);
+    doc.commit(doc.adding(copies));
+    let difference = doc.combine(Op::Difference, [block_body, pin_body]).unwrap();
+    doc.commit(doc.adding(vec![difference]));
+    let hole = Hole { at: Vec3::new(1.0, 0.0, 0.5), normal: Vec3::Z, diameter: 0.2, depth: 2.0 };
+    let hole = doc.new_hole(block_body, hole).unwrap();
+    doc.commit(doc.adding(vec![hole]));
+
+    let top = (0..doc.face_count(block_body))
+        .filter_map(|f| doc.face_ref(block_body, f))
+        .find(|r| r.feature.body() == block_body && r.face == crate::doc::FaceKey::Index(4))
+        .unwrap();
+    let mut sketch = Sketch::new();
+    let [a, b] = [[0.1, 0.0], [0.3, 0.0]].map(|p| sketch.add_point(p));
+    let line = sketch.add_line(a, b).unwrap();
+    sketch.constrain(Constraint::Horizontal(line)).unwrap();
+    sketch.constrain(Constraint::Length { line, value: 0.25 }).unwrap();
+    let circle = sketch.add_circle(Sketch::ORIGIN, 0.1).unwrap();
+    sketch.constrain(Constraint::Tangent { a: line, b: circle, inside: false }).unwrap();
+    let ring = sketch.add_point([0.6, 0.6]);
+    let ring = sketch.add_circle(ring, 0.05).unwrap();
+    let names: Vec<_> = sketch.profiles().iter().map(|r| r.name()).collect();
+    let plane = SketchPlane::OnFace { face: top, fallback: Transform::IDENTITY };
+    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let boss = Extrude {
+        sketch: sketch.id,
+        regions: vec![names.iter().find(|n| n[0].0 == circle.0).unwrap().clone()],
+        from: 0.0,
+        to: 0.3,
+        op: Combine::With(Op::Union, block_body),
+    };
+    let boss = doc.new_feature(FeatureKind::Extrude(boss));
+    let turned = Revolve {
+        sketch: sketch.id,
+        regions: vec![names.iter().find(|n| n[0].0 == ring.0).unwrap().clone()],
+        axis: line,
+        angle: -PI,
+        op: Combine::New,
+    };
+    let turned = doc.new_feature(FeatureKind::Revolve(turned));
+    doc.commit(doc.adding(vec![sketch, boss, turned]));
+    doc.commit(crate::doc::Command::SetRollback(doc.features().len() - 1));
+    assert!(doc.errors().is_empty(), "{:?}", doc.errors());
     doc
 }
 
-fn import_of(body: &Body) -> &Arc<crate::doc::Import> {
-    match &body.solid().unwrap().source {
-        Source::Import(import) => import,
-        Source::Shape(_) => panic!("not an import"),
+fn import_of(feature: &Feature) -> Option<&Arc<crate::doc::Import>> {
+    match &feature.kind {
+        FeatureKind::Solid(Solid { source: Source::Import(import), .. }) => Some(import),
+        _ => None,
     }
+}
+
+fn saved(doc: &Document) -> Vec<u8> {
+    write(doc.tolerance(), doc.features(), doc.rollback())
 }
 
 #[test]
 fn a_project_reads_back_as_it_was_saved() {
     let doc = project();
-    let bytes = write(doc.tolerance(), doc.bodies());
-    let back = read(&bytes).unwrap();
+    let back = read(&saved(&doc)).unwrap();
     assert_eq!(back.tolerance(), 0.02);
     assert!(!back.can_undo());
-    assert_eq!(back.bodies().len(), doc.bodies().len());
-    for (a, b) in doc.bodies().iter().zip(back.bodies()) {
-        assert_eq!(a.id, b.id);
-        match (&a.recipe, &b.recipe) {
-            (Recipe::Solid(a), Recipe::Solid(b)) => {
-                assert_eq!(a.transform, b.transform);
-                match (&a.source, &b.source) {
-                    (Source::Shape(a), Source::Shape(b)) => assert_eq!(a, b),
-                    (Source::Import(a), Source::Import(b)) => {
-                        assert_eq!((&a.name, a.report), (&b.name, b.report));
-                        assert_eq!(a.mesh.points, b.mesh.points);
-                        assert_eq!(a.mesh.faces.len(), b.mesh.faces.len());
-                        assert_eq!(a.mesh.edges.len(), b.mesh.edges.len());
-                    }
-                    _ => panic!("the source changed"),
-                }
+    assert_eq!(back.rollback(), doc.rollback());
+    assert_eq!(back.features().len(), doc.features().len());
+    for (a, b) in doc.features().iter().zip(back.features()) {
+        match (import_of(a), import_of(b)) {
+            (Some(x), Some(y)) => {
+                assert_eq!(a.id, b.id);
+                assert_eq!((&x.name, x.report), (&y.name, y.report));
+                assert_eq!(x.mesh.points, y.mesh.points);
+                assert_eq!(x.mesh.faces.len(), y.mesh.faces.len());
+                assert_eq!(x.mesh.edges.len(), y.mesh.edges.len());
             }
-            (a, b) => assert_eq!(a, b),
+            _ => assert_eq!(a, b),
         }
     }
+    // It evaluates to the same bodies.
+    assert!(back.errors().is_empty());
+    let ids = |doc: &Document| doc.bodies().iter().map(|b| b.id).collect::<Vec<_>>();
+    assert_eq!(ids(&back), ids(&doc));
     // The copy shares the import's mesh, as it did.
-    let imports: Vec<_> = back.bodies().iter().filter(|b| b.solid().is_some_and(|s| matches!(s.source, Source::Import(_)))).collect();
+    let imports: Vec<_> = back.features().iter().filter_map(import_of).collect();
     assert_eq!(imports.len(), 2);
-    assert!(Arc::ptr_eq(import_of(imports[0]), import_of(imports[1])));
+    assert!(Arc::ptr_eq(imports[0], imports[1]));
     // New ids follow the saved ones.
     let mut back = back;
     let next = back.new_solid(Shape::Sphere { radius: 1.0 }, Transform::IDENTITY);
-    assert!(doc.bodies().iter().all(|b| b.id < next.id));
+    assert!(doc.features().iter().all(|f| f.id < next.id));
 }
 
 #[test]
 fn a_file_that_is_not_a_project_is_refused() {
-    let doc = project();
-    let mut bytes = write(doc.tolerance(), doc.bodies());
+    let mut bytes = saved(&project());
     assert!(read(&bytes[..bytes.len() - 1]).is_err());
     bytes[0] = b'x';
     assert!(read(&bytes).is_err());
 }
 
+/// Version 1: the tolerance, no imports, then bodies (an id, 0 and a
+/// shape's source, or 1 and a boolean's op and operands).
+fn version_1(bodies: &[(u64, Option<(u8, [u64; 2])>)]) -> Vec<u8> {
+    let mut bytes = b"cad\0proj".to_vec();
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(0.01f64.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend((bodies.len() as u32).to_le_bytes());
+    for (id, boolean) in bodies {
+        bytes.extend(id.to_le_bytes());
+        match boolean {
+            None => {
+                bytes.extend([0, 0, 2]);
+                bytes.extend(1.0f64.to_le_bytes());
+                let transform = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+                transform.iter().for_each(|x: &f64| bytes.extend(x.to_le_bytes()));
+            }
+            Some((op, operands)) => {
+                bytes.extend([1, *op]);
+                operands.iter().for_each(|o| bytes.extend(o.to_le_bytes()));
+            }
+        }
+    }
+    bytes
+}
+
 #[test]
-fn booleans_in_a_cycle_are_refused() {
-    let mut doc = Document::empty();
-    let a = doc.new_solid(Shape::Sphere { radius: 1.0 }, Transform::IDENTITY);
-    let b = doc.new_solid(Shape::Sphere { radius: 1.0 }, Transform::IDENTITY);
-    let [x, y] = [BodyId(10), BodyId(11)];
-    let bodies = [
-        a.clone(),
-        b.clone(),
-        Body { id: x, recipe: Recipe::Boolean { op: Op::Union, operands: [y, a.id] } },
-        Body { id: y, recipe: Recipe::Boolean { op: Op::Union, operands: [x, b.id] } },
-    ];
-    assert!(read(&write(0.01, &bodies)).is_err());
+fn a_version_1_project_reads_as_the_features_of_its_bodies() {
+    // The difference of a union and a sphere.
+    let bytes = version_1(&[(0, None), (1, None), (2, None), (3, Some((0, [0, 1]))), (4, Some((1, [3, 2])))]);
+    let doc = read(&bytes).map_err(|e| e.to_string()).unwrap();
+    let kinds: Vec<_> = doc.features().iter().map(|f| (f.id.0, f.name())).collect();
+    assert_eq!(kinds, [(0, "Add Sphere"), (1, "Add Sphere"), (3, "Union"), (2, "Add Sphere"), (4, "Difference")].map(|(i, n)| (i, n.to_string())));
+    assert_eq!(doc.tops().map(|b| b.id).collect::<Vec<_>>(), [BodyId(0)]);
+    assert!(matches!(doc.body(BodyId(0)).unwrap().recipe, Recipe::Boolean { op: Op::Difference, .. }));
+    assert_eq!(doc.solids(BodyId(0)).len(), 3);
+}
+
+#[test]
+fn version_1_booleans_in_a_cycle_are_refused() {
+    let bytes = version_1(&[(0, None), (1, None), (10, Some((0, [11, 0]))), (11, Some((0, [10, 1])))]);
+    assert!(read(&bytes).is_err());
 }
 
 /// Every byte changed in turn: reading answers, and never panics.
 #[test]
 fn a_damaged_project_never_panics() {
-    let doc = project();
-    let bytes = write(doc.tolerance(), doc.bodies());
+    let bytes = saved(&project());
     for i in 0..bytes.len() {
         let mut damaged = bytes.clone();
         damaged[i] ^= 0xa5;

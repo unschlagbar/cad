@@ -9,7 +9,7 @@ use iron_oxide::ui::parse_number;
 use pyronyx::vk::Rect2D;
 
 use crate::{
-    doc::{BodyId, Command, Space, TransformValue, transformed},
+    doc::{Command, FeatureId, Space, TransformValue, transformed},
     math::{Quat, Transform, Vec3, ray_plane},
     render::{Display, OrbitCamera, Unit},
 };
@@ -73,7 +73,7 @@ pub struct TransformTool {
     pub tool: Tool,
     pub constraint: Option<Constraint>,
     /// The bodies and their transforms when the tool started.
-    start: Vec<(BodyId, Transform)>,
+    start: Vec<(FeatureId, Transform)>,
     pub pivot: Vec3,
     /// The active body's rotation: its axes are the local ones the pointer
     /// is read against.
@@ -100,7 +100,7 @@ impl TransformTool {
     /// `frame` is the rotation of the active body. `cursor` is in physical pixels.
     pub fn new(
         tool: Tool,
-        start: Vec<(BodyId, Transform)>,
+        start: Vec<(FeatureId, Transform)>,
         pivot: Vec3,
         frame: Quat,
         camera: OrbitCamera,
@@ -226,7 +226,7 @@ impl TransformTool {
     }
 
     /// The bodies and their transforms when the tool started.
-    pub fn start(&self) -> &[(BodyId, Transform)] {
+    pub fn start(&self) -> &[(FeatureId, Transform)] {
         &self.start
     }
 

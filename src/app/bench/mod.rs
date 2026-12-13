@@ -42,7 +42,7 @@ use super::{
     App, files::FACE_ANGLE, frame_stats::FrameSample, properties::LastOp, redraw::RedrawFlags, shortcuts::Action,
 };
 use crate::{
-    doc::{BodyId, Command, Document, PickMode},
+    doc::{BodyId, Document, PickMode},
     io::write_stl,
     kernel::{
         Shape,
@@ -556,8 +556,8 @@ impl Bench {
             let triangles: Vec<[u32; 3]> = sphere.triangles.iter().map(|t| t.points).collect();
             let (mesh, report) = import(&sphere.points, &triangles, FACE_ANGLE);
             self.hole_mesh_triangles = Some(mesh.triangles.len());
-            let body = doc.new_import("sphere".into(), mesh, report);
-            doc.commit(Command::AddBodies(vec![body]));
+            let feature = doc.new_import("sphere".into(), mesh, report);
+            doc.commit(doc.adding(vec![feature]));
         }
         app.replace_document(doc);
         app.start_hole();
@@ -671,7 +671,7 @@ impl Bench {
                 let now = Instant::now();
                 let state = match state {
                     HoleState::Clicked => match app.last_op {
-                        Some(LastOp::Hole { ids: [_, hole], .. }) => app.derived.shown(hole).map(|shown| {
+                        Some(LastOp::Hole { target: hole, .. }) => app.derived.shown(hole).map(|shown| {
                             let state = HoleState::Dragging {
                                 hole,
                                 step: 0,
@@ -1238,7 +1238,7 @@ fn add_scene(app: &mut App) {
                 .new_solid(Shape::Sphere { radius }, Transform::at(Vec3::new(x, y, z)))
         })
         .collect();
-    app.commit(Command::AddBodies(bodies));
+    app.commit(app.doc.adding(bodies));
     app.camera.target = app.camera.target * SCENE_SCALE;
     app.camera.distance *= SCENE_SCALE;
     app.redraw.mark(RedrawFlags::CAMERA);

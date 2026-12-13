@@ -1,7 +1,12 @@
-use crate::doc::{Command, Derived, Document, Hole};
+use crate::doc::{BodyId, Command, Derived, Document, Feature, FeatureId, FeatureKind, Hole};
 use crate::kernel::Shape;
 use crate::math::Vec3;
 use crate::tests::boolean::volume;
+
+/// The step that adds feature `id`, a hole in `target`, first.
+fn hole_step(id: FeatureId, target: BodyId, hole: Hole) -> Command {
+    Command::AddFeatures(vec![(1, Feature { id, kind: FeatureKind::Hole { target, hole } })])
+}
 
 #[test]
 fn a_hole_goes_through_the_box_and_follows_its_diameter() {
@@ -10,12 +15,12 @@ fn a_hole_goes_through_the_box_and_follows_its_diameter() {
     let bounds = doc.bounding_sphere(target).unwrap();
     let hole = Hole::through(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, bounds);
     assert_eq!((hole.diameter, hole.depth), (0.5, 3.0));
-    let bodies = doc.new_hole(target, &hole).unwrap();
-    let ids = [bodies[0].id, bodies[1].id];
-    assert!(doc.commit(Command::AddBodies(bodies)));
+    let feature = doc.new_hole(target, hole).unwrap();
+    let id = feature.id;
+    assert!(doc.commit(doc.adding(vec![feature])));
     assert_eq!(doc.history().last().unwrap().0.to_string(), "Hole");
-    assert_eq!(doc.tops().map(|b| b.id).collect::<Vec<_>>(), [ids[1]]);
-    assert!(doc.new_hole(target, &hole).is_none(), "an operand takes no hole");
+    assert_eq!(doc.tops().map(|b| b.id).collect::<Vec<_>>(), [target]);
+    assert!(doc.new_hole(BodyId(99), hole).is_none(), "only a body takes a hole");
 
     // The cylinder is a prism: its part inside the box is 2 of its height.
     let removed = |doc: &Document, hole: &Hole| {
@@ -28,18 +33,19 @@ fn a_hole_goes_through_the_box_and_follows_its_diameter() {
     let mut derived = Derived::new(|| {});
     derived.update(&doc);
     derived.wait();
-    let shown = volume(&derived.shown(ids[1]).unwrap().mesh);
+    let shown = volume(&derived.shown(target).unwrap().mesh);
     assert!((shown - (8.0 - removed(&doc, &hole))).abs() < 1e-9);
 
     let wider = Hole { diameter: 1.0, ..hole };
-    assert!(doc.amend(Command::AddBodies(wider.bodies(target, ids))));
+    assert!(doc.amend(hole_step(id, target, wider)));
     derived.update(&doc);
     derived.wait();
-    let shown = volume(&derived.shown(ids[1]).unwrap().mesh);
+    let shown = volume(&derived.shown(target).unwrap().mesh);
     assert!((shown - (8.0 - removed(&doc, &wider))).abs() < 1e-9);
 
     assert!(doc.undo());
     assert_eq!(doc.tops().map(|b| b.id).collect::<Vec<_>>(), [target]);
+    assert_eq!(doc.features().len(), 1);
     assert_eq!(doc.bodies().len(), 1);
 }
 
@@ -72,9 +78,9 @@ fn a_drag_shows_results_while_it_runs() {
     let mut doc = Document::default();
     let target = doc.bodies()[0].id;
     let hole = Hole::through(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, doc.bounding_sphere(target).unwrap());
-    let bodies = doc.new_hole(target, &hole).unwrap();
-    let ids = [bodies[0].id, bodies[1].id];
-    doc.commit(Command::AddBodies(bodies));
+    let feature = doc.new_hole(target, hole).unwrap();
+    let id = feature.id;
+    doc.commit(doc.adding(vec![feature]));
     let mut derived = Derived::new(|| {});
     derived.update(&doc);
     derived.wait();
@@ -83,13 +89,13 @@ fn a_drag_shows_results_while_it_runs() {
     while start.elapsed().as_millis() < 300 {
         step += 1;
         let wider = Hole { diameter: 0.5 + step as f64 * 1e-4, ..hole };
-        doc.amend(Command::AddBodies(wider.bodies(target, ids)));
+        doc.amend(hole_step(id, target, wider));
         derived.update(&doc);
         std::thread::sleep(std::time::Duration::from_millis(1));
         shown += derived.receive() as u32;
     }
     assert!(shown >= 3, "{shown} results in {step} steps");
     derived.wait();
-    let last = derived.shown(ids[1]).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&last.mesh, derived.current(ids[1]).unwrap()), "the last step's result");
+    let last = derived.shown(target).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&last.mesh, derived.current(target).unwrap()), "the last step's result");
 }

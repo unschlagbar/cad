@@ -42,7 +42,7 @@ use winit::{
 
 use crate::{
     doc::{
-        Body, BodyId, Command, Derived, Document, Hole, Mark, Op, PickMode, Recipe, Selected,
+        Body, BodyId, Command, Derived, Document, FeatureId, FeatureKind, Hole, Mark, Op, PickMode, Recipe, Selected,
         Selection, Source, op_name, select_all,
     },
     io::{self, project},
@@ -531,17 +531,18 @@ impl App {
             return;
         };
         let hole = Hole::through(hit.point, normal, bounds);
-        let Some(bodies) = self.doc.new_hole(hit.body, &hole) else {
+        let Some(feature) = self.doc.new_hole(hit.body, hole) else {
             let name = self.doc.body(hit.body).map_or("", Body::name);
             self.notice = Some(format!("No hole: {name} is not a solid"));
             return;
         };
         self.stop_hole();
-        let ids = [bodies[0].id, bodies[1].id];
-        if self.commit(Command::AddBodies(bodies)) {
+        let (at, id) = (self.doc.rollback(), feature.id);
+        if self.commit(self.doc.adding(vec![feature])) {
             self.set_last_op(Some(LastOp::Hole {
+                at,
+                id,
                 target: hit.body,
-                ids,
                 hole,
             }));
             self.adjust.type_into(&mut self.ui, ui::Field::Diameter);
@@ -773,13 +774,13 @@ impl App {
             }
             id => {
                 if let Some(&shape) = ui::ADD_SHAPES.get(id.wrapping_sub(ui::menu::ADD) as usize) {
-                    let body = self.doc.new_solid(shape, Transform::IDENTITY);
-                    let id = body.id;
-                    let Recipe::Solid(solid) = body.recipe.clone() else {
+                    let feature = self.doc.new_solid(shape, Transform::IDENTITY);
+                    let (at, id) = (self.doc.rollback(), feature.id);
+                    let FeatureKind::Solid(solid) = feature.kind.clone() else {
                         unreachable!("a new solid");
                     };
-                    if self.commit(Command::AddBodies(vec![body])) {
-                        self.set_last_op(Some(LastOp::Add { id, solid }));
+                    if self.commit(self.doc.adding(vec![feature])) {
+                        self.set_last_op(Some(LastOp::Add { at, id, solid }));
                     }
                 }
                 return;
@@ -851,7 +852,8 @@ impl App {
 
     /// An edit in the active solid's properties: previews, then one undo step.
     fn edit_property(&mut self, field: ui::Field, change: ValueChange) {
-        let Some((id, solid)) = self.active_solid().and_then(|id| Some((id, self.doc.solid(id)?.clone()))) else {
+        let active = self.active_solid().and_then(|id| Some((self.doc.placement(id)?.0, self.doc.solid(id)?.clone())));
+        let Some((id, solid)) = active else {
             return;
         };
         match change {
@@ -1017,8 +1019,8 @@ impl App {
 
     /// Saves the document as a project to `file` on a thread.
     fn save(&mut self, file: PathBuf) {
-        let bodies = self.doc.bodies().to_vec();
-        self.files.save(file, self.doc.mark(), self.doc.tolerance(), bodies);
+        let features = self.doc.features().to_vec();
+        self.files.save(file, self.doc.mark(), self.doc.tolerance(), features, self.doc.rollback());
     }
 
     /// Goes on with `then` once the document has no unsaved changes, else
@@ -1145,9 +1147,9 @@ impl App {
         for imported in self.files.imported() {
             let summary = files::import_summary(&imported);
             if let Ok((mesh, report)) = imported.result {
-                let body = self.doc.new_import(imported.name, mesh, report);
-                let id = body.id;
-                if self.commit(Command::AddBodies(vec![body])) {
+                let feature = self.doc.new_import(imported.name, mesh, report);
+                let id = feature.id.body();
+                if self.commit(self.doc.adding(vec![feature])) {
                     self.selection.replace([Selected::Body(id)]);
                     self.redraw.mark(RedrawFlags::SELECTION);
                     if let Some(sphere) = self.doc.bounding_sphere(id) {
@@ -1383,11 +1385,10 @@ impl App {
         tool: Tool,
         handle: Option<Handle>,
     ) {
-        let start: Vec<(BodyId, Transform)> = self
-            .selected_solids()
-            .into_iter()
-            .filter_map(|id| Some((id, self.doc.solid(id)?.transform)))
-            .collect();
+        let mut start: Vec<(FeatureId, Transform)> =
+            self.selected_solids().into_iter().filter_map(|id| self.doc.placement(id)).collect();
+        start.sort_unstable_by_key(|&(id, _)| id);
+        start.dedup_by_key(|&mut (id, _)| id);
         let (Some((pivot, _)), Some(viewport)) = (
             self.selection.bounds(&self.doc, &self.derived),
             self.renderer.as_ref().and_then(Renderer::viewport),
@@ -1397,10 +1398,8 @@ impl App {
         if start.is_empty() {
             return;
         }
-        let frame = self
-            .active_solid()
-            .and_then(|id| self.doc.solid(id))
-            .map_or(Quat::IDENTITY, |solid| solid.transform.rotation);
+        let frame = (self.active_solid().and_then(|id| self.doc.placement(id)))
+            .map_or(Quat::IDENTITY, |(_, placement)| placement.rotation);
         if let Some((_, to, _)) = self.view_animation.take() {
             self.camera = to;
             self.redraw.mark(RedrawFlags::CAMERA);
@@ -1461,7 +1460,7 @@ impl App {
                 Selected::Element(id, element) => Some(Selected::Element(copy_of(id)?, element)),
             })
             .collect();
-        self.commit(Command::AddBodies(copies));
+        self.commit(self.doc.adding(copies));
         self.selection.replace(items);
         self.redraw.mark(RedrawFlags::SELECTION);
         self.start_transform(event_loop, Tool::Move, None);
@@ -1476,12 +1475,11 @@ impl App {
             return;
         };
         let tool = if a == target { b } else { a };
-        let Some(body) = self.doc.combine(op, [target, tool]) else {
+        let Some(feature) = self.doc.combine(op, [target, tool]) else {
             return;
         };
-        let id = body.id;
-        if self.commit(Command::AddBodies(vec![body])) {
-            self.selection.replace([Selected::Body(id)]);
+        if self.commit(self.doc.adding(vec![feature])) {
+            self.selection.replace([Selected::Body(target)]);
             self.redraw.mark(RedrawFlags::SELECTION);
         }
     }

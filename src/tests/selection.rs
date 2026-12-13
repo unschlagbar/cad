@@ -1,4 +1,4 @@
-use crate::doc::{BodyId, Command, Derived, Document, Op, PickMode, Selected, Selection, select_all};
+use crate::doc::{BodyId, Command, Derived, Document, FeatureId, Op, PickMode, Selected, Selection, select_all};
 use crate::kernel::{Element, Shape};
 use crate::math::{Transform, Vec3};
 use crate::tests::boolean::volume;
@@ -7,9 +7,10 @@ fn cube_at(doc: &mut Document, x: f64) -> BodyId {
     let shape = Shape::Box {
         size: Vec3::new(2.0, 2.0, 2.0),
     };
-    let body = doc.new_solid(shape, Transform::at(Vec3::new(x, 0.0, 0.0)));
-    doc.commit(Command::AddBodies(vec![body.clone()]));
-    body.id
+    let feature = doc.new_solid(shape, Transform::at(Vec3::new(x, 0.0, 0.0)));
+    let id = feature.id.body();
+    doc.commit(doc.adding(vec![feature]));
+    id
 }
 
 #[test]
@@ -71,7 +72,7 @@ fn removed_bodies_drop_out() {
     let mut selection = Selection::default();
     selection.replace([Selected::Body(a), Selected::Element(b, Element::Vertex(3))]);
     assert!(!selection.retain(&doc, &derived));
-    doc.commit(Command::RemoveBodies(vec![a]));
+    doc.commit(doc.removal(&[a]));
     assert!(selection.retain(&doc, &derived));
     assert_eq!(selection.bodies(), vec![b]);
     // A box has 8 vertices.
@@ -108,14 +109,15 @@ fn bounds_hold_the_selected_elements() {
     assert!((radius - 2f64.sqrt()).abs() < 1e-9);
 }
 
-/// Two overlapping cubes and their union, as a boolean of the document.
+/// Two overlapping cubes and their union, as a boolean of the document:
+/// the first cube's body becomes the union.
 fn united() -> (Document, [BodyId; 3]) {
     let mut doc = Document::empty();
     let a = cube_at(&mut doc, 0.0);
     let b = cube_at(&mut doc, 1.0);
     let union = doc.combine(Op::Union, [a, b]).unwrap();
-    doc.commit(Command::AddBodies(vec![union.clone()]));
-    (doc, [a, b, union.id])
+    doc.commit(doc.adding(vec![union]));
+    (doc, [a, b, a])
 }
 
 #[test]
@@ -142,7 +144,7 @@ fn an_unchanged_recipe_is_not_computed_again() {
     assert!(!derived.update(&doc));
     assert!(derived.running_since().is_none());
 
-    doc.commit(Command::SetTransforms(vec![(b, Transform::at(Vec3::new(1.5, 0.0, 0.0)))]));
+    doc.commit(Command::SetTransforms(vec![(FeatureId(b.0), Transform::at(Vec3::new(1.5, 0.0, 0.0)))]));
     derived.update(&doc);
     derived.wait();
     let moved = derived.shown(union).unwrap().generation;
@@ -156,13 +158,13 @@ fn an_unchanged_recipe_is_not_computed_again() {
 
 #[test]
 fn the_selection_keeps_only_top_bodies() {
-    let (doc, [a, _, union]) = united();
+    let (doc, [_, b, union]) = united();
     let mut derived = Derived::new(|| {});
     derived.update(&doc);
     derived.wait();
     let mut selection = Selection::default();
     selection.replace([
-        Selected::Body(a),
+        Selected::Body(b),
         Selected::Element(union, Element::Face(11)),
         Selected::Element(union, Element::Face(12)),
     ]);
@@ -181,12 +183,12 @@ fn an_import_takes_part_in_a_boolean() {
     let triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
     let (mesh, report) = crate::kernel::import::import(&mesh.points, &triangles, 0.5);
     let imported = doc.new_import("cube.stl".to_string(), mesh, report);
-    let a = imported.id;
-    doc.commit(Command::AddBodies(vec![imported]));
+    let a = imported.id.body();
+    doc.commit(doc.adding(vec![imported]));
     let b = cube_at(&mut doc, 1.0);
     let union = doc.combine(Op::Union, [a, b]).unwrap();
-    let id = union.id;
-    doc.commit(Command::AddBodies(vec![union]));
+    let id = a;
+    doc.commit(doc.adding(vec![union]));
     let mut derived = Derived::new(|| {});
     derived.update(&doc);
     derived.wait();

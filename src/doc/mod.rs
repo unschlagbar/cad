@@ -1,13 +1,18 @@
-//! The document: what the user builds. It changes only through [`Command`]s,
-//! and every committed command is one undo step.
+//! The document: what the user builds, a list of features. It changes only
+//! through [`Command`]s, and every committed command is one undo step. The
+//! bodies are what evaluating the features gives.
 
 mod derived;
+mod evaluate;
+mod feature;
 mod hole;
 mod selection;
 mod source;
 mod transform;
 
 pub use derived::Derived;
+pub use evaluate::FeatureError;
+pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, SketchFeature, SketchPlane};
 pub use hole::Hole;
 pub use source::{FaceName, Import, Source};
 pub use selection::{PickMode, Selected, Selection, select_all};
@@ -17,13 +22,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use evaluate::{Cache, Evaluation};
 pub use crate::kernel::boolean::Op;
 use crate::kernel::import::Report;
 use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape};
 use crate::math::{Transform, Vec3, bounding_sphere};
 
-/// Names a body for the document's whole life: an id is never given out twice,
-/// not even after its body was removed and the removal undone.
+/// Names a body: a top body, or one a boolean used up, by the feature that
+/// made it; the nodes features add over it by ids of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BodyId(pub u64);
 
@@ -89,45 +95,51 @@ pub fn op_name(op: Op) -> &'static str {
 /// A change to the document. Applying one returns its inverse.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Bodies with ids from [`Document::new_body`].
-    AddBodies(Vec<Body>),
-    RemoveBodies(Vec<BodyId>),
-    SetTransforms(Vec<(BodyId, Transform)>),
-    SetShape(BodyId, Shape),
+    /// Features with ids from [`Document::new_feature`], each at its index
+    /// in the list after the insertion, ascending.
+    AddFeatures(Vec<(usize, Feature)>),
+    RemoveFeatures(Vec<FeatureId>),
+    /// Features replaced by others with their ids.
+    SetFeatures(Vec<Feature>),
+    /// The placements of solids and of sketches on their own frames.
+    SetTransforms(Vec<(FeatureId, Transform)>),
+    /// How many features are evaluated; those after are rolled back.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the feature list (M3 step 7) moves the marker"))]
+    SetRollback(usize),
 }
 
 /// The name of a command in the history.
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let count = |f: &mut fmt::Formatter, verb: &str, n: usize| match n {
-            1 => write!(f, "{verb} body"),
-            n => write!(f, "{verb} {n} bodies"),
+        let count = |f: &mut fmt::Formatter, verb: &str, noun: &str, n: usize| match n {
+            1 => write!(f, "{verb} {noun}"),
+            n => write!(f, "{verb} {n} {noun}s"),
         };
         match self {
-            Command::AddBodies(bodies) => match &bodies[..] {
-                [Body { recipe: Recipe::Solid(solid), .. }] => match &solid.source {
-                    Source::Shape(shape) => write!(f, "Add {}", shape.name()),
-                    Source::Import(import) => write!(f, "Import {}", import.name),
-                },
-                [Body { recipe: Recipe::Boolean { op, .. }, .. }] => write!(f, "{}", op_name(*op)),
-                [
-                    Body { id: tool, recipe: Recipe::Solid(_) },
-                    Body { recipe: Recipe::Boolean { op: Op::Difference, operands: [_, operand] }, .. },
-                ] if operand == tool => write!(f, "Hole"),
-                _ => count(f, "Add", bodies.len()),
+            Command::AddFeatures(features) => match &features[..] {
+                [(_, feature)] => write!(f, "{}", feature.name()),
+                _ => count(f, "Add", "feature", features.len()),
             },
-            Command::RemoveBodies(ids) => count(f, "Delete", ids.len()),
-            Command::SetTransforms(moves) => count(f, "Transform", moves.len()),
-            Command::SetShape(_, shape) => write!(f, "Change {}", shape.name()),
+            Command::RemoveFeatures(ids) => count(f, "Delete", "feature", ids.len()),
+            Command::SetFeatures(features) => match &features[..] {
+                [Feature { kind: FeatureKind::Solid(solid), .. }] => write!(f, "Change {}", solid.source.name()),
+                [feature] => write!(f, "Change {}", feature.name()),
+                _ => count(f, "Change", "feature", features.len()),
+            },
+            Command::SetTransforms(moves) => count(f, "Transform", "body", moves.len()),
+            Command::SetRollback(_) => write!(f, "Roll back"),
         }
     }
 }
 
 pub struct Document {
-    /// Sorted by id.
-    bodies: Vec<Body>,
-    /// Each operand's boolean.
-    owners: HashMap<BodyId, BodyId>,
+    /// In the order they are evaluated.
+    features: Vec<Feature>,
+    /// How many of them are evaluated.
+    rollback: usize,
+    /// The bodies they make, and their errors.
+    evaluation: Evaluation,
+    cache: Cache,
     next_id: u64,
     /// How far a curved surface's mesh may lie from it, in model units.
     tolerance: f64,
@@ -165,17 +177,19 @@ fn mark_of(steps: &[Step]) -> Mark {
 }
 
 impl Document {
-    /// A document without bodies.
+    /// A document without features.
     pub fn empty() -> Self {
         Self::with_tolerance(DEFAULT_TOLERANCE)
     }
 
-    /// A document without bodies whose curved surfaces are meshed at
+    /// A document without features whose curved surfaces are meshed at
     /// `tolerance`.
     pub fn with_tolerance(tolerance: f64) -> Self {
         Self {
-            bodies: Vec::new(),
-            owners: HashMap::new(),
+            features: Vec::new(),
+            rollback: 0,
+            evaluation: Evaluation::default(),
+            cache: Cache::default(),
             next_id: 0,
             tolerance,
             undo: Vec::new(),
@@ -191,12 +205,40 @@ impl Document {
         self.tolerance
     }
 
+    /// In the order they are evaluated.
+    pub fn features(&self) -> &[Feature] {
+        &self.features
+    }
+
+    pub fn feature(&self, id: FeatureId) -> Option<&Feature> {
+        self.features.iter().find(|f| f.id == id)
+    }
+
+    /// How many features are evaluated; those after are rolled back.
+    pub fn rollback(&self) -> usize {
+        self.rollback
+    }
+
+    /// The features that could not be evaluated, and why.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the feature list (M3 step 7) shows them"))]
+    pub fn errors(&self) -> &[(FeatureId, FeatureError)] {
+        &self.evaluation.errors
+    }
+
+    /// Where a sketch lies, as evaluated.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sketch mode (M3 step 5) draws on it"))]
+    pub fn frame(&self, sketch: FeatureId) -> Option<Transform> {
+        self.evaluation.frames.get(&sketch).copied()
+    }
+
+    /// The bodies the features make: the top bodies and what they are made
+    /// of, sorted by id.
     pub fn bodies(&self) -> &[Body] {
-        &self.bodies
+        &self.evaluation.bodies
     }
 
     pub fn body(&self, id: BodyId) -> Option<&Body> {
-        self.find(id).ok().map(|i| &self.bodies[i])
+        self.find(id).ok().map(|i| &self.evaluation.bodies[i])
     }
 
     pub fn solid(&self, id: BodyId) -> Option<&Solid> {
@@ -205,17 +247,16 @@ impl Document {
 
     /// The bodies no boolean uses: those drawn and picked.
     pub fn tops(&self) -> impl Iterator<Item = &Body> {
-        self.bodies.iter().filter(|body| !self.owners.contains_key(&body.id))
+        self.evaluation.bodies.iter().filter(|body| !self.evaluation.owners.contains_key(&body.id))
     }
 
     /// The top body that `id` is part of, `id` itself if it is one.
     pub fn top(&self, mut id: BodyId) -> BodyId {
-        while let Some(&owner) = self.owners.get(&id) {
+        while let Some(&owner) = self.evaluation.owners.get(&id) {
             id = owner;
         }
         id
     }
-
     /// The solids a body is made of, in the order of its faces.
     pub fn solids(&self, id: BodyId) -> Vec<BodyId> {
         let mut solids = Vec::new();
@@ -289,35 +330,32 @@ impl Document {
 
     /// A sphere around every body. `None` without bodies.
     pub fn bounds(&self) -> Option<(Vec3, f64)> {
-        let solids = self.bodies.iter().filter_map(Body::solid);
+        let solids = self.evaluation.bodies.iter().filter_map(Body::solid);
         bounding_sphere(solids.map(Solid::bounding_sphere))
     }
 
-    /// A body with a fresh id, not yet in the document: add it with
-    /// [`Command::AddBodies`].
-    pub fn new_body(&mut self, recipe: Recipe) -> Body {
-        Body {
-            id: self.new_id(),
-            recipe,
-        }
-    }
-
-    fn new_id(&mut self) -> BodyId {
+    /// A feature with a fresh id, not yet in the document: add it with
+    /// [`Document::adding`].
+    pub fn new_feature(&mut self, kind: FeatureKind) -> Feature {
         self.next_id += 1;
-        BodyId(self.next_id - 1)
+        Feature { id: FeatureId(self.next_id - 1), kind }
     }
 
-    /// A primitive with a fresh id, not yet in the document.
-    pub fn new_solid(&mut self, shape: Shape, transform: Transform) -> Body {
-        let source = Source::Shape(shape);
-        self.new_body(Recipe::Solid(Solid { source, transform }))
+    /// The command that adds `features` in order where the rollback marker
+    /// stands.
+    pub fn adding(&self, features: Vec<Feature>) -> Command {
+        Command::AddFeatures(features.into_iter().enumerate().map(|(k, f)| (self.rollback + k, f)).collect())
     }
 
-    /// A body of a mesh read from file `name`, not yet in the document.
-    pub fn new_import(&mut self, name: String, mesh: Mesh, report: Report) -> Body {
+    /// A new body of `shape`, placed by `transform`, not yet in the document.
+    pub fn new_solid(&mut self, shape: Shape, transform: Transform) -> Feature {
+        self.new_feature(FeatureKind::Solid(Solid { source: Source::Shape(shape), transform }))
+    }
+
+    /// A new body of a mesh read from file `name`, not yet in the document.
+    pub fn new_import(&mut self, name: String, mesh: Mesh, report: Report) -> Feature {
         let source = self.import_source(name, mesh, report);
-        let transform = Transform::IDENTITY;
-        self.new_body(Recipe::Solid(Solid { source, transform }))
+        self.new_feature(FeatureKind::Solid(Solid { source, transform: Transform::IDENTITY }))
     }
 
     /// A mesh read from file `name` as a source, which solids share.
@@ -325,108 +363,125 @@ impl Document {
         Source::Import(Arc::new(Import::new(name, mesh, report)))
     }
 
-    /// Fills an empty document with `bodies` as they were saved, ids
-    /// included, without history. Fails, saying why, unless they are trees:
-    /// unique ids, and each boolean's operands other bodies that no other
-    /// boolean uses, every body reached from a top body.
-    pub fn restore_bodies(&mut self, mut bodies: Vec<Body>) -> Result<(), &'static str> {
-        assert!(self.bodies.is_empty(), "bodies are restored into an empty document");
-        bodies.sort_by_key(|body| body.id);
-        if bodies.windows(2).any(|pair| pair[0].id == pair[1].id) {
-            return Err("two bodies have the same id");
+    /// Fills an empty document with `features` as they were saved, ids
+    /// included, without history, the first `rollback` of them evaluated.
+    /// Fails, saying why, when two have one id.
+    pub fn restore_features(&mut self, features: Vec<Feature>, rollback: usize) -> Result<(), &'static str> {
+        assert!(self.features.is_empty(), "features are restored into an empty document");
+        let mut ids: Vec<FeatureId> = features.iter().map(|f| f.id).collect();
+        ids.sort_unstable();
+        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("two features have the same id");
         }
-        let exists = |id: BodyId| bodies.binary_search_by_key(&id, |body| body.id).is_ok();
-        let mut owners = HashMap::new();
-        for body in &bodies {
-            if let Recipe::Boolean { operands, .. } = body.recipe {
-                for operand in operands {
-                    if operand == body.id || !exists(operand) || owners.insert(operand, body.id).is_some() {
-                        return Err("a boolean's operands are not bodies of its own");
-                    }
-                }
-            }
+        if rollback > features.len() {
+            return Err("the rollback marker is past the features");
         }
-        // Bodies in a cycle all have an owner, so no top body reaches them.
-        let mut stack: Vec<BodyId> = bodies.iter().map(|body| body.id).filter(|id| !owners.contains_key(id)).collect();
-        let mut reached = 0;
-        while let Some(id) = stack.pop() {
-            reached += 1;
-            let i = bodies.binary_search_by_key(&id, |body| body.id).unwrap();
-            if let Recipe::Boolean { operands, .. } = bodies[i].recipe {
-                stack.extend(operands);
-            }
+        if ids.last().is_some_and(|id| id.0 >= evaluate::FEATURE_IDS) {
+            return Err("a feature id is too large");
         }
-        if reached != bodies.len() {
-            return Err("booleans use each other in a cycle");
-        }
-        let next_id = bodies.last().map_or(Some(0), |body| body.id.0.checked_add(1));
-        self.next_id = next_id.ok_or("a body id is too large")?;
-        self.bodies = bodies;
-        self.owners = owners;
+        self.next_id = ids.last().map_or(0, |id| id.0 + 1);
+        self.features = features;
+        self.rollback = rollback;
+        self.evaluate();
         Ok(())
     }
 
     /// A boolean of two different top bodies, not yet in the document;
     /// `None` too when a solid of either does not bound a solid (`Source::solid`).
-    pub fn combine(&mut self, op: Op, operands: [BodyId; 2]) -> Option<Body> {
-        if operands[0] == operands[1] || !operands.iter().all(|&id| self.operand(id)) {
+    pub fn combine(&mut self, op: Op, [target, tool]: [BodyId; 2]) -> Option<Feature> {
+        if target == tool || !self.operand(target) || !self.operand(tool) {
             return None;
         }
-        Some(self.new_body(Recipe::Boolean { op, operands }))
+        Some(self.new_feature(FeatureKind::Boolean { op, target, tool }))
     }
 
-    /// `hole` in top body `target`: its cylinder and the difference, with
-    /// fresh ids, not yet in the document; `None` when `target` cannot be
-    /// an operand (as for [`Document::combine`]).
-    pub fn new_hole(&mut self, target: BodyId, hole: &Hole) -> Option<Vec<Body>> {
-        if !self.operand(target) {
-            return None;
-        }
-        let ids = [self.new_id(), self.new_id()];
-        Some(hole.bodies(target, ids))
+    /// `hole` in top body `target`, not yet in the document; `None` when
+    /// `target` cannot be an operand (as for [`Document::combine`]).
+    pub fn new_hole(&mut self, target: BodyId, hole: Hole) -> Option<Feature> {
+        self.operand(target).then(|| self.new_feature(FeatureKind::Hole { target, hole }))
     }
 
     /// Whether `id` is a top body whose solids all bound a solid.
     fn operand(&self, id: BodyId) -> bool {
-        let top = self.body(id).is_some() && !self.owners.contains_key(&id);
+        let top = self.body(id).is_some() && !self.evaluation.owners.contains_key(&id);
         top && self.solids(id).into_iter().filter_map(|id| self.solid(id)).all(|solid| solid.source.solid())
     }
 
-    /// Removes the top bodies of `ids` with everything they are made of.
+    /// The features that make the top bodies of `ids`, in the list's order.
+    fn makers(&self, ids: &[BodyId]) -> Vec<FeatureId> {
+        let mut makers: Vec<FeatureId> =
+            ids.iter().filter_map(|&id| self.evaluation.makers.get(&self.top(id))).flatten().copied().collect();
+        makers.sort_by_key(|&id| self.position(id));
+        makers.dedup();
+        makers
+    }
+
+    fn position(&self, id: FeatureId) -> Option<usize> {
+        self.features.iter().position(|f| f.id == id)
+    }
+
+    /// Removes the top bodies of `ids`: the features that make them.
+    /// Sketches stay.
     pub fn removal(&self, ids: &[BodyId]) -> Command {
-        let mut removed: Vec<BodyId> = ids.iter().flat_map(|&id| self.parts(self.top(id))).collect();
-        removed.sort_unstable();
-        removed.dedup();
-        Command::RemoveBodies(removed)
+        Command::RemoveFeatures(self.makers(ids))
     }
 
-    /// Copies of the top bodies of `ids` with everything they are made of,
-    /// with fresh ids, not yet in the document; and each top's copy.
-    pub fn copies(&mut self, ids: &[BodyId]) -> (Vec<Body>, HashMap<BodyId, BodyId>) {
-        let mut tops: Vec<BodyId> = ids.iter().map(|&id| self.top(id)).collect();
-        tops.sort_unstable();
-        tops.dedup();
-        let mut copies = Vec::new();
-        let mut of = HashMap::new();
-        for top in tops {
-            let copy = self.copy(top, &mut copies);
-            of.insert(top, copy);
+    /// Copies of the features that make the top bodies of `ids`, and of the
+    /// sketches they sweep, with fresh ids and their references among them
+    /// mapped, not yet in the document; and each top's copy.
+    pub fn copies(&mut self, ids: &[BodyId]) -> (Vec<Feature>, HashMap<BodyId, BodyId>) {
+        let mut copied = self.makers(ids);
+        let sketches: Vec<FeatureId> = (copied.iter())
+            .filter_map(|&id| self.feature(id))
+            .flat_map(|f| f.references().0)
+            .filter(|&id| matches!(self.feature(id).map(|f| &f.kind), Some(FeatureKind::Sketch(_))))
+            .collect();
+        copied.extend(sketches);
+        copied.sort_by_key(|&id| self.position(id));
+        copied.dedup();
+        let fresh: HashMap<FeatureId, FeatureId> = (copied.iter()).map(|&id| (id, self.new_feature_id())).collect();
+        let feature = |id: FeatureId| fresh.get(&id).copied().unwrap_or(id);
+        let body = |id: BodyId| fresh.get(&FeatureId(id.0)).map_or(id, |f| f.body());
+        let copies = (copied.iter())
+            .filter_map(|&id| self.feature(id))
+            .map(|f| Feature { id: fresh[&f.id], kind: f.mapped(feature, body) })
+            .collect();
+        let tops = ids.iter().map(|&id| self.top(id)).map(|top| (top, body(top))).collect();
+        (copies, tops)
+    }
+
+    fn new_feature_id(&mut self) -> FeatureId {
+        self.next_id += 1;
+        FeatureId(self.next_id - 1)
+    }
+
+    /// The feature that places a solid, and its placement: the solid's own
+    /// feature, or the sketch a sweep comes from while it lies on its own
+    /// frame. `None` for a hole's cylinder and a sweep of a sketch on a face.
+    pub fn placement(&self, solid: BodyId) -> Option<(FeatureId, Transform)> {
+        let &(feature, _) = self.evaluation.solids.get(&solid)?;
+        match &self.feature(feature)?.kind {
+            FeatureKind::Solid(solid) => Some((feature, solid.transform)),
+            FeatureKind::Extrude(Extrude { sketch, .. }) | FeatureKind::Revolve(Revolve { sketch, .. }) => {
+                match &self.feature(*sketch)?.kind {
+                    FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Placed(frame), .. }) => Some((*sketch, *frame)),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
-        (copies, of)
     }
 
-    fn copy(&mut self, id: BodyId, copies: &mut Vec<Body>) -> BodyId {
-        let recipe = match self.body(id).expect("a body to copy").recipe.clone() {
-            Recipe::Boolean { op, operands } => Recipe::Boolean {
-                op,
-                operands: operands.map(|operand| self.copy(operand, copies)),
-            },
-            solid => solid,
+    /// The stable name of face `face` of body `id`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sketch mode (M3 step 5) puts sketches on faces"))]
+    pub fn face_ref(&self, id: BodyId, face: u32) -> Option<FaceRef> {
+        let (solid, index) = self.face_source(id, face)?;
+        let &(feature, k) = self.evaluation.solids.get(&solid)?;
+        let key = match self.solid(solid)?.source.face_name(index) {
+            FaceName::Swept(origin) => FaceKey::Swept(origin),
+            _ => FaceKey::Index(index),
         };
-        let body = self.new_body(recipe);
-        let id = body.id;
-        copies.push(body);
-        id
+        Some(FaceRef { feature, solid: k, face: key })
     }
 
     /// Applies `command` without recording it: a live preview, followed by
@@ -566,64 +621,72 @@ impl Document {
     }
 
     fn find(&self, id: BodyId) -> Result<usize, usize> {
-        self.bodies.binary_search_by_key(&id, |body| body.id)
+        self.evaluation.bodies.binary_search_by_key(&id, |body| body.id)
+    }
+
+    fn evaluate(&mut self) {
+        self.evaluation = evaluate::evaluate(&self.features[..self.rollback], self.tolerance, &mut self.cache);
     }
 
     /// Ids that are not in the document are skipped, and left out of the inverse.
     fn apply(&mut self, command: Command) -> Command {
-        match command {
-            Command::AddBodies(bodies) => {
-                let mut added = Vec::with_capacity(bodies.len());
-                for body in bodies {
-                    if let Err(i) = self.find(body.id) {
-                        self.next_id = self.next_id.max(body.id.0 + 1);
-                        if let Recipe::Boolean { operands, .. } = body.recipe {
-                            self.owners.extend(operands.map(|operand| (operand, body.id)));
+        let inverse = match command {
+            Command::AddFeatures(features) => {
+                let mut added = Vec::with_capacity(features.len());
+                for (index, feature) in features {
+                    if self.position(feature.id).is_none() {
+                        let index = index.min(self.features.len());
+                        if index <= self.rollback {
+                            self.rollback += 1;
                         }
-                        added.push(body.id);
-                        self.bodies.insert(i, body);
+                        self.next_id = self.next_id.max(feature.id.0 + 1);
+                        added.push(feature.id);
+                        self.features.insert(index, feature);
                     }
                 }
-                Command::RemoveBodies(added)
+                Command::RemoveFeatures(added)
             }
-            Command::RemoveBodies(ids) => {
-                let removed: Vec<Body> = ids
-                    .iter()
-                    .filter_map(|&id| self.find(id).ok().map(|i| self.bodies.remove(i)))
-                    .collect();
-                for body in &removed {
-                    if let Recipe::Boolean { operands, .. } = body.recipe {
-                        for operand in operands {
-                            self.owners.remove(&operand);
-                        }
+            Command::RemoveFeatures(ids) => {
+                let mut indices: Vec<usize> = ids.iter().filter_map(|&id| self.position(id)).collect();
+                indices.sort_unstable();
+                indices.dedup();
+                let mut removed = Vec::with_capacity(indices.len());
+                for &index in indices.iter().rev() {
+                    if index < self.rollback {
+                        self.rollback -= 1;
                     }
+                    removed.push((index, self.features.remove(index)));
                 }
-                Command::AddBodies(removed)
+                removed.reverse();
+                Command::AddFeatures(removed)
             }
-            Command::SetTransforms(moves) => {
-                let old = moves
-                    .into_iter()
-                    .filter_map(|(id, transform)| {
-                        let i = self.find(id).ok()?;
-                        let Recipe::Solid(solid) = &mut self.bodies[i].recipe else {
-                            return None;
-                        };
-                        Some((id, std::mem::replace(&mut solid.transform, transform)))
+            Command::SetFeatures(features) => Command::SetFeatures(
+                (features.into_iter())
+                    .filter_map(|feature| {
+                        let i = self.position(feature.id)?;
+                        Some(std::mem::replace(&mut self.features[i], feature))
                     })
-                    .collect();
-                Command::SetTransforms(old)
+                    .collect(),
+            ),
+            Command::SetTransforms(moves) => Command::SetTransforms(
+                (moves.into_iter())
+                    .filter_map(|(id, transform)| {
+                        let i = self.position(id)?;
+                        let placement = match &mut self.features[i].kind {
+                            FeatureKind::Solid(solid) => &mut solid.transform,
+                            FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Placed(frame), .. }) => frame,
+                            _ => return None,
+                        };
+                        Some((id, std::mem::replace(placement, transform)))
+                    })
+                    .collect(),
+            ),
+            Command::SetRollback(rollback) => {
+                Command::SetRollback(std::mem::replace(&mut self.rollback, rollback.min(self.features.len())))
             }
-            Command::SetShape(id, shape) => {
-                let solid = self.find(id).ok().and_then(|i| match &mut self.bodies[i].recipe {
-                    Recipe::Solid(solid) => Some(solid),
-                    Recipe::Boolean { .. } => None,
-                });
-                match solid.map(|solid| &mut solid.source) {
-                    Some(Source::Shape(old)) => Command::SetShape(id, std::mem::replace(old, shape)),
-                    _ => Command::SetShape(id, shape),
-                }
-            }
-        }
+        };
+        self.evaluate();
+        inverse
     }
 }
 
@@ -632,10 +695,11 @@ impl Document {
 fn unchanged(command: &Command, inverse: &Command) -> bool {
     command == inverse
         || match inverse {
-            Command::AddBodies(bodies) => bodies.is_empty(),
-            Command::RemoveBodies(ids) => ids.is_empty(),
+            Command::AddFeatures(features) => features.is_empty(),
+            Command::RemoveFeatures(ids) => ids.is_empty(),
+            Command::SetFeatures(features) => features.is_empty(),
             Command::SetTransforms(moves) => moves.is_empty(),
-            Command::SetShape(..) => false,
+            Command::SetRollback(_) => false,
         }
 }
 
@@ -644,8 +708,8 @@ impl Default for Document {
     fn default() -> Self {
         let mut doc = Self::empty();
         let size = Vec3::ONE * 2.0;
-        let body = doc.new_solid(Shape::Box { size }, Transform::IDENTITY);
-        doc.apply(Command::AddBodies(vec![body]));
+        let feature = doc.new_solid(Shape::Box { size }, Transform::IDENTITY);
+        doc.apply(Command::AddFeatures(vec![(0, feature)]));
         doc
     }
 }

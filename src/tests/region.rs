@@ -1,6 +1,6 @@
 use std::f64::consts::{PI, TAU};
 
-use crate::kernel::region::{Curve, Region, regions};
+use crate::kernel::region::{Curve, Loop, Region, regions};
 
 fn line(from: [f64; 2], to: [f64; 2]) -> Curve {
     Curve::Line { from, to }
@@ -15,12 +15,24 @@ fn rectangle(tag: u32, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(u32, Curve)> 
     ]
 }
 
+/// The tags of the curves around a region.
+fn tags(region: &Region) -> Vec<u32> {
+    let mut tags: Vec<u32> = region.name().iter().map(|&(tag, _)| tag).collect();
+    tags.dedup();
+    tags
+}
+
+/// Signed: holes count negative.
+pub fn area(region: &Region) -> f64 {
+    region.loops().map(Loop::area).sum()
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * b.abs().max(1.0)
 }
 
 fn areas(regions: &[Region]) -> Vec<f64> {
-    let mut areas: Vec<f64> = regions.iter().map(Region::area).collect();
+    let mut areas: Vec<f64> = regions.iter().map(area).collect();
     areas.sort_by(f64::total_cmp);
     areas
 }
@@ -40,8 +52,8 @@ fn a_rectangle_is_one_region() {
     let found = regions(&rectangle(0, 0.0, 0.0, 4.0, 3.0));
     assert_eq!(found.len(), 1);
     assert_closed(&found[0]);
-    assert!(close(found[0].area(), 12.0));
-    assert_eq!(found[0].tags(), vec![0, 1, 2, 3]);
+    assert!(close(area(&found[0]), 12.0));
+    assert_eq!(found[0].name(), [0, 1, 2, 3].map(|t| (t, true)));
 }
 
 #[test]
@@ -52,7 +64,7 @@ fn open_ends_and_lone_lines_bound_nothing() {
     curves.push((12, line([1.0, 1.0], [2.0, 2.0])));
     let found = regions(&curves);
     assert_eq!(found.len(), 1);
-    assert!(close(found[0].area(), 12.0));
+    assert!(close(area(&found[0]), 12.0));
     assert!(regions(&[(0, line([0.0, 0.0], [1.0, 0.0]))]).is_empty());
 }
 
@@ -68,7 +80,7 @@ fn a_circle_in_a_square_is_a_hole_and_a_region() {
     assert!(close(areas(&found)[0], disc));
     assert!(close(areas(&found)[1], 100.0 - disc));
     let square = found.iter().find(|r| r.holes.len() == 1).unwrap();
-    assert_eq!(square.tags(), vec![0, 1, 2, 3, 4]);
+    assert_eq!(square.name(), [(0, true), (1, true), (2, true), (3, true), (4, false)]);
 }
 
 #[test]
@@ -110,7 +122,7 @@ fn a_slot_of_lines_and_arcs() {
     let found = regions(&curves);
     assert_eq!(found.len(), 1);
     assert_closed(&found[0]);
-    assert!(close(found[0].area(), 8.0 + PI));
+    assert!(close(area(&found[0]), 8.0 + PI));
 }
 
 #[test]
@@ -123,9 +135,11 @@ fn a_line_across_a_circle_halves_it() {
     assert_eq!(found.len(), 2);
     found.iter().for_each(assert_closed);
     for r in &found {
-        assert!(close(r.area(), 4.5 * PI));
-        assert_eq!(r.tags(), vec![0, 1]);
+        assert!(close(area(r), 4.5 * PI));
+        assert_eq!(tags(r), vec![0, 1]);
     }
+    // The halves run the line opposite ways, which tells their names apart.
+    assert_ne!(found[0].name(), found[1].name());
 }
 
 #[test]
@@ -136,7 +150,7 @@ fn a_line_tangent_to_a_circle_leaves_it_whole() {
     ];
     let found = regions(&curves);
     assert_eq!(found.len(), 1);
-    assert!(close(found[0].area(), PI));
+    assert!(close(area(&found[0]), PI));
 }
 
 #[test]

@@ -173,7 +173,7 @@ pub struct Freedom {
     pub moving: BTreeSet<EntityId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sketch {
     entities: BTreeMap<EntityId, Entity>,
     constraints: BTreeMap<ConstraintId, Constraint>,
@@ -198,6 +198,53 @@ impl Sketch {
             next_entity: 1,
             next_constraint: 0,
         }
+    }
+
+    /// A sketch as it was saved: its entities and constraints with their
+    /// ids, and the next ids it gives out. Fails, saying why, unless it
+    /// could have been built: the origin where it belongs, curves on points
+    /// of the sketch, finite positions and radii, constraints that fit.
+    pub fn restore(
+        entities: Vec<(EntityId, Entity)>,
+        constraints: Vec<(ConstraintId, Constraint)>,
+        next_entity: u32,
+        next_constraint: u32,
+    ) -> Result<Self, &'static str> {
+        let sketch = Self {
+            entities: entities.into_iter().collect(),
+            constraints: constraints.into_iter().collect(),
+            next_entity,
+            next_constraint,
+        };
+        if sketch.entities.get(&Self::ORIGIN) != Some(&Entity::Point { at: [0.0, 0.0] }) {
+            return Err("a sketch without its origin");
+        }
+        let past = |last: Option<u32>, next: u32| last.is_some_and(|id| id >= next);
+        if past(sketch.entities.keys().last().map(|id| id.0), next_entity)
+            || past(sketch.constraints.keys().last().map(|id| id.0), next_constraint)
+        {
+            return Err("a sketch's ids");
+        }
+        let fine = |(_, entity): (&EntityId, &Entity)| match *entity {
+            Entity::Point { at } => at.iter().all(|x| x.is_finite()),
+            Entity::Line { start, end } => start != end && sketch.is_point(start) && sketch.is_point(end),
+            Entity::Circle { center, radius } => sketch.is_point(center) && radius.is_finite() && radius > 0.0,
+            Entity::Arc { center, start, end } => {
+                center != start && center != end && start != end && [center, start, end].iter().all(|&p| sketch.is_point(p))
+            }
+        };
+        if !sketch.entities.iter().all(fine) {
+            return Err("a sketch's entities");
+        }
+        if !sketch.constraints.values().all(|c| c.fits(&sketch)) {
+            return Err("a sketch's constraints");
+        }
+        Ok(sketch)
+    }
+
+    /// The ids the next entity and constraint get.
+    pub fn next_ids(&self) -> (u32, u32) {
+        (self.next_entity, self.next_constraint)
     }
 
     pub fn entity(&self, id: EntityId) -> Option<&Entity> {

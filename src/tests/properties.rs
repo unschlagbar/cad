@@ -1,12 +1,12 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::app::properties::{LastOp, solid_command, solid_value, solid_with};
-use crate::doc::{Body, BodyId, Command, Hole, Recipe, Solid, Source, Space, TransformValue};
+use crate::doc::{BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Solid, Source, Space, TransformValue};
 use crate::kernel::Shape;
 use crate::math::{Transform, Vec3};
 use crate::ui::Field;
 
-const ID: BodyId = BodyId(3);
+const ID: FeatureId = FeatureId(3);
 
 fn solid() -> Solid {
     Solid {
@@ -29,7 +29,7 @@ fn a_dimension_edit_sets_the_shape() {
     let edited = solid_with(&solid, Field::Dimension(0), 4.0);
     assert_eq!(
         solid_command(ID, &solid, &edited),
-        Command::SetShape(ID, Shape::Sphere { radius: 4.0 })
+        Command::SetFeatures(vec![Feature { id: ID, kind: FeatureKind::Solid(edited.clone()) }])
     );
     let moved = solid_with(&solid, Field::Location(0), 7.0);
     let Command::SetTransforms(moves) = solid_command(ID, &solid, &moved) else {
@@ -56,21 +56,9 @@ fn a_last_move_changes_its_distance() {
 
 #[test]
 fn a_last_add_changes_its_body() {
-    let op = LastOp::Add {
-        id: ID,
-        solid: solid(),
-    }
-    .with(Field::Dimension(0), 2.5);
-    assert_eq!(
-        op.command(),
-        Command::AddBodies(vec![Body {
-            id: ID,
-            recipe: Recipe::Solid(Solid {
-                source: Source::Shape(Shape::Sphere { radius: 2.5 }),
-                ..solid()
-            }),
-        }])
-    );
+    let op = LastOp::Add { at: 1, id: ID, solid: solid() }.with(Field::Dimension(0), 2.5);
+    let bigger = Solid { source: Source::Shape(Shape::Sphere { radius: 2.5 }), ..solid() };
+    assert_eq!(op.command(), Command::AddFeatures(vec![(1, Feature { id: ID, kind: FeatureKind::Solid(bigger) })]));
     assert_eq!(op.rows().len(), 2);
 }
 
@@ -82,8 +70,8 @@ fn a_last_hole_changes_its_diameter_and_depth() {
         diameter: 0.5,
         depth: 3.0,
     };
-    let ids = [BodyId(4), BodyId(5)];
-    let op = LastOp::Hole { target: ID, ids, hole };
+    let target = BodyId(4);
+    let op = LastOp::Hole { at: 2, id: ID, target, hole };
     assert_eq!(op.value(Field::Diameter), 0.5);
     let op = op.with(Field::Diameter, 5.0).with(Field::Depth, 2.0);
     let wider = Hole {
@@ -91,6 +79,7 @@ fn a_last_hole_changes_its_diameter_and_depth() {
         depth: 2.0,
         ..hole
     };
-    assert_eq!(op.command(), Command::AddBodies(wider.bodies(ID, ids)));
+    let feature = Feature { id: ID, kind: FeatureKind::Hole { target, hole: wider } };
+    assert_eq!(op.command(), Command::AddFeatures(vec![(2, feature)]));
     assert_eq!(op.rows().len(), 2);
 }

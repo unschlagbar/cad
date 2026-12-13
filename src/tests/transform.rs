@@ -3,11 +3,11 @@ use std::f64::consts::FRAC_PI_2;
 use pyronyx::vk::{Extent2D, Offset2D, Rect2D};
 
 use crate::app::transform::{Keys, Tool, TransformTool};
-use crate::doc::{BodyId, Command, Space, TransformValue, transformed};
+use crate::doc::{Command, FeatureId, Space, TransformValue, transformed};
 use crate::math::{Quat, Transform, Vec3};
 use crate::render::{OrbitCamera, Unit, ViewPreset};
 
-const ID: BodyId = BodyId(7);
+const ID: FeatureId = FeatureId(7);
 
 fn close(a: Vec3, b: Vec3) -> bool {
     (a - b).length() < 1e-9

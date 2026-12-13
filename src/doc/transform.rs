@@ -2,7 +2,7 @@
 //! own axes, applied around a pivot to the transforms the bodies had when
 //! the tool started.
 
-use super::{BodyId, Command};
+use super::{Command, FeatureId};
 use crate::math::{Quat, Transform, Vec3};
 
 /// The smallest scale factor a tool applies: a body never collapses to a
@@ -41,7 +41,7 @@ pub enum TransformValue {
 
 /// The transforms of `start`'s bodies after `value` around `pivot`, in `space`.
 pub fn transformed(
-    start: &[(BodyId, Transform)],
+    start: &[(FeatureId, Transform)],
     pivot: Vec3,
     value: TransformValue,
     space: Space,

@@ -1,0 +1,167 @@
+//! The features a part is made of, in order: what the user edits. Bodies
+//! are what evaluating them gives (`doc/evaluate.rs`).
+
+use super::{BodyId, Hole, Op, Solid, Source, op_name};
+use crate::kernel::region::RegionName;
+use crate::kernel::sweep::Origin;
+use crate::math::Transform;
+use crate::sketch::{EntityId, Sketch};
+
+/// Names a feature for the document's whole life, like a [`BodyId`]: a
+/// body is named by the feature that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FeatureId(pub u64);
+
+impl FeatureId {
+    /// The body this feature makes, if it makes one.
+    pub fn body(self) -> BodyId {
+        BodyId(self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Feature {
+    pub id: FeatureId,
+    pub kind: FeatureKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureKind {
+    /// A new body: a shape or an import, placed by its transform.
+    Solid(Solid),
+    Sketch(SketchFeature),
+    Extrude(Extrude),
+    Revolve(Revolve),
+    /// `op` of two bodies: `target` keeps its name, `tool` is used up.
+    Boolean { op: Op, target: BodyId, tool: BodyId },
+    Hole { target: BodyId, hole: Hole },
+}
+
+impl Feature {
+    /// Its name in the history and the feature list.
+    pub fn name(&self) -> String {
+        match &self.kind {
+            FeatureKind::Solid(solid) => match &solid.source {
+                Source::Import(import) => format!("Import {}", import.name),
+                source => format!("Add {}", source.name()),
+            },
+            FeatureKind::Sketch(_) => "Sketch".into(),
+            FeatureKind::Extrude(_) => "Extrude".into(),
+            FeatureKind::Revolve(_) => "Revolve".into(),
+            FeatureKind::Boolean { op, .. } => op_name(*op).into(),
+            FeatureKind::Hole { .. } => "Hole".into(),
+        }
+    }
+
+    /// The features it refers to, and the bodies.
+    pub fn references(&self) -> (Vec<FeatureId>, Vec<BodyId>) {
+        match &self.kind {
+            FeatureKind::Solid(_) => (Vec::new(), Vec::new()),
+            FeatureKind::Sketch(sketch) => match &sketch.plane {
+                SketchPlane::Placed(_) => (Vec::new(), Vec::new()),
+                SketchPlane::OnFace { face, .. } => (vec![face.feature], Vec::new()),
+            },
+            FeatureKind::Extrude(Extrude { sketch, op, .. }) | FeatureKind::Revolve(Revolve { sketch, op, .. }) => {
+                (vec![*sketch], op.target().into_iter().collect())
+            }
+            FeatureKind::Boolean { target, tool, .. } => (Vec::new(), vec![*target, *tool]),
+            FeatureKind::Hole { target, .. } => (Vec::new(), vec![*target]),
+        }
+    }
+
+    /// The same feature with its references mapped.
+    pub fn mapped(&self, feature: impl Fn(FeatureId) -> FeatureId, body: impl Fn(BodyId) -> BodyId) -> FeatureKind {
+        let mut kind = self.kind.clone();
+        match &mut kind {
+            FeatureKind::Solid(_) | FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Placed(_), .. }) => {}
+            FeatureKind::Sketch(SketchFeature { plane: SketchPlane::OnFace { face, .. }, .. }) => {
+                face.feature = feature(face.feature);
+            }
+            FeatureKind::Extrude(Extrude { sketch, op, .. }) | FeatureKind::Revolve(Revolve { sketch, op, .. }) => {
+                *sketch = feature(*sketch);
+                if let Combine::With(_, target) = op {
+                    *target = body(*target);
+                }
+            }
+            FeatureKind::Boolean { target, tool, .. } => {
+                *target = body(*target);
+                *tool = body(*tool);
+            }
+            FeatureKind::Hole { target, .. } => *target = body(*target),
+        }
+        kind
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchFeature {
+    pub plane: SketchPlane,
+    pub sketch: Sketch,
+}
+
+/// Where a sketch lies: its frame maps the sketch's X and Y into the world,
+/// its Z is the sketch's normal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SketchPlane {
+    /// On its own frame (an origin plane, or one moved since).
+    Placed(Transform),
+    /// On a planar face, found by its stable name each time the part is
+    /// evaluated; `fallback` places it when the face is gone and the
+    /// evaluation has not found it before.
+    OnFace { face: FaceRef, fallback: Transform },
+}
+
+/// A face by its stable name: the feature that made its solid, which of
+/// that feature's solids, and the face there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FaceRef {
+    pub feature: FeatureId,
+    pub solid: u32,
+    pub face: FaceKey,
+}
+
+/// A face of a solid: a shape's or an import's by index (the same for
+/// every shape of a kind), a sweep's by where it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FaceKey {
+    Index(u32),
+    Swept(Origin),
+}
+
+/// What a sweep does with the bodies before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Combine {
+    New,
+    /// `op` of the body and the sweep, as a boolean feature does.
+    With(Op, BodyId),
+}
+
+impl Combine {
+    pub fn target(self) -> Option<BodyId> {
+        match self {
+            Combine::New => None,
+            Combine::With(_, target) => Some(target),
+        }
+    }
+}
+
+/// Regions of a sketch swept along its normal from `from` to `to`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extrude {
+    pub sketch: FeatureId,
+    /// Each region by its name (`Region::name`).
+    pub regions: Vec<RegionName>,
+    pub from: f64,
+    pub to: f64,
+    pub op: Combine,
+}
+
+/// Regions of a sketch turned by `angle` around one of its lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revolve {
+    pub sketch: FeatureId,
+    pub regions: Vec<RegionName>,
+    pub axis: EntityId,
+    pub angle: f64,
+    pub op: Combine,
+}

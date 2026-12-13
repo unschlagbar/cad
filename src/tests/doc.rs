@@ -1,47 +1,69 @@
-use crate::doc::{Body, BodyId, Command, Document, Op, Recipe, Solid, Source};
+use crate::doc::{
+    BodyId, Combine, Command, Document, Extrude, FeatureError, Feature, FeatureId, FeatureKind, Hole, Op, Recipe,
+    Revolve, SketchFeature, SketchPlane, Solid, Source,
+};
 use crate::kernel::Shape;
+use crate::kernel::region::RegionName;
+use crate::kernel::sweep::Origin;
 use crate::math::{Transform, Vec3};
+use crate::sketch::{EntityId, Sketch};
 
 fn sphere(radius: f64) -> Shape {
     Shape::Sphere { radius }
 }
 
-/// A document with one sphere, added as an undo step.
-fn with_sphere() -> (Document, Body) {
-    let mut doc = Document::empty();
-    let body = doc.new_solid(sphere(1.0), Transform::IDENTITY);
-    doc.commit(Command::AddBodies(vec![body.clone()]));
-    (doc, body)
+/// Commits `features` as one step and returns their bodies' ids.
+fn add(doc: &mut Document, features: Vec<Feature>) -> Vec<BodyId> {
+    let ids = features.iter().map(|f| f.id.body()).collect();
+    doc.commit(doc.adding(features));
+    ids
 }
 
-fn moved(id: BodyId, x: f64) -> Command {
+/// A document with one sphere, added as an undo step.
+fn with_sphere() -> (Document, Feature) {
+    let mut doc = Document::empty();
+    let feature = doc.new_solid(sphere(1.0), Transform::IDENTITY);
+    add(&mut doc, vec![feature.clone()]);
+    (doc, feature)
+}
+
+fn moved(id: FeatureId, x: f64) -> Command {
     Command::SetTransforms(vec![(id, Transform::at(Vec3::new(x, 0.0, 0.0)))])
 }
 
-fn x_of(doc: &Document, id: BodyId) -> f64 {
-    doc.solid(id).unwrap().transform.translation.x
+fn x_of(doc: &Document, id: FeatureId) -> f64 {
+    doc.solid(id.body()).unwrap().transform.translation.x
 }
 
-fn solid(body: &Body) -> Solid {
-    body.solid().unwrap().clone()
+fn solid_of(feature: &Feature) -> Solid {
+    match &feature.kind {
+        FeatureKind::Solid(solid) => solid.clone(),
+        _ => panic!("not a solid"),
+    }
+}
+
+fn tops(doc: &Document) -> Vec<BodyId> {
+    doc.tops().map(|body| body.id).collect()
 }
 
 #[test]
 fn default_document_has_one_box_and_no_history() {
     let doc = Document::default();
+    assert_eq!(doc.features().len(), 1);
     assert_eq!(doc.bodies().len(), 1);
-    assert!(matches!(solid(&doc.bodies()[0]).source, Source::Shape(Shape::Box { .. })));
+    assert!(matches!(doc.bodies()[0].solid().unwrap().source, Source::Shape(Shape::Box { .. })));
     assert!(!doc.can_undo());
 }
 
 #[test]
 fn add_undo_and_redo_keep_the_id() {
-    let (mut doc, body) = with_sphere();
-    assert_eq!(doc.bodies(), std::slice::from_ref(&body));
+    let (mut doc, feature) = with_sphere();
+    assert_eq!(doc.features(), std::slice::from_ref(&feature));
+    assert_eq!(tops(&doc), [feature.id.body()]);
     assert!(doc.undo());
-    assert!(doc.bodies().is_empty());
+    assert!(doc.features().is_empty() && doc.bodies().is_empty());
     assert!(doc.redo());
-    assert_eq!(doc.bodies(), [body]);
+    assert_eq!(doc.features(), [feature]);
 }
 
 #[test]
@@ -51,100 +73,99 @@ fn ids_are_never_reused() {
     let second = doc.new_solid(sphere(2.0), Transform::IDENTITY);
     assert_ne!(first.id, second.id);
 
-    doc.commit(Command::AddBodies(vec![second.clone()]));
-    doc.commit(Command::RemoveBodies(vec![second.id]));
+    add(&mut doc, vec![second.clone()]);
+    doc.commit(Command::RemoveFeatures(vec![second.id]));
     doc.undo();
     let third = doc.new_solid(sphere(3.0), Transform::IDENTITY);
     assert!(third.id > second.id);
 }
 
 #[test]
-fn bodies_stay_sorted_by_id() {
+fn features_keep_their_order_through_a_removal_undone() {
     let mut doc = Document::empty();
-    let bodies: Vec<_> = (0..3)
-        .map(|i| doc.new_solid(sphere(1.0 + i as f64), Transform::IDENTITY))
-        .collect();
-    doc.commit(Command::AddBodies(bodies.clone()));
-    doc.commit(Command::RemoveBodies(vec![bodies[1].id, bodies[0].id]));
+    let features: Vec<_> = (0..3).map(|i| doc.new_solid(sphere(1.0 + i as f64), Transform::IDENTITY)).collect();
+    add(&mut doc, features.clone());
+    doc.commit(Command::RemoveFeatures(vec![features[2].id, features[0].id]));
+    assert_eq!(doc.features(), &features[1..2]);
     doc.undo();
-    assert_eq!(doc.bodies(), bodies);
+    assert_eq!(doc.features(), features);
 }
 
 #[test]
 fn previews_and_commit_are_one_undo_step() {
-    let (mut doc, body) = with_sphere();
+    let (mut doc, feature) = with_sphere();
     for x in [1.0, 2.0, 3.0] {
-        doc.preview(moved(body.id, x));
+        doc.preview(moved(feature.id, x));
     }
-    doc.commit(moved(body.id, 4.0));
-    assert_eq!(x_of(&doc, body.id), 4.0);
+    doc.commit(moved(feature.id, 4.0));
+    assert_eq!(x_of(&doc, feature.id), 4.0);
 
     assert!(doc.undo());
-    assert_eq!(x_of(&doc, body.id), 0.0);
+    assert_eq!(x_of(&doc, feature.id), 0.0);
     assert!(doc.redo());
-    assert_eq!(x_of(&doc, body.id), 4.0);
+    assert_eq!(x_of(&doc, feature.id), 4.0);
 }
 
 #[test]
 fn cancel_restores_the_state_before_the_preview() {
-    let (mut doc, body) = with_sphere();
-    doc.preview(moved(body.id, 7.0));
-    doc.preview(moved(body.id, 8.0));
+    let (mut doc, feature) = with_sphere();
+    doc.preview(moved(feature.id, 7.0));
+    doc.preview(moved(feature.id, 8.0));
     assert!(doc.cancel());
-    assert_eq!(x_of(&doc, body.id), 0.0);
+    assert_eq!(x_of(&doc, feature.id), 0.0);
     doc.undo();
     assert!(!doc.can_undo());
 }
 
 #[test]
 fn unchanged_commit_records_nothing() {
-    let (mut doc, body) = with_sphere();
-    doc.preview(moved(body.id, 5.0));
-    doc.commit(moved(body.id, 0.0));
-    doc.commit(Command::SetShape(body.id, sphere(1.0)));
-    doc.commit(Command::RemoveBodies(vec![BodyId(99)]));
-    doc.commit(moved(BodyId(99), 1.0));
+    let (mut doc, feature) = with_sphere();
+    doc.preview(moved(feature.id, 5.0));
+    doc.commit(moved(feature.id, 0.0));
+    doc.commit(Command::SetFeatures(vec![feature.clone()]));
+    doc.commit(Command::RemoveFeatures(vec![FeatureId(99)]));
+    doc.commit(moved(FeatureId(99), 1.0));
     assert_eq!(doc.history().count(), 1);
 }
 
 #[test]
-fn set_shape_keeps_id_and_transform() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 2.0));
-    doc.commit(Command::SetShape(body.id, sphere(5.0)));
-    let changed = doc.solid(body.id).unwrap();
+fn a_changed_shape_keeps_id_and_transform() {
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 2.0));
+    let solid = doc.solid(feature.id.body()).unwrap().clone();
+    let bigger = Solid { source: Source::Shape(sphere(5.0)), ..solid };
+    doc.commit(Command::SetFeatures(vec![Feature { id: feature.id, kind: FeatureKind::Solid(bigger) }]));
+    let changed = doc.solid(feature.id.body()).unwrap();
     assert_eq!(changed.source, Source::Shape(sphere(5.0)));
     assert_eq!(changed.transform.translation.x, 2.0);
+    assert_eq!(doc.history().last().unwrap().0.to_string(), "Change Sphere");
     doc.undo();
-    assert_eq!(doc.solid(body.id).unwrap().source, Source::Shape(sphere(1.0)));
+    assert_eq!(doc.solid(feature.id.body()).unwrap().source, Source::Shape(sphere(1.0)));
 }
 
 #[test]
 fn history_lists_done_then_undone_steps_by_name() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 1.0));
-    doc.commit(Command::RemoveBodies(vec![body.id]));
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 1.0));
+    doc.commit(doc.removal(&[feature.id.body()]));
     doc.undo();
-    let history: Vec<_> = doc
-        .history()
-        .map(|(command, done)| (command.to_string(), done))
-        .collect();
+    let history: Vec<_> = doc.history().map(|(command, done)| (command.to_string(), done)).collect();
     assert_eq!(
         history,
         [
             ("Add Sphere".to_string(), true),
             ("Transform body".to_string(), true),
-            ("Delete body".to_string(), false),
+            ("Delete feature".to_string(), false),
         ]
     );
 }
 
 #[test]
 fn a_new_step_clears_redo() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 1.0));
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 1.0));
     doc.undo();
-    doc.commit(moved(body.id, 2.0));
+    doc.commit(moved(feature.id, 2.0));
     assert!(!doc.can_redo());
 }
 
@@ -152,8 +173,8 @@ fn a_new_step_clears_redo() {
 fn can_undo_and_redo_follow_the_history() {
     let mut doc = Document::empty();
     assert!(!doc.can_undo() && !doc.can_redo());
-    let body = doc.new_solid(sphere(1.0), Transform::IDENTITY);
-    doc.commit(Command::AddBodies(vec![body.clone()]));
+    let feature = doc.new_solid(sphere(1.0), Transform::IDENTITY);
+    add(&mut doc, vec![feature]);
     assert!(doc.can_undo() && !doc.can_redo());
     doc.undo();
     assert!(!doc.can_undo() && doc.can_redo());
@@ -165,153 +186,156 @@ fn bounds_hold_every_body() {
     assert!(doc.bounds().is_none());
     let a = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(-4.0, 0.0, 0.0)));
     let b = doc.new_solid(sphere(2.0), Transform::at(Vec3::new(3.0, 1.0, 0.0)));
-    doc.commit(Command::AddBodies(vec![a.clone(), b.clone()]));
+    add(&mut doc, vec![a.clone(), b.clone()]);
     let (center, radius) = doc.bounds().unwrap();
-    for (body, r) in [(a, 1.0), (b, 2.0)] {
-        assert!((solid(&body).transform.translation - center).length() + r <= radius + 1e-12);
+    for (feature, r) in [(a, 1.0), (b, 2.0)] {
+        assert!((solid_of(&feature).transform.translation - center).length() + r <= radius + 1e-12);
     }
     assert!(radius < 6.0);
 }
 
 #[test]
 fn amend_changes_the_last_step_in_place() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 1.0));
-    assert!(doc.amend(moved(body.id, 5.0)));
-    assert_eq!(x_of(&doc, body.id), 5.0);
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 1.0));
+    assert!(doc.amend(moved(feature.id, 5.0)));
+    assert_eq!(x_of(&doc, feature.id), 5.0);
     assert_eq!(doc.history().count(), 2);
     doc.undo();
-    assert_eq!(x_of(&doc, body.id), 0.0);
+    assert_eq!(x_of(&doc, feature.id), 0.0);
     doc.redo();
-    assert_eq!(x_of(&doc, body.id), 5.0);
+    assert_eq!(x_of(&doc, feature.id), 5.0);
 }
 
 #[test]
 fn an_amended_add_undoes_as_a_removal() {
     let mut doc = Document::empty();
-    let body = doc.new_solid(sphere(1.0), Transform::IDENTITY);
-    doc.commit(Command::AddBodies(vec![body.clone()]));
-    let bigger = Body {
-        recipe: Recipe::Solid(Solid {
-            source: Source::Shape(sphere(3.0)),
-            ..solid(&body)
-        }),
-        ..body.clone()
-    };
-    doc.amend(Command::AddBodies(vec![bigger.clone()]));
-    assert_eq!(doc.solid(body.id).unwrap().source, Source::Shape(sphere(3.0)));
+    let feature = doc.new_solid(sphere(1.0), Transform::IDENTITY);
+    add(&mut doc, vec![feature.clone()]);
+    let bigger = Solid { source: Source::Shape(sphere(3.0)), ..solid_of(&feature) };
+    doc.amend(Command::AddFeatures(vec![(0, Feature { id: feature.id, kind: FeatureKind::Solid(bigger) })]));
+    assert_eq!(doc.solid(feature.id.body()).unwrap().source, Source::Shape(sphere(3.0)));
     doc.undo();
     assert!(doc.bodies().is_empty());
 }
 
 #[test]
 fn a_commit_that_changes_nothing_says_so() {
-    let (mut doc, body) = with_sphere();
-    assert!(!doc.commit(moved(body.id, 0.0)));
-    assert!(doc.commit(moved(body.id, 1.0)));
+    let (mut doc, feature) = with_sphere();
+    assert!(!doc.commit(moved(feature.id, 0.0)));
+    assert!(doc.commit(moved(feature.id, 1.0)));
 }
 
 /// Two spheres and their difference, the boolean added as its own step.
-fn with_difference() -> (Document, [BodyId; 3]) {
+fn with_difference() -> (Document, [FeatureId; 3]) {
     let mut doc = Document::empty();
     let a = doc.new_solid(sphere(2.0), Transform::IDENTITY);
     let b = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(2.0, 0.0, 0.0)));
-    doc.commit(Command::AddBodies(vec![a.clone(), b.clone()]));
-    let boolean = doc.combine(Op::Difference, [a.id, b.id]).unwrap();
-    doc.commit(Command::AddBodies(vec![boolean.clone()]));
+    add(&mut doc, vec![a.clone(), b.clone()]);
+    let boolean = doc.combine(Op::Difference, [a.id.body(), b.id.body()]).unwrap();
+    add(&mut doc, vec![boolean.clone()]);
     (doc, [a.id, b.id, boolean.id])
 }
 
 #[test]
-fn a_boolean_hides_its_operands_until_undone() {
-    let (mut doc, [a, b, boolean]) = with_difference();
-    let tops = |doc: &Document| doc.tops().map(|body| body.id).collect::<Vec<_>>();
-    assert_eq!(tops(&doc), [boolean]);
-    assert_eq!((doc.top(a), doc.top(b)), (boolean, boolean));
+fn a_boolean_keeps_its_target_and_hides_its_tool_until_undone() {
+    let (mut doc, [a, b, _]) = with_difference();
+    let (a, b) = (a.body(), b.body());
+    assert_eq!(tops(&doc), [a]);
+    assert!(matches!(doc.body(a).unwrap().recipe, Recipe::Boolean { op: Op::Difference, .. }));
+    assert_eq!(doc.top(b), a);
     assert_eq!(doc.history().last().unwrap().0.to_string(), "Difference");
     doc.undo();
     assert_eq!(tops(&doc), [a, b]);
     doc.redo();
-    assert_eq!(tops(&doc), [boolean]);
+    assert_eq!(tops(&doc), [a]);
 }
 
 #[test]
 fn only_two_different_top_bodies_combine() {
-    let (mut doc, [a, b, boolean]) = with_difference();
+    let (mut doc, [a, b, _]) = with_difference();
+    let (a, b) = (a.body(), b.body());
     assert!(doc.combine(Op::Union, [a, b]).is_none());
-    assert!(doc.combine(Op::Union, [boolean, boolean]).is_none());
-    assert!(doc.combine(Op::Union, [boolean, BodyId(99)]).is_none());
+    assert!(doc.combine(Op::Union, [a, a]).is_none());
+    assert!(doc.combine(Op::Union, [a, BodyId(99)]).is_none());
     let c = doc.new_solid(sphere(1.0), Transform::IDENTITY);
-    doc.commit(Command::AddBodies(vec![c.clone()]));
-    let outer = doc.combine(Op::Union, [boolean, c.id]).unwrap();
-    doc.commit(Command::AddBodies(vec![outer.clone()]));
-    assert_eq!(doc.top(a), outer.id);
-    assert_eq!(doc.solids(outer.id), [a, b, c.id]);
+    let c = add(&mut doc, vec![c])[0];
+    let outer = doc.combine(Op::Union, [a, c]).unwrap();
+    add(&mut doc, vec![outer]);
+    assert_eq!(tops(&doc), [a]);
+    assert_eq!(doc.solids(a).len(), 3);
+    assert_eq!(doc.solids(a)[1], b);
+    assert_eq!(doc.solids(a)[2], c);
 }
 
 /// The second of a difference is subtracted; subtracted twice, it adds.
 #[test]
 fn subtracted_solids_follow_the_differences_above_them() {
-    let (mut doc, [a, b, boolean]) = with_difference();
-    assert!(!doc.subtracted(boolean, a));
-    assert!(doc.subtracted(boolean, b));
+    let (mut doc, [a, b, _]) = with_difference();
+    let (a, b) = (a.body(), b.body());
+    let solid_a = doc.solids(a)[0];
+    assert!(!doc.subtracted(a, solid_a));
+    assert!(doc.subtracted(a, b));
     let block = doc.new_solid(sphere(3.0), Transform::IDENTITY);
-    doc.commit(Command::AddBodies(vec![block.clone()]));
-    let outer = doc.combine(Op::Difference, [block.id, boolean]).unwrap();
-    doc.commit(Command::AddBodies(vec![outer.clone()]));
-    assert!(!doc.subtracted(outer.id, block.id));
-    assert!(doc.subtracted(outer.id, a));
-    assert!(!doc.subtracted(outer.id, b));
+    let block = add(&mut doc, vec![block])[0];
+    let outer = doc.combine(Op::Difference, [block, a]).unwrap();
+    add(&mut doc, vec![outer]);
+    let solid_block = doc.solids(block)[0];
+    assert!(!doc.subtracted(block, solid_block));
+    assert!(doc.subtracted(block, solid_a));
+    assert!(!doc.subtracted(block, b));
 }
 
 #[test]
 fn faces_of_a_boolean_are_its_solids_faces_in_order() {
-    let (doc, [a, b, boolean]) = with_difference();
+    let (doc, [a, b, _]) = with_difference();
+    let (a, b) = (a.body(), b.body());
     let count = Shape::Sphere { radius: 1.0 }.element_counts()[0];
-    assert_eq!(doc.face_count(boolean), 2 * count);
-    assert_eq!(doc.face_source(boolean, 0), Some((a, 0)));
-    assert_eq!(doc.face_source(boolean, count), Some((b, 0)));
-    assert_eq!(doc.face_source(boolean, 2 * count), None);
+    assert_eq!(doc.face_count(a), 2 * count);
+    assert_eq!(doc.face_source(a, 0), Some((doc.solids(a)[0], 0)));
+    assert_eq!(doc.face_source(a, count), Some((b, 0)));
+    assert_eq!(doc.face_source(a, 2 * count), None);
 }
 
 #[test]
-fn removing_a_part_removes_the_whole_body_as_one_step() {
+fn removing_a_part_removes_the_features_of_its_body_as_one_step() {
     let (mut doc, [a, b, boolean]) = with_difference();
-    let removal = doc.removal(&[b]);
-    assert_eq!(removal, Command::RemoveBodies(vec![a, b, boolean]));
+    let removal = doc.removal(&[b.body()]);
+    assert_eq!(removal, Command::RemoveFeatures(vec![a, b, boolean]));
     doc.commit(removal);
     assert!(doc.bodies().is_empty());
     doc.undo();
-    assert_eq!(doc.tops().map(|body| body.id).collect::<Vec<_>>(), [boolean]);
-    assert_eq!(doc.top(a), boolean);
+    assert_eq!(tops(&doc), [a.body()]);
+    assert_eq!(doc.top(b.body()), a.body());
 }
 
 #[test]
-fn copies_of_a_boolean_copy_its_operands() {
-    let (mut doc, [a, _, boolean]) = with_difference();
-    let (copies, of) = doc.copies(&[a]);
+fn copies_of_a_boolean_copy_its_features() {
+    let (mut doc, [a, _, _]) = with_difference();
+    let (copies, of) = doc.copies(&[a.body()]);
     assert_eq!(copies.len(), 3);
-    let copy = of[&boolean];
-    doc.commit(Command::AddBodies(copies));
-    assert_eq!(doc.tops().count(), 2);
+    let copy = of[&a.body()];
+    add(&mut doc, copies);
+    assert_eq!(tops(&doc), [a.body(), copy]);
     let solids = doc.solids(copy);
     assert_eq!(solids.len(), 2);
-    assert!(solids.iter().all(|&id| id > boolean && doc.top(id) == copy));
-    assert_eq!(doc.solid(solids[0]), doc.solid(a));
+    assert_eq!(doc.solid(solids[0]), doc.solid(doc.solids(a.body())[0]));
 }
 
 #[test]
 fn moving_a_solid_of_a_boolean_moves_the_boolean() {
-    let (mut doc, [_, b, boolean]) = with_difference();
-    let (before, _) = doc.bounding_sphere(boolean).unwrap();
-    doc.commit(moved(b, 4.0));
-    let (after, _) = doc.bounding_sphere(boolean).unwrap();
+    let (mut doc, [a, b, _]) = with_difference();
+    let (before, _) = doc.bounding_sphere(a.body()).unwrap();
+    let (placer, _) = doc.placement(b.body()).unwrap();
+    assert_eq!(placer, b);
+    doc.commit(moved(placer, 4.0));
+    let (after, _) = doc.bounding_sphere(a.body()).unwrap();
     assert!(after.x > before.x);
 }
 
 /// A cube of edge 2 imported from triangles, closed or with a stray
 /// triangle on one of its edges, which no repair removes.
-fn imported_cube(doc: &mut Document, closed: bool) -> Body {
+fn imported_cube(doc: &mut Document, closed: bool) -> Feature {
     let mesh = Shape::Box { size: Vec3::ONE * 2.0 }.mesh(crate::kernel::DEFAULT_TOLERANCE);
     let mut points = mesh.points.clone();
     let mut triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
@@ -327,16 +351,16 @@ fn imported_cube(doc: &mut Document, closed: bool) -> Body {
 #[test]
 fn an_import_is_a_solid_with_numbered_faces() {
     let mut doc = Document::empty();
-    let body = imported_cube(&mut doc, true);
-    doc.commit(Command::AddBodies(vec![body.clone()]));
+    let feature = imported_cube(&mut doc, true);
+    let body = add(&mut doc, vec![feature])[0];
     assert_eq!(doc.history().last().unwrap().0.to_string(), "Import cube.stl");
-    let source = doc.solid(body.id).unwrap().source.clone();
+    let source = doc.solid(body).unwrap().source.clone();
     assert_eq!(source.element_counts(), [6, 12, 8]);
     assert_eq!(source.face_name(2).to_string(), "3");
     // A copy shares the mesh.
-    let (copies, _) = doc.copies(&[body.id]);
-    assert_eq!(copies[0].solid().unwrap().source, source);
-    let (center, radius) = doc.bounding_sphere(body.id).unwrap();
+    let (copies, _) = doc.copies(&[body]);
+    assert_eq!(solid_of(&copies[0]).source, source);
+    let (center, radius) = doc.bounding_sphere(body).unwrap();
     assert!(center.length() < 1e-12 && (radius - 3f64.sqrt()).abs() < 1e-12);
 }
 
@@ -346,54 +370,54 @@ fn booleans_refuse_an_open_import() {
     let open = imported_cube(&mut doc, false);
     let closed = imported_cube(&mut doc, true);
     let sphere = doc.new_solid(sphere(1.0), Transform::IDENTITY);
-    doc.commit(Command::AddBodies(vec![open.clone(), closed.clone(), sphere.clone()]));
-    assert!(doc.combine(Op::Difference, [open.id, sphere.id]).is_none());
-    assert!(doc.combine(Op::Difference, [closed.id, sphere.id]).is_some());
+    let [open, closed, sphere] = add(&mut doc, vec![open, closed, sphere])[..] else { unreachable!() };
+    assert!(doc.combine(Op::Difference, [open, sphere]).is_none());
+    assert!(doc.combine(Op::Difference, [closed, sphere]).is_some());
 }
 
 #[test]
 fn restore_undoes_back_to_a_mark() {
-    let (mut doc, body) = with_sphere();
+    let (mut doc, feature) = with_sphere();
     let mark = doc.mark();
-    doc.commit(moved(body.id, 1.0));
-    doc.commit(moved(body.id, 2.0));
-    doc.preview(moved(body.id, 3.0));
+    doc.commit(moved(feature.id, 1.0));
+    doc.commit(moved(feature.id, 2.0));
+    doc.preview(moved(feature.id, 3.0));
     assert!(doc.restore(mark));
-    assert_eq!(x_of(&doc, body.id), 0.0);
+    assert_eq!(x_of(&doc, feature.id), 0.0);
     assert_eq!(doc.mark(), mark);
     assert!(doc.redo());
-    assert_eq!(x_of(&doc, body.id), 1.0);
+    assert_eq!(x_of(&doc, feature.id), 1.0);
 }
 
 #[test]
 fn restore_redoes_forward_to_a_mark() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 1.0));
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 1.0));
     let mark = doc.mark();
     doc.undo();
     doc.undo();
     assert!(doc.restore(mark));
-    assert_eq!(x_of(&doc, body.id), 1.0);
+    assert_eq!(x_of(&doc, feature.id), 1.0);
 }
 
 #[test]
 fn a_mark_before_the_last_step_undoes_it_amended() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 1.0));
-    doc.amend(moved(body.id, 5.0));
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 1.0));
+    doc.amend(moved(feature.id, 5.0));
     assert!(doc.restore(doc.mark_before_last()));
-    assert_eq!(x_of(&doc, body.id), 0.0);
+    assert_eq!(x_of(&doc, feature.id), 0.0);
 }
 
 #[test]
 fn a_mark_a_new_step_replaced_is_gone() {
-    let (mut doc, body) = with_sphere();
-    doc.commit(moved(body.id, 1.0));
+    let (mut doc, feature) = with_sphere();
+    doc.commit(moved(feature.id, 1.0));
     let mark = doc.mark();
     doc.undo();
-    doc.commit(moved(body.id, 2.0));
+    doc.commit(moved(feature.id, 2.0));
     assert!(!doc.restore(mark));
-    assert_eq!(x_of(&doc, body.id), 2.0);
+    assert_eq!(x_of(&doc, feature.id), 2.0);
 }
 
 #[test]
@@ -403,11 +427,7 @@ fn imports_of_two_documents_never_share_an_id() {
     let ids: Vec<u64> = (0..2)
         .map(|_| {
             let mut doc = Document::empty();
-            let body = doc.new_import("a.stl".into(), mesh(), Report::default());
-            match &solid(&body).source {
-                Source::Import(import) => import.id(),
-                Source::Shape(_) => unreachable!(),
-            }
+            solid_of(&doc.new_import("a.stl".into(), mesh(), Report::default())).source.mesh_id().unwrap()
         })
         .collect();
     assert_ne!(ids[0], ids[1]);
@@ -415,17 +435,17 @@ fn imports_of_two_documents_never_share_an_id() {
 
 #[test]
 fn modified_follows_the_history_from_the_save() {
-    let (mut doc, body) = with_sphere();
+    let (mut doc, feature) = with_sphere();
     doc.saved_at(doc.mark());
     assert!(!doc.modified());
-    doc.commit(moved(body.id, 1.0));
+    doc.commit(moved(feature.id, 1.0));
     assert!(doc.modified());
     doc.undo();
     assert!(!doc.modified());
     doc.redo();
     doc.saved_at(doc.mark());
     // An amend changes the saved step, so it is a change.
-    doc.amend(moved(body.id, 2.0));
+    doc.amend(moved(feature.id, 2.0));
     assert!(doc.modified());
 }
 
@@ -433,4 +453,157 @@ fn modified_follows_the_history_from_the_save() {
 fn a_new_document_is_not_modified() {
     assert!(!Document::default().modified());
     assert!(!Document::empty().modified());
+}
+
+/// A box of edge 10 on the origin and a hole down through its top.
+fn box_with_hole() -> (Document, Feature, Feature) {
+    let mut doc = Document::empty();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
+    add(&mut doc, vec![block.clone()]);
+    let hole = Hole { at: Vec3::new(0.0, 0.0, 5.0), normal: Vec3::Z, diameter: 2.0, depth: 20.0 };
+    let hole = doc.new_hole(block.id.body(), hole).unwrap();
+    add(&mut doc, vec![hole.clone()]);
+    (doc, block, hole)
+}
+
+#[test]
+fn an_early_edit_rebuilds_the_features_after_it() {
+    let (mut doc, block, _) = box_with_hole();
+    let body = block.id.body();
+    assert_eq!(doc.history().last().unwrap().0.to_string(), "Hole");
+    assert_eq!(doc.solids(body).len(), 2);
+    let wider = Solid { source: Source::Shape(Shape::Box { size: Vec3::new(30.0, 10.0, 10.0) }), ..solid_of(&block) };
+    doc.commit(Command::SetFeatures(vec![Feature { id: block.id, kind: FeatureKind::Solid(wider.clone()) }]));
+    // The hole still cuts the box, which keeps its id.
+    assert_eq!(tops(&doc), [body]);
+    assert!(matches!(doc.body(body).unwrap().recipe, Recipe::Boolean { op: Op::Difference, .. }));
+    assert_eq!(doc.solid(doc.solids(body)[0]), Some(&wider));
+    assert!(doc.errors().is_empty());
+    doc.undo();
+    assert_eq!(doc.solid(doc.solids(body)[0]), Some(&solid_of(&block)));
+}
+
+#[test]
+fn a_feature_whose_body_is_gone_reports_it_and_the_rest_go_on() {
+    let (mut doc, block, hole) = box_with_hole();
+    let other = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(20.0, 0.0, 0.0)));
+    add(&mut doc, vec![other.clone()]);
+    doc.commit(Command::RemoveFeatures(vec![block.id]));
+    assert_eq!(doc.errors(), [(hole.id, FeatureError::MissingBody(block.id.body()))]);
+    assert_eq!(tops(&doc), [other.id.body()]);
+    doc.undo();
+    assert!(doc.errors().is_empty());
+    assert_eq!(tops(&doc), [block.id.body(), other.id.body()]);
+}
+
+#[test]
+fn the_rollback_marker_leaves_later_features_out() {
+    let (mut doc, block, _) = box_with_hole();
+    doc.commit(Command::SetRollback(1));
+    assert_eq!(doc.rollback(), 1);
+    assert!(matches!(doc.body(block.id.body()).unwrap().recipe, Recipe::Solid(_)));
+    // A feature added now goes in at the marker.
+    let added = doc.new_solid(sphere(1.0), Transform::IDENTITY);
+    add(&mut doc, vec![added.clone()]);
+    assert_eq!(doc.features()[1], added);
+    assert_eq!(doc.rollback(), 2);
+    doc.undo();
+    doc.undo();
+    assert_eq!(doc.rollback(), 2);
+    assert_eq!(doc.solids(block.id.body()).len(), 2);
+}
+
+/// A sketch on the top face of the box with a circle of radius 1 around
+/// the face's centre, and the circle's region.
+fn sketch_on_top(doc: &mut Document, block: BodyId) -> (Feature, RegionName) {
+    let face = (0..doc.face_count(block)).find(|&f| doc.face_ref(block, f).is_some_and(|r| {
+        let solid = doc.solid(doc.solids(block)[0]).unwrap();
+        solid.source.face_name(f).to_string() == "box +Z" && r.feature == FeatureId(block.0)
+    }));
+    let face = doc.face_ref(block, face.unwrap()).unwrap();
+    let mut sketch = Sketch::new();
+    sketch.add_circle(Sketch::ORIGIN, 1.0).unwrap();
+    let region = sketch.profiles()[0].name();
+    let plane = SketchPlane::OnFace { face, fallback: Transform::IDENTITY };
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    (feature, region)
+}
+
+#[test]
+fn a_sketch_on_a_face_follows_it_and_keeps_its_plane_when_it_is_gone() {
+    let mut doc = Document::empty();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
+    add(&mut doc, vec![block.clone()]);
+    let (sketch, region) = sketch_on_top(&mut doc, block.id.body());
+    let boss = Extrude { sketch: sketch.id, regions: vec![region], from: 0.0, to: 3.0, op: Combine::With(Op::Union, block.id.body()) };
+    let boss = doc.new_feature(FeatureKind::Extrude(boss));
+    add(&mut doc, vec![sketch.clone(), boss]);
+    assert!(doc.errors().is_empty());
+    let frame = doc.frame(sketch.id).unwrap();
+    assert!((frame.translation.z - 5.0).abs() < 1e-12);
+    // The boss is a swept solid on the sketch's frame, united with the box.
+    let solids = doc.solids(block.id.body());
+    assert_eq!(solids.len(), 2);
+    let swept = doc.solid(solids[1]).unwrap();
+    assert!(matches!(swept.source, Source::Swept(_)) && swept.transform == frame);
+    assert_eq!(doc.solid(solids[1]).unwrap().source.face_name(1).to_string(), "end cap");
+
+    // A taller box moves the sketch up with its face.
+    let taller = Solid { source: Source::Shape(Shape::Box { size: Vec3::new(10.0, 10.0, 20.0) }), ..solid_of(&block) };
+    doc.commit(Command::SetFeatures(vec![Feature { id: block.id, kind: FeatureKind::Solid(taller) }]));
+    assert!((doc.frame(sketch.id).unwrap().translation.z - 10.0).abs() < 1e-12);
+
+    // A sphere has no such face: the sketch stays where it was, and says why.
+    let round = Solid { source: Source::Shape(sphere(5.0)), ..solid_of(&block) };
+    doc.commit(Command::SetFeatures(vec![Feature { id: block.id, kind: FeatureKind::Solid(round) }]));
+    assert_eq!(doc.errors(), [(sketch.id, crate::doc::FeatureError::MissingFace)]);
+    assert!((doc.frame(sketch.id).unwrap().translation.z - 10.0).abs() < 1e-12);
+    assert_eq!(doc.solids(block.id.body()).len(), 2);
+}
+
+#[test]
+fn a_sweep_is_kept_while_its_inputs_stay_and_follows_a_moved_sketch() {
+    let mut doc = Document::empty();
+    let mut sketch = Sketch::new();
+    let circle = sketch.add_circle(Sketch::ORIGIN, 2.0).unwrap();
+    let plane = SketchPlane::Placed(Transform::IDENTITY);
+    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let pin = Extrude { sketch: sketch.id, regions: vec![vec![(circle.0, true)]], from: 0.0, to: 5.0, op: Combine::New };
+    let pin = doc.new_feature(FeatureKind::Extrude(pin));
+    add(&mut doc, vec![sketch.clone(), pin.clone()]);
+    let body = pin.id.body();
+    assert_eq!(tops(&doc), [body]);
+    let source = doc.solid(body).unwrap().source.clone();
+    assert_eq!(source.face_name(0).to_string(), "start cap");
+    assert_eq!(doc.solid(body).unwrap().source.swept_face(Origin::Side(circle.0)), Some(2));
+
+    // Moving the body moves its sketch; the sweep is the same mesh.
+    let (placer, _) = doc.placement(body).unwrap();
+    assert_eq!(placer, sketch.id);
+    doc.commit(moved(placer, 3.0));
+    let moved_solid = doc.solid(body).unwrap();
+    assert_eq!(moved_solid.source, source);
+    assert_eq!(moved_solid.transform.translation.x, 3.0);
+}
+
+#[test]
+fn a_revolve_turns_a_region_round_a_line_of_its_sketch() {
+    let mut doc = Document::empty();
+    let mut sketch = Sketch::new();
+    let center = sketch.add_point([4.0, 0.0]);
+    let circle = sketch.add_circle(center, 1.0).unwrap();
+    // An axis away from the circle, and one whose line runs through it.
+    let [a, b, c, d] = [[0.0, 0.0], [0.0, 1.0], [4.0, 3.0], [4.0, 5.0]].map(|p| sketch.add_point(p));
+    let (beside, through) = (sketch.add_line(a, b).unwrap(), sketch.add_line(c, d).unwrap());
+    let region = vec![(circle.0, true)];
+    let plane = SketchPlane::Placed(Transform::IDENTITY);
+    let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let revolve = |axis: EntityId| Revolve { sketch: sketch.id, regions: vec![region.clone()], axis, angle: std::f64::consts::PI, op: Combine::New };
+    let ring = doc.new_feature(FeatureKind::Revolve(revolve(beside)));
+    let across = doc.new_feature(FeatureKind::Revolve(revolve(through)));
+    let not_a_line = doc.new_feature(FeatureKind::Revolve(revolve(circle)));
+    add(&mut doc, vec![sketch, ring.clone(), across.clone(), not_a_line.clone()]);
+    assert_eq!(doc.errors(), [(across.id, FeatureError::CrossesAxis), (not_a_line.id, FeatureError::MissingAxis)]);
+    assert_eq!(tops(&doc), [ring.id.body()]);
+    assert_eq!(doc.solid(ring.id.body()).unwrap().source.name(), "Revolve");
 }
