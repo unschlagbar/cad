@@ -20,7 +20,6 @@ use crate::{
 
 /// The messages of the widgets' events.
 pub const FRAME_ALL: u16 = 2;
-pub const DIMENSIONS: u16 = 3;
 pub const GIZMO: u16 = 4;
 pub const ANIMATE: u16 = 8;
 pub const UNITS: u16 = 5;
@@ -56,7 +55,6 @@ pub mod menu {
     pub const VIEW_FRONT: u16 = 3;
     pub const VIEW_RIGHT: u16 = 4;
     pub const VIEW_ISO: u16 = 5;
-    pub const DIMENSIONS: u16 = 6;
     pub const UNDO: u16 = 7;
     pub const REDO: u16 = 8;
     pub const PANEL: u16 = 9;
@@ -100,7 +98,6 @@ const TITLE_BAR: &str = "title bar";
 const TITLE: &str = "title";
 const VIEWPORT: &str = "viewport";
 const MAXIMIZE_BUTTON: &str = "maximize";
-const DIMENSIONS_TOGGLE: &str = "dimensions";
 const GIZMO_TOGGLE: &str = "gizmo";
 const ANIMATE_TOGGLE: &str = "animate";
 const UNITS_CONTROL: &str = "units";
@@ -258,8 +255,6 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
     let mut input = TextInput::default();
     input.placeholder = "type here";
 
-    let mut dimensions = Toggle::checkbox("Dimensions", display.dimensions);
-    dimensions.message = DIMENSIONS;
     let mut gizmo = Toggle::switch("Gizmo", display.gizmo);
     gizmo.message = GIZMO;
     let mut units = Segmented::new(&["mm", "cm", "in"], unit_index(display.unit));
@@ -348,8 +343,6 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
             section(
                 "Display",
                 vec![
-                    node!(dimensions, name(DIMENSIONS_TOGGLE))
-                        .with_tooltip("Show the edge dimension", ""),
                     node!(gizmo, name(GIZMO_TOGGLE)).with_tooltip("Show the axis gizmo", ""),
                     gap(GROUP_GAP * 0.5),
                     caption("Units"),
@@ -496,7 +489,6 @@ fn unit_index(unit: Unit) -> usize {
 pub fn context_menu(
     doc: &Document,
     selection: &Selection,
-    display: &Display,
     camera: &OrbitCamera,
     panel: bool,
 ) -> Vec<MenuEntry> {
@@ -540,7 +532,6 @@ pub fn context_menu(
             ],
         )
         .icon(icons::AXES),
-        MenuEntry::item("Dimensions", menu::DIMENSIONS).checked(display.dimensions),
         MenuEntry::item("Side panel", menu::PANEL)
             .shortcut("N")
             .checked(panel),
@@ -631,9 +622,6 @@ pub fn show_status(ui: &mut Ui, text: &str) {
 /// Shows the display settings in their controls, after a change that did not
 /// come from them, such as the context menu.
 pub fn show_display(ui: &mut Ui, display: &Display) {
-    if let Some(toggle) = ui.get_element_by_name(DIMENSIONS_TOGGLE) {
-        Toggle::set_on(ui, toggle, display.dimensions);
-    }
     if let Some(toggle) = ui.get_element_by_name(GIZMO_TOGGLE) {
         Toggle::set_on(ui, toggle, display.gizmo);
     }

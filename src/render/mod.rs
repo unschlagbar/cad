@@ -138,8 +138,6 @@ pub struct Scene<'a> {
     pub selection_box: Option<[Vec2<f32>; 2]>,
     /// Where the gizmo stands, if it shows.
     pub gizmo: Option<Vec3>,
-    /// The body selected last, which the dimensions follow.
-    pub active: Option<BodyId>,
     pub tool_guide: Option<ToolGuide<'a>>,
     /// The sketch being edited.
     pub sketch: Option<EditedSketch<'a>>,
@@ -492,8 +490,6 @@ impl Renderer {
         match self.viewport {
             Some(viewport) => {
                 let mut overlay = ui.overlay(&mut self.resources, viewport);
-                self.annotations
-                    .draw(&mut overlay, camera, viewport, doc, scene.active, display);
                 let edited = scene.sketch.as_ref();
                 (self.sketches).draw(&mut overlay, camera, viewport, doc, display, edited, ui.scale_factor);
                 let gizmo = scene.gizmo.filter(|_| display.gizmo);

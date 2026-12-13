@@ -272,7 +272,6 @@ impl App {
         let flags = self.redraw.take(&self.ui);
         let hover = self.hover_target();
         let selection_box = self.selection_box();
-        let active = self.active_solid();
         let moved = RedrawFlags::SELECTION | RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS;
         // A transform hides the gizmo, and its end marks the document changed.
         if flags.intersects(moved) && self.modal.is_none() {
@@ -330,7 +329,6 @@ impl App {
             },
             selection_box,
             gizmo,
-            active,
             tool_guide,
             sketch: self.sketching.as_ref().map(sketching::SketchMode::edited),
         };
@@ -698,13 +696,10 @@ impl App {
                 }
                 (ui::CLOSE, UiEvent::Release(MouseButton::Left)) => self.ask_unsaved(event_loop, Proceed::Exit),
                 (ui::ANIMATE, UiEvent::Toggle(on)) => display.animate = on,
-                (ui::DIMENSIONS, UiEvent::Toggle(on)) => display.dimensions = on,
                 (ui::GIZMO, UiEvent::Toggle(on)) => display.gizmo = on,
                 (ui::UNITS, UiEvent::Choice(i)) => display.unit = Unit::ALL[i],
                 (ui::DECIMALS, UiEvent::Choice(i)) => display.decimals = i,
-                (ui::MENU, UiEvent::Menu(id)) => {
-                    self.menu_chosen(event_loop, id, &mut display);
-                }
+                (ui::MENU, UiEvent::Menu(id)) => self.menu_chosen(event_loop, id),
                 (ui::IMPORT, UiEvent::FileChosen) => {
                     if let Some(file) = self.ui.take_chosen_file() {
                         self.files.import(file);
@@ -738,7 +733,7 @@ impl App {
         }
     }
 
-    fn menu_chosen(&mut self, event_loop: &ActiveEventLoop, id: u16, display: &mut Display) {
+    fn menu_chosen(&mut self, event_loop: &ActiveEventLoop, id: u16) {
         let action = match id {
             ui::menu::FRAME_ALL => Action::FrameAll,
             ui::menu::ORTHOGRAPHIC => Action::ToggleOrthographic,
@@ -759,10 +754,6 @@ impl App {
             ui::menu::OPEN => Action::Open,
             ui::menu::SAVE => Action::Save,
             ui::menu::SAVE_AS => Action::SaveAs,
-            ui::menu::DIMENSIONS => {
-                display.dimensions = !display.dimensions;
-                return;
-            }
             ui::menu::SAVE_CHANGES => Action::Save,
             ui::menu::DISCARD_CHANGES => {
                 if let Some(then) = self.proceed.take() {
@@ -2030,7 +2021,6 @@ impl App {
             let entries = ui::context_menu(
                 &self.doc,
                 &self.selection,
-                &self.display,
                 &self.camera,
                 panel,
             );

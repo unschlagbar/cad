@@ -2,10 +2,9 @@
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
-    pub dimensions: bool,
     pub gizmo: bool,
     pub unit: Unit,
-    /// Decimals of the dimension labels.
+    /// Decimals of the values shown.
     pub decimals: usize,
     /// View changes (presets, framing) animate.
     pub animate: bool,
@@ -14,7 +13,6 @@ pub struct Display {
 impl Default for Display {
     fn default() -> Self {
         Self {
-            dimensions: true,
             gizmo: true,
             unit: Unit::Mm,
             decimals: 2,
