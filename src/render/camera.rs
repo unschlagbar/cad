@@ -184,6 +184,17 @@ impl OrbitCamera {
         };
     }
 
+    /// Looks at a plane from its front, along `-normal`, its direction
+    /// `right` running to the right; Z stays up, so only a plane facing up
+    /// or down turns to `right`, and one facing sideways shows it level.
+    pub fn face(&mut self, normal: Vec3, right: Vec3) {
+        self.pitch = normal.z.clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH);
+        self.yaw = match normal.z.abs() >= MAX_PITCH.sin() {
+            true => (-right.x).atan2(right.y),
+            false => normal.y.atan2(normal.x),
+        };
+    }
+
     /// Dragging right turns the model right, dragging down tilts it towards the
     /// viewer: the camera moves the opposite way, around `pivot`, which stays
     /// where it is on screen.

@@ -14,6 +14,7 @@ pub(crate) mod pick;
 mod pipeline;
 mod present;
 mod scene_pass;
+mod sketch;
 mod ui_pass;
 
 pub use bodies::{Highlights, SceneChanges};
@@ -53,6 +54,8 @@ use annotations::Annotations;
 pub use annotations::ToolGuide;
 use bodies::{Bodies, Part, ScenePush};
 use gizmo::Gizmo;
+pub use sketch::EditedSketch;
+use sketch::SketchOverlay;
 pub use gizmo::Handle;
 use gpu_time::GpuTimer;
 use pick::Picker;
@@ -104,6 +107,7 @@ pub struct Renderer {
     pick_answer: Option<Option<Hit>>,
     annotations: Annotations,
     gizmo: Gizmo,
+    sketches: SketchOverlay,
 }
 
 /// The GPU device or the window's surface is gone: a driver reset, or a GPU
@@ -137,6 +141,8 @@ pub struct Scene<'a> {
     /// The body selected last, which the dimensions follow.
     pub active: Option<BodyId>,
     pub tool_guide: Option<ToolGuide<'a>>,
+    /// The sketch being edited.
+    pub sketch: Option<EditedSketch<'a>>,
 }
 
 /// What lies under the cursor.
@@ -316,6 +322,7 @@ impl Renderer {
             pick_answer: None,
             annotations: Annotations::new(),
             gizmo: Gizmo::default(),
+            sketches: SketchOverlay::default(),
         };
         this.rebuild().expect("the GPU was lost while starting");
         this
@@ -487,6 +494,8 @@ impl Renderer {
                 let mut overlay = ui.overlay(&mut self.resources, viewport);
                 self.annotations
                     .draw(&mut overlay, camera, viewport, doc, scene.active, display);
+                let edited = scene.sketch.as_ref();
+                (self.sketches).draw(&mut overlay, camera, viewport, doc, edited, ui.scale_factor);
                 let gizmo = scene.gizmo.filter(|_| display.gizmo);
                 self.gizmo
                     .draw(&mut overlay, gizmo, camera, viewport, ui.scale_factor);

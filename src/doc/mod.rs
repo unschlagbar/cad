@@ -25,7 +25,7 @@ use std::sync::Arc;
 use evaluate::{Cache, Evaluation};
 pub use crate::kernel::boolean::Op;
 use crate::kernel::import::Report;
-use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape};
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
 use crate::math::{Transform, Vec3, bounding_sphere};
 
 /// Names a body: a top body, or one a boolean used up, by the feature that
@@ -226,7 +226,6 @@ impl Document {
     }
 
     /// Where a sketch lies, as evaluated.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sketch mode (M3 step 5) draws on it"))]
     pub fn frame(&self, sketch: FeatureId) -> Option<Transform> {
         self.evaluation.frames.get(&sketch).copied()
     }
@@ -473,7 +472,6 @@ impl Document {
     }
 
     /// The stable name of face `face` of body `id`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sketch mode (M3 step 5) puts sketches on faces"))]
     pub fn face_ref(&self, id: BodyId, face: u32) -> Option<FaceRef> {
         let (solid, index) = self.face_source(id, face)?;
         let &(feature, k) = self.evaluation.solids.get(&solid)?;
@@ -482,6 +480,21 @@ impl Document {
             _ => FaceKey::Index(index),
         };
         Some(FaceRef { feature, solid: k, face: key })
+    }
+
+    /// The frame a sketch on face `face` of top body `id` takes, `None` for
+    /// a face that is not flat: by the rule the evaluation places sketches
+    /// on faces with, Z the face's outward normal.
+    pub fn face_frame(&self, id: BodyId, face: u32) -> Option<Transform> {
+        let (solid_id, index) = self.face_source(id, face)?;
+        let solid = self.solid(solid_id)?;
+        let mesh = solid.source.mesh(self.tolerance);
+        let found = mesh.faces.get(index as usize)?;
+        let Surface::Plane { origin, normal } = found.surface.placed(&solid.transform) else {
+            return None;
+        };
+        let outward = found.reversed != self.subtracted(id, solid_id);
+        Some(evaluate::plane_frame(origin, if outward { -normal } else { normal }))
     }
 
     /// Applies `command` without recording it: a live preview, followed by

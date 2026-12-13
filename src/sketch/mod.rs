@@ -3,8 +3,11 @@
 //! are millimetres in the sketch's own axes; the origin is a fixed point.
 //! Ids are never given out twice, so references to them survive edits.
 
+mod draw;
 mod dual;
 mod solver;
+
+pub use draw::Anchor;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;

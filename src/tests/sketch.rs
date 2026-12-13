@@ -1,7 +1,7 @@
 use std::f64::consts::FRAC_PI_6;
 
 use super::region::area;
-use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Refused, Sketch};
+use crate::sketch::{Anchor, Constraint, ConstraintId, Entity, EntityId, Refused, Sketch};
 
 fn close(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < 1e-7 && (a[1] - b[1]).abs() < 1e-7
@@ -267,4 +267,83 @@ fn an_arc_closes_a_profile() {
     let profiles = sketch.profiles();
     assert_eq!(profiles.len(), 1);
     assert!((area(&profiles[0]) - 2.0 * std::f64::consts::PI).abs() < 1e-9);
+}
+
+fn has(sketch: &Sketch, constraint: &Constraint) -> bool {
+    sketch.constraints().any(|(_, c)| c == constraint)
+}
+
+#[test]
+fn a_nearly_level_line_is_drawn_level() {
+    let mut sketch = Sketch::new();
+    let (line, end) = sketch.draw_line(Anchor::Free([1.0, 1.0]), Anchor::Free([5.0, 1.1])).unwrap();
+    assert!(has(&sketch, &Constraint::Horizontal(line)));
+    let Some(Entity::Line { start, .. }) = sketch.entity(line).cloned() else { panic!() };
+    assert!((sketch.point(start).unwrap()[1] - sketch.point(end).unwrap()[1]).abs() < 1e-9);
+    let (upright, _) = sketch.draw_line(Anchor::Point(end), Anchor::Free([5.1, 4.0])).unwrap();
+    assert!(has(&sketch, &Constraint::Vertical(upright)));
+    let (slanted, _) = sketch.draw_line(Anchor::Free([0.0, 0.0]), Anchor::Free([3.0, 2.0])).unwrap();
+    assert!(!sketch.constraints().any(|(_, c)| c.entities() == [slanted]));
+}
+
+#[test]
+fn a_point_drawn_near_another_snaps_onto_it() {
+    let mut sketch = Sketch::new();
+    let (line, end) = sketch.draw_line(Anchor::Free([1.0, 2.0]), Anchor::Free([4.0, 5.0])).unwrap();
+    assert_eq!(sketch.anchor([4.05, 4.98], 0.1, &[]), Anchor::Point(end));
+    // Near the line but no point: on the line, where it is nearest.
+    let Anchor::On { curve, at } = sketch.anchor([2.6, 3.4], 0.2, &[]) else { panic!() };
+    assert_eq!(curve, line);
+    assert!((at[0] - 2.5).abs() < 1e-9 && (at[1] - 3.5).abs() < 1e-9);
+    assert_eq!(sketch.anchor([9.0, 9.0], 0.2, &[]), Anchor::Free([9.0, 9.0]));
+    assert_eq!(sketch.anchor([0.01, 0.0], 0.1, &[]), Anchor::Point(Sketch::ORIGIN));
+}
+
+#[test]
+fn a_point_drawn_on_a_curve_stays_on_it() {
+    let mut sketch = Sketch::new();
+    let circle = sketch.draw_circle(Anchor::Point(Sketch::ORIGIN), 2.0).unwrap();
+    let on = sketch.anchor([2.1, 0.1], 0.3, &[]);
+    let (_, end) = sketch.draw_line(on, Anchor::Free([5.0, 3.0])).unwrap();
+    let Some(Entity::Line { start, .. }) = sketch.entities().find(|(_, e)| matches!(e, Entity::Line { .. })).map(|(_, e)| e.clone())
+    else {
+        panic!()
+    };
+    assert!(has(&sketch, &Constraint::PointOnCurve(start, circle)));
+    assert!(sketch.drag(end, [5.0, -3.0]));
+    let p = sketch.point(start).unwrap();
+    assert!((p[0].hypot(p[1]) - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_rectangle_is_four_level_and_upright_sides_around_one_region() {
+    let mut sketch = Sketch::new();
+    let sides = sketch.draw_rectangle(Anchor::Point(Sketch::ORIGIN), Anchor::Free([4.0, 3.0])).unwrap();
+    assert!(has(&sketch, &Constraint::Horizontal(sides[0])));
+    assert!(has(&sketch, &Constraint::Vertical(sides[1])));
+    assert!(has(&sketch, &Constraint::Horizontal(sides[2])));
+    assert!(has(&sketch, &Constraint::Vertical(sides[3])));
+    let profiles = sketch.profiles();
+    assert_eq!(profiles.len(), 1);
+    assert!((area(&profiles[0]) - 12.0).abs() < 1e-9);
+    // Two free parameters left: the far corner.
+    assert_eq!(sketch.freedom().free, 2);
+    let before = sketch.clone();
+    assert_eq!(sketch.draw_rectangle(Anchor::Free([1.0, 1.0]), Anchor::Free([1.0, 5.0])), None);
+    assert_eq!(sketch, before);
+}
+
+#[test]
+fn an_arc_ends_in_the_direction_drawn() {
+    let mut sketch = Sketch::new();
+    let (_, end) = sketch.draw_line(Anchor::Free([0.0, 3.0]), Anchor::Free([0.0, 6.0])).unwrap();
+    let arc = sketch.draw_arc(Anchor::Point(Sketch::ORIGIN), Anchor::Free([2.0, 0.0]), Anchor::Free([0.0, 5.0])).unwrap();
+    let Some(&Entity::Arc { end: arc_end, .. }) = sketch.entity(arc) else { panic!() };
+    assert_eq!(sketch.point(arc_end), Some([0.0, 2.0]));
+    // Ending on a point joins it, which the solver then holds on the circle.
+    let joined = sketch.draw_arc(Anchor::Point(Sketch::ORIGIN), Anchor::Free([-3.0, 0.0]), Anchor::Point(end)).unwrap();
+    let Some(&Entity::Arc { end: joined_end, .. }) = sketch.entity(joined) else { panic!() };
+    assert!(has(&sketch, &Constraint::Coincident(joined_end, end)));
+    let p = sketch.point(end).unwrap();
+    assert!((p[0].hypot(p[1]) - sketch.radius(joined).unwrap()).abs() < 1e-9);
 }

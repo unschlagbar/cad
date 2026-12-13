@@ -5,7 +5,7 @@
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use super::transform::Tool;
+use super::{sketching::SketchTool, transform::Tool};
 use crate::{
     doc::{Op, PickMode},
     render::ViewPreset,
@@ -24,6 +24,8 @@ pub enum Context {
     /// While `G`, `R` or `S` runs. Digits are typed into its value before
     /// any shortcut sees them.
     Transform,
+    /// While a sketch is edited and no modal runs; it replaces `Scene`.
+    Sketch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +75,13 @@ pub enum Action {
         plane: bool,
     },
     ConfirmModal,
+    /// Enters a sketch on the selected flat face (else the XY plane), or
+    /// leaves the one being edited.
+    ToggleSketch,
+    /// Starts a drawing tool, or ends it if it runs.
+    SketchTool(SketchTool),
+    /// Ends the running curve, the tool, the selection, else the sketch.
+    SketchBack,
 }
 
 /// The keys that constrain a transform to X, Y and Z.
@@ -242,6 +251,21 @@ impl Default for Shortcuts {
         }
         for key in [KeyCode::Enter, KeyCode::NumpadEnter] {
             shortcuts.bind(Context::Transform, Chord::plain(key), Action::ConfirmModal);
+        }
+        for context in [Context::Scene, Context::Sketch] {
+            shortcuts.bind(context, Chord::plain(KeyCode::Tab), Action::ToggleSketch);
+        }
+        let sketch = [
+            (KeyCode::KeyL, Action::SketchTool(SketchTool::Line)),
+            (KeyCode::KeyC, Action::SketchTool(SketchTool::Circle)),
+            (KeyCode::KeyA, Action::SketchTool(SketchTool::Arc)),
+            (KeyCode::KeyR, Action::SketchTool(SketchTool::Rectangle)),
+            (KeyCode::Escape, Action::SketchBack),
+            (KeyCode::KeyX, Action::DeleteSelected),
+            (KeyCode::Delete, Action::DeleteSelected),
+        ];
+        for (key, action) in sketch {
+            shortcuts.bind(Context::Sketch, Chord::plain(key), action);
         }
         for context in [Context::Camera, Context::BoxSelect, Context::Transform] {
             shortcuts.bind(context, Chord::plain(KeyCode::Escape), Action::CancelModal);

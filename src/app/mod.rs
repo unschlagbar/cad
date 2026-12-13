@@ -15,6 +15,7 @@ mod modal;
 pub(crate) mod properties;
 mod redraw;
 pub(crate) mod shortcuts;
+pub(crate) mod sketching;
 mod status;
 pub(crate) mod transform;
 
@@ -140,6 +141,8 @@ pub struct App {
     pending_click: Option<Click>,
     /// The Hole tool waits for a click on a face: the hover sees faces only.
     placing_hole: bool,
+    /// The sketch being edited; the viewport's pointer and keys go to it.
+    sketching: Option<sketching::SketchMode>,
     /// A view change on its way: from, to, and when it started.
     view_animation: Option<(OrbitCamera, OrbitCamera, Instant)>,
     /// Where the gizmo stands: the selection's centre; none without a selection.
@@ -198,6 +201,8 @@ impl App {
                 .unwrap_or_else(|| panic!("no {FONT_NAME:?} or {ICON_FONT:?} in the atlas")),
             ui::theme(),
         );
+        // Tab enters and leaves a sketch; it moves the focus only inside the UI.
+        ui.tab_enters_focus = false;
         let doc = Document::default();
         let display = Display::default();
         ui::build(&mut ui, &doc, &display);
@@ -243,6 +248,7 @@ impl App {
             picking: false,
             pending_click: None,
             placing_hole: false,
+            sketching: None,
             computing_from: None,
             view_animation: None,
             gizmo_at: None,
@@ -285,7 +291,7 @@ impl App {
                 };
                 (None, Some(guide))
             }
-            _ => (self.gizmo_at, None),
+            _ => (self.gizmo_at.filter(|_| self.sketching.is_none()), None),
         };
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -323,6 +329,7 @@ impl App {
             gizmo,
             active,
             tool_guide,
+            sketch: self.sketching.as_ref().map(sketching::SketchMode::edited),
         };
         let timing = match renderer.draw_frame(&mut self.ui, &scene) {
             Ok(Some(timing)) => timing,
@@ -415,6 +422,9 @@ impl App {
     /// the gizmo first, then the model under it, whose answer comes later
     /// (`apply_pick`).
     fn hover_viewport(&mut self, cursor: Option<PhysicalPosition<f64>>) {
+        if self.sketching.is_some() {
+            return self.sketch_hover(cursor);
+        }
         let mode = self.pick_mode();
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -1102,6 +1112,11 @@ impl App {
     /// went drops out of the selection.
     fn document_changed(&mut self, before: Mark) {
         self.notice = None;
+        if let Some(mode) = &mut self.sketching
+            && !mode.refresh(&self.doc)
+        {
+            self.leave_sketch();
+        }
         ui::show_history(&mut self.ui, &self.doc);
         self.update_derived(before);
         if self.selection.retain(&self.doc, &self.derived) {
@@ -1207,6 +1222,7 @@ impl App {
         };
         let contexts = match &self.modal {
             Some(modal) => modal.contexts(),
+            None if self.sketching.is_some() => &[Context::Sketch, Context::Global],
             None => &[Context::Scene, Context::Global],
         };
         // A transform reads Ctrl and Shift as held keys, snap and fine
@@ -1344,6 +1360,7 @@ impl App {
                 self.hover_viewport(None);
                 self.modal = Some(Modal::BoxSelect { start: None });
             }
+            Action::DeleteSelected if self.sketching.is_some() => self.sketch_delete(),
             Action::DeleteSelected => {
                 let bodies = self.selection.bodies();
                 if !bodies.is_empty() {
@@ -1373,6 +1390,9 @@ impl App {
             }
             Action::ConfirmModal => self.end_modal(event_loop, false),
             Action::Duplicate => self.duplicate(event_loop),
+            Action::ToggleSketch => self.toggle_sketch(),
+            Action::SketchTool(tool) => self.sketch_tool(tool),
+            Action::SketchBack => self.sketch_back(),
         }
     }
 
@@ -1817,6 +1837,7 @@ impl ApplicationHandler<AppEvent> for App {
             &mut self.ui,
             self.modal.as_ref(),
             self.placing_hole,
+            self.sketching.as_ref(),
             handle,
             hover,
             &self.selection,
@@ -1902,6 +1923,7 @@ impl App {
             }
             WindowEvent::Focused(false) => {
                 self.end_modal(event_loop, true);
+                self.cancel_sketch_drag();
                 self.ui.cancel_capture();
             }
             WindowEvent::DroppedFile(path) if project::is_project(path) => {
@@ -1950,12 +1972,21 @@ impl App {
             && self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS)
         {
             match self.renderer.as_ref().and_then(Renderer::gizmo_hovered) {
+                _ if self.sketching.is_some() => self.sketch_press(self.modifiers.shift_key()),
                 Some(handle) => self.start_transform(event_loop, Tool::Move, Some(handle)),
                 None => self.click(Click {
                     toggle: self.modifiers.shift_key(),
                     chain: self.modifiers.alt_key(),
                 }),
             }
+        }
+        if let WindowEvent::MouseInput {
+            state: ElementState::Released,
+            button: MouseButton::Left,
+            ..
+        } = event
+        {
+            self.sketch_release();
         }
         if let WindowEvent::MouseWheel { delta, .. } = event
             && !used

@@ -1,0 +1,95 @@
+use crate::app::sketching::{SketchMode, SketchTool};
+use crate::doc::{Document, FeatureKind, SketchPlane};
+use crate::math::Transform;
+use crate::sketch::{Constraint, Entity, Sketch};
+
+const REACH: f64 = 0.2;
+
+fn new_sketch(doc: &Document) -> SketchMode {
+    SketchMode::new(doc, None, SketchPlane::Placed(Transform::IDENTITY), Transform::IDENTITY)
+}
+
+/// Moves the cursor to `at` and clicks; commits what the click finished.
+fn click(doc: &mut Document, mode: &mut SketchMode, at: [f64; 2]) -> bool {
+    mode.hover(Some(at), REACH);
+    let Some(sketch) = mode.click(false) else { return false };
+    let command = mode.command(doc, sketch);
+    assert!(doc.commit(command));
+    assert!(mode.refresh(doc));
+    true
+}
+
+fn sketch_of(doc: &Document, mode: &SketchMode) -> Sketch {
+    match &doc.feature(mode.feature.unwrap()).unwrap().kind {
+        FeatureKind::Sketch(feature) => feature.sketch.clone(),
+        _ => panic!("not a sketch"),
+    }
+}
+
+fn lines(sketch: &Sketch) -> usize {
+    sketch.entities().filter(|(_, e)| matches!(e, Entity::Line { .. })).count()
+}
+
+#[test]
+fn a_new_sketch_becomes_a_feature_with_its_first_curve() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Line));
+    assert!(!click(&mut doc, &mut mode, [1.0, 1.0]));
+    assert_eq!(doc.features().len(), 1);
+    // The line to the cursor shows before the second click.
+    mode.hover(Some([5.0, 1.05]), REACH);
+    assert_eq!(lines(mode.shown()), 1);
+    assert!(click(&mut doc, &mut mode, [5.0, 1.05]));
+    assert_eq!(doc.features().len(), 2);
+    assert_eq!(doc.history().last().map(|(c, _)| c.to_string()).as_deref(), Some("Sketch"));
+    // Chained: the next line starts at the last end and comes out upright.
+    assert!(click(&mut doc, &mut mode, [5.02, 4.0]));
+    let sketch = sketch_of(&doc, &mode);
+    assert_eq!(lines(&sketch), 2);
+    assert_eq!(sketch.constraints().filter(|(_, c)| matches!(c, Constraint::Horizontal(_) | Constraint::Vertical(_))).count(), 2);
+    // Esc ends the curve, the tool, then the sketch.
+    assert!(mode.back());
+    assert!(mode.back());
+    assert!(!mode.back());
+}
+
+#[test]
+fn a_rectangle_snapped_to_the_origin_is_one_step() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Rectangle));
+    click(&mut doc, &mut mode, [0.05, -0.05]);
+    assert!(click(&mut doc, &mut mode, [4.0, 3.0]));
+    let sketch = sketch_of(&doc, &mode);
+    assert_eq!(lines(&sketch), 4);
+    assert_eq!(sketch.profiles().len(), 1);
+    // Snapped to the origin: only the far corner is free.
+    assert_eq!(sketch.freedom().free, 2);
+    assert!(doc.undo());
+    assert!(!mode.refresh(&doc), "undone past its first curve, the sketch is gone");
+}
+
+#[test]
+fn a_dragged_point_moves_and_a_selected_line_is_deleted() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(SketchTool::Line));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    click(&mut doc, &mut mode, [4.0, 3.0]);
+    mode.set_tool(None);
+    mode.hover(Some([4.0, 3.0]), REACH);
+    assert!(mode.start_drag());
+    let moved = mode.drag_to([6.0, 2.0]).unwrap();
+    let command = mode.command(&mut doc, moved);
+    doc.commit(command);
+    mode.end_drag(&doc);
+    let sketch = sketch_of(&doc, &mode);
+    assert!(sketch.entities().any(|(_, e)| *e == Entity::Point { at: [6.0, 2.0] }));
+    // A click on the line selects it; deleting takes its points too.
+    mode.hover(Some([3.5, 1.5]), REACH);
+    mode.click(false);
+    assert_eq!(mode.selected.len(), 1);
+    let removed = mode.removing_selected().unwrap();
+    assert_eq!(removed.entities().count(), 1, "only the origin is left");
+}

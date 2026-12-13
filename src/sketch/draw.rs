@@ -1,0 +1,203 @@
+//! Drawing into a sketch as the sketch tools do: positions snapped to the
+//! points and curves near them, and the constraints a drawing implies
+//! (a shared point, a point on a curve, a line nearly level or upright made
+//! so) added with the geometry. Each operation changes the sketch whole or
+//! not at all.
+
+use super::{Constraint, Entity, EntityId, Sketch};
+
+/// How far from level or upright a drawn line is made so, in radians.
+pub const INFER_ANGLE: f64 = 0.05;
+
+/// Where a drawn point goes: an existing point, a place on a curve, or a
+/// free place, in sketch coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    Point(EntityId),
+    On { curve: EntityId, at: [f64; 2] },
+    Free([f64; 2]),
+}
+
+impl Sketch {
+    /// The entity nearest `at` within `reach`: a point before any curve,
+    /// skipping `skip`.
+    pub fn nearest(&self, at: [f64; 2], reach: f64, skip: &[EntityId]) -> Option<EntityId> {
+        let within = |points: bool| {
+            (self.entities.iter())
+                .filter(|(id, e)| matches!(e, Entity::Point { .. }) == points && !skip.contains(id))
+                .filter_map(|(&id, _)| Some((id, self.distance_to(id, at)?)))
+                .filter(|&(_, d)| d <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| id)
+        };
+        within(true).or_else(|| within(false))
+    }
+
+    /// Where a point drawn at `at` goes: onto the nearest point or curve
+    /// within `reach` (not those in `skip`), else where it is.
+    pub fn anchor(&self, at: [f64; 2], reach: f64, skip: &[EntityId]) -> Anchor {
+        match self.nearest(at, reach, skip) {
+            Some(id) if self.point(id).is_some() => Anchor::Point(id),
+            Some(curve) => Anchor::On { curve, at: self.closest_on(curve, at).unwrap_or(at) },
+            None => Anchor::Free(at),
+        }
+    }
+
+    /// An anchor's position.
+    pub fn anchor_at(&self, anchor: Anchor) -> Option<[f64; 2]> {
+        match anchor {
+            Anchor::Point(id) => self.point(id),
+            Anchor::On { at, .. } | Anchor::Free(at) => Some(at),
+        }
+    }
+
+    /// A line from `from` to `to`, made level or upright when it nearly is.
+    /// Returns the line and its end point.
+    pub fn draw_line(&mut self, from: Anchor, to: Anchor) -> Option<(EntityId, EntityId)> {
+        self.drawing(|s| {
+            let (a, b) = (s.anchored(from)?, s.anchored(to)?);
+            let line = s.add_line(a, b)?;
+            let (p, q) = (s.point(a)?, s.point(b)?);
+            let (dx, dy) = ((q[0] - p[0]).abs(), (q[1] - p[1]).abs());
+            if dy <= dx * INFER_ANGLE.tan() {
+                let _ = s.constrain(Constraint::Horizontal(line));
+            } else if dx <= dy * INFER_ANGLE.tan() {
+                let _ = s.constrain(Constraint::Vertical(line));
+            }
+            Some((line, b))
+        })
+    }
+
+    pub fn draw_circle(&mut self, center: Anchor, radius: f64) -> Option<EntityId> {
+        self.drawing(|s| {
+            let c = s.anchored(center)?;
+            s.add_circle(c, radius)
+        })
+    }
+
+    /// An arc around `center` from `start` counter-clockwise to the
+    /// direction of `end`.
+    pub fn draw_arc(&mut self, center: Anchor, start: Anchor, end: Anchor) -> Option<EntityId> {
+        self.drawing(|s| {
+            let (c, a) = (s.anchored(center)?, s.anchored(start)?);
+            // A new end point, so the arc moves no point it does not own onto its circle.
+            let b = s.add_point(s.anchor_at(end)?);
+            let arc = s.add_arc(c, a, b)?;
+            match end {
+                Anchor::Point(p) => {
+                    let _ = s.constrain(Constraint::Coincident(b, p));
+                }
+                Anchor::On { curve, .. } => s.on_curve(b, curve),
+                Anchor::Free(_) => {}
+            }
+            Some(arc)
+        })
+    }
+
+    /// A rectangle with level and upright sides between opposite corners.
+    /// Returns its sides, bottom, right, top, left as drawn from `a`.
+    pub fn draw_rectangle(&mut self, a: Anchor, c: Anchor) -> Option<[EntityId; 4]> {
+        self.drawing(|s| {
+            let (p, q) = (s.anchor_at(a)?, s.anchor_at(c)?);
+            if p[0] == q[0] || p[1] == q[1] {
+                return None;
+            }
+            let first = s.anchored(a)?;
+            let second = s.add_point([q[0], p[1]]);
+            let third = s.anchored(c)?;
+            let fourth = s.add_point([p[0], q[1]]);
+            let corners = [first, second, third, fourth];
+            let sides = [0, 1, 2, 3].map(|i| s.add_line(corners[i], corners[(i + 1) % 4]));
+            let sides = [sides[0]?, sides[1]?, sides[2]?, sides[3]?];
+            for (i, &side) in sides.iter().enumerate() {
+                let level = match i % 2 {
+                    0 => Constraint::Horizontal(side),
+                    _ => Constraint::Vertical(side),
+                };
+                let _ = s.constrain(level);
+            }
+            Some(sides)
+        })
+    }
+
+    /// Runs `draw` on a copy and keeps it only when it succeeds.
+    fn drawing<T>(&mut self, draw: impl FnOnce(&mut Sketch) -> Option<T>) -> Option<T> {
+        let mut next = self.clone();
+        let made = draw(&mut next)?;
+        *self = next;
+        Some(made)
+    }
+
+    /// The point of an anchor: the existing one, or a new one, held on its curve.
+    fn anchored(&mut self, anchor: Anchor) -> Option<EntityId> {
+        match anchor {
+            Anchor::Point(id) => self.point(id).map(|_| id),
+            Anchor::On { curve, at } => {
+                let point = self.add_point(at);
+                self.on_curve(point, curve);
+                Some(point)
+            }
+            Anchor::Free(at) => Some(self.add_point(at)),
+        }
+    }
+
+    fn on_curve(&mut self, point: EntityId, curve: EntityId) {
+        let on = match self.entities.get(&curve) {
+            Some(Entity::Line { .. }) => Constraint::PointOnLine(point, curve),
+            _ => Constraint::PointOnCurve(point, curve),
+        };
+        let _ = self.constrain(on);
+    }
+
+    /// How far `at` is from an entity: from a point, a line segment, a
+    /// circle or an arc.
+    pub fn distance_to(&self, id: EntityId, at: [f64; 2]) -> Option<f64> {
+        let near = match self.entities.get(&id)? {
+            Entity::Point { at: p } => *p,
+            _ => self.closest_on(id, at)?,
+        };
+        Some((near[0] - at[0]).hypot(near[1] - at[1]))
+    }
+
+    /// The point of a curve nearest `at`.
+    fn closest_on(&self, id: EntityId, at: [f64; 2]) -> Option<[f64; 2]> {
+        match *self.entities.get(&id)? {
+            Entity::Point { at } => Some(at),
+            Entity::Line { start, end } => {
+                let (a, b) = (self.point(start)?, self.point(end)?);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let length2 = d[0] * d[0] + d[1] * d[1];
+                let t = match length2 > 0.0 {
+                    true => (((at[0] - a[0]) * d[0] + (at[1] - a[1]) * d[1]) / length2).clamp(0.0, 1.0),
+                    false => 0.0,
+                };
+                Some([a[0] + d[0] * t, a[1] + d[1] * t])
+            }
+            Entity::Circle { center, radius } => Some(toward(self.point(center)?, at, radius)),
+            Entity::Arc { center, start, end } => {
+                let (c, s, e) = (self.point(center)?, self.point(start)?, self.point(end)?);
+                let r = self.radius(id)?;
+                let angle = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+                let sweep = (angle(e) - angle(s)).rem_euclid(std::f64::consts::TAU);
+                let along = (angle(at) - angle(s)).rem_euclid(std::f64::consts::TAU);
+                let on = toward(c, at, r);
+                let ends = [s, toward(c, e, r)];
+                let nearer = |p: &[f64; 2]| (p[0] - at[0]).hypot(p[1] - at[1]);
+                Some(match along <= sweep {
+                    true => on,
+                    false => *ends.iter().min_by(|a, b| nearer(a).total_cmp(&nearer(b)))?,
+                })
+            }
+        }
+    }
+}
+
+/// The point at `radius` from `center` toward `at`.
+fn toward(center: [f64; 2], at: [f64; 2], radius: f64) -> [f64; 2] {
+    let (dx, dy) = (at[0] - center[0], at[1] - center[1]);
+    let length = dx.hypot(dy);
+    match length > 0.0 {
+        true => [center[0] + dx * radius / length, center[1] + dy * radius / length],
+        false => [center[0] + radius, center[1]],
+    }
+}

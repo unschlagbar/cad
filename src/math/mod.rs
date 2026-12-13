@@ -6,8 +6,6 @@
 pub mod expansion;
 #[cfg_attr(not(test), expect(dead_code))]
 pub mod interval;
-// The sketch solver is its first caller outside the tests.
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod linear;
 pub mod predicates;
 

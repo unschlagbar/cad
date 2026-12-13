@@ -10,6 +10,7 @@ use iron_oxide::ui::Ui;
 
 use super::{
     modal::{CameraDrag, Modal},
+    sketching::SketchMode,
     transform::{TransformTool, axis_name},
 };
 use crate::{
@@ -49,6 +50,7 @@ impl StatusLine {
         ui: &mut Ui,
         modal: Option<&Modal>,
         placing_hole: bool,
+        sketching: Option<&SketchMode>,
         handle: Option<Handle>,
         hover: Option<Hovered>,
         selection: &Selection,
@@ -85,6 +87,7 @@ impl StatusLine {
                 t,
                 "Box select{SEPARATOR}Drag a box{SEPARATOR}Shift deselect{SEPARATOR}Esc cancel"
             ),
+            None if let Some(mode) = sketching => mode.write_status(t, SEPARATOR),
             None if placing_hole => {
                 let _ = write!(t, "Hole{SEPARATOR}");
                 match hover {

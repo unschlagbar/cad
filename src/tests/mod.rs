@@ -29,6 +29,7 @@ mod soup;
 mod sweep;
 mod shortcuts;
 mod sketch;
+mod sketching;
 mod transform;
 
 use iron_oxide::rand::hash;

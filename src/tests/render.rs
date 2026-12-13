@@ -167,3 +167,27 @@ fn blend_runs_from_start_to_end_the_short_way() {
     assert!(from.blend(&to, 0.5).yaw > 3.0);
     assert!((from.blend(&to, 0.5).distance - from.distance * 2.0).abs() < 1e-9);
 }
+
+#[test]
+fn facing_a_plane_looks_along_its_normal_with_its_right_to_the_right() {
+    let mut camera = OrbitCamera::default();
+    let viewport = Rect2D { offset: Offset2D { x: 0, y: 0 }, extent: Extent2D { width: 800, height: 600 } };
+    let right_of = |camera: &OrbitCamera, direction: Vec3| {
+        let a = camera.project(viewport, camera.target).unwrap();
+        let b = camera.project(viewport, camera.target + direction).unwrap();
+        b - a
+    };
+    // Up: the plane's X to the right.
+    camera.face(Vec3::Z, Vec3::X);
+    assert!(camera.forward().dot(-Vec3::Z) > 0.9999);
+    let moved = right_of(&camera, Vec3::X);
+    assert!(moved.x > 0.0 && moved.y.abs() < moved.x * 1e-3);
+    // A plane on its side, turned: seen straight on, level.
+    let normal = Vec3::new(1.0, 1.0, 0.0).normalize();
+    camera.face(normal, Vec3::new(-1.0, 1.0, 0.0).normalize());
+    assert!((camera.forward() + normal).length() < 1e-12);
+    // Down: Y to the right where asked.
+    camera.face(-Vec3::Z, Vec3::Y);
+    let moved = right_of(&camera, Vec3::Y);
+    assert!(moved.x > 0.0 && moved.y.abs() < moved.x * 1e-3);
+}
