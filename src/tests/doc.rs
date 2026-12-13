@@ -663,3 +663,53 @@ fn a_sketch_on_the_model_follows_its_edges_and_corners() {
     doc.undo();
     assert!(close(doc.sketch(feature.id).unwrap().point(on), [5.0, 2.0]));
 }
+
+#[test]
+fn a_sketch_that_cannot_follow_the_model_keeps_its_points_and_shows_what_breaks() {
+    use crate::doc::ModelRef;
+    use crate::sketch::{Constraint, Reference};
+
+    let mut doc = Document::empty();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
+    add(&mut doc, vec![block.clone()]);
+    let body = block.id.body();
+    let ((top_index, top), (_, side)) = (box_face(&doc, body, "box +Z"), box_face(&doc, body, "box +X"));
+    let frame = doc.face_frame(body, top_index).unwrap();
+    let edge = doc.place_reference(&ModelRef::Section(side), frame, Reference::Line([0.0, 0.0], [0.0, 1.0])).unwrap();
+    let mut sketch = Sketch::new();
+    let edge = sketch.add_reference(edge);
+    let p = sketch.add_point([5.0, 1.0]);
+    sketch.constrain(Constraint::PointOnLine(p, edge)).unwrap();
+    let reach = sketch.constrain(Constraint::Distance { a: Sketch::ORIGIN, b: p, value: 6.0 }).unwrap();
+    let before = sketch.point(p).unwrap();
+    let references = [(edge, ModelRef::Section(side))].into();
+    let plane = SketchPlane::OnFace { face: top, fallback: frame };
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references }));
+    add(&mut doc, vec![feature.clone()]);
+    assert!(doc.errors().is_empty());
+
+    // The edge moves out of the point's reach.
+    let wider = Solid { source: Source::Shape(Shape::Box { size: Vec3::new(20.0, 10.0, 10.0) }), ..solid_of(&block) };
+    doc.commit(Command::SetFeatures(vec![Feature { id: block.id, kind: FeatureKind::Solid(wider) }]));
+    assert_eq!(doc.errors(), [(feature.id, FeatureError::Unsolved)]);
+    let evaluated = doc.sketch(feature.id).unwrap();
+    assert_eq!(evaluated.point(p), Some(before), "the point stays");
+    let Some(Reference::Line(a, _)) = evaluated.reference(edge) else { panic!() };
+    assert!((a[0] - 10.0).abs() < 1e-9, "the edge is where the model is: {a:?}");
+    // Either the point leaves the edge or it leaves the distance: both say so.
+    let broken = evaluated.unsatisfied();
+    assert!(!broken.is_empty() && broken.iter().all(|&c| c == reach || matches!(evaluated.constraint(c), Some(Constraint::PointOnLine(..)))), "{broken:?}");
+}
+
+#[test]
+fn the_origin_planes_face_up_front_and_right_with_their_y_up() {
+    let [top, front, right] = crate::doc::origin_planes();
+    let axes = |frame: Transform| [Vec3::X, Vec3::Y, Vec3::Z].map(|v| frame.rotation.rotate(v));
+    let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-12;
+    let [x, y, z] = axes(top);
+    assert!(close(x, Vec3::X) && close(y, Vec3::Y) && close(z, Vec3::Z));
+    let [x, y, z] = axes(front);
+    assert!(close(x, Vec3::X) && close(y, Vec3::Z) && close(z, -Vec3::Y), "{x:?} {y:?} {z:?}");
+    let [x, y, z] = axes(right);
+    assert!(close(x, Vec3::Y) && close(y, Vec3::Z) && close(z, Vec3::X), "{x:?} {y:?} {z:?}");
+}

@@ -103,6 +103,12 @@ impl Sketch {
         solver::solve(self, None)
     }
 
+    /// The constraints that do not hold, as where a sketch could not follow
+    /// its references.
+    pub fn unsatisfied(&self) -> Vec<super::ConstraintId> {
+        solver::unsatisfied(self)
+    }
+
     /// Whether a point never moves: the origin, a reference point, or a
     /// point of a reference curve.
     pub fn is_fixed(&self, point: EntityId) -> bool {

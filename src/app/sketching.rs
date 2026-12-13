@@ -18,7 +18,7 @@ use winit::{
 
 use super::{App, redraw::RedrawFlags};
 use crate::{
-    doc::{Command, Document, FaceRef, Feature, FeatureId, FeatureKind, ModelRef, Recipe, Selected, SketchFeature, SketchPlane},
+    doc::{Command, Document, FaceRef, origin_planes, Feature, FeatureId, FeatureKind, ModelRef, Recipe, Selected, SketchFeature, SketchPlane},
     kernel::{Element, Surface},
     math::{Transform, Vec3, ray_plane},
     render::{EditedSketch, Renderer, sketch_marks},
@@ -83,6 +83,8 @@ pub struct SketchMode {
     references: BTreeMap<EntityId, ModelRef>,
     /// What can still move in `base`.
     base_moving: BTreeSet<EntityId>,
+    /// The constraints `base` does not hold: it could not follow its references.
+    conflicts: Vec<ConstraintId>,
     /// `base` with the tool's next curve drawn to the cursor.
     shown: Option<Sketch>,
     /// Where a click would put a point, and whether it snapped.
@@ -137,6 +139,7 @@ impl SketchMode {
             base: Sketch::new(),
             references: BTreeMap::new(),
             base_moving: BTreeSet::new(),
+            conflicts: Vec::new(),
             shown: None,
             cursor: None,
             cursor_anchor: None,
@@ -202,6 +205,7 @@ impl SketchMode {
             Anchor::Free(_) => true,
         });
         self.base_moving = base.freedom().moving;
+        self.conflicts = base.unsatisfied();
         self.base = base;
         self.references = references;
         self.update_shown();
@@ -501,6 +505,7 @@ impl SketchMode {
             selected: &self.selected,
             cursor: self.cursor.filter(|_| self.tool.is_some()),
             editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_str())),
+            conflicts: &self.conflicts,
         }
     }
 
@@ -613,8 +618,9 @@ const SNAP_REACH: f64 = 8.0;
 
 impl App {
     /// Tab: enters a sketch on the selected flat face (its existing sketch,
-    /// else a new one), or on the XY plane without a face selected; leaves
-    /// the sketch being edited.
+    /// else a new one), or without a face selected on the origin plane
+    /// facing the view most (its newest sketch, else a new one); leaves the
+    /// sketch being edited.
     pub(super) fn toggle_sketch(&mut self) {
         if self.sketching.is_some() {
             return self.leave_sketch();
@@ -637,7 +643,16 @@ impl App {
                 let frame = feature.and_then(|id| self.doc.frame(id)).unwrap_or(frame);
                 (feature, SketchPlane::OnFace { face, fallback: frame }, frame)
             }
-            None => (None, SketchPlane::Placed(Transform::IDENTITY), Transform::IDENTITY),
+            None => {
+                // The origin plane facing the view most, and its newest sketch.
+                let forward = self.camera.forward();
+                let facing = |frame: &Transform| frame.rotation.rotate(Vec3::Z).dot(forward).abs();
+                let frame = (origin_planes().into_iter()).max_by(|a, b| facing(a).total_cmp(&facing(b))).expect("three planes");
+                let existing = (self.doc.features().iter().take(self.doc.rollback()).rev()).find(|f| {
+                    matches!(&f.kind, FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Placed(on), .. }) if *on == frame)
+                });
+                (existing.map(|f| f.id), SketchPlane::Placed(frame), frame)
+            }
         };
         self.sketching = Some(SketchMode::new(&self.doc, feature, plane, frame));
         self.refresh_sketch_snaps();

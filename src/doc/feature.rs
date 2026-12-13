@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use super::{BodyId, Hole, ModelRef, Op, Solid, Source, op_name};
 use crate::kernel::region::RegionName;
 use crate::kernel::sweep::Origin;
-use crate::math::Transform;
+use std::f64::consts::{FRAC_PI_2, TAU};
+
+use crate::math::{Quat, Transform, Vec3};
 use crate::sketch::{EntityId, Sketch};
 
 /// Names a feature for the document's whole life, like a [`BodyId`]: a
@@ -111,6 +113,14 @@ pub struct SketchFeature {
     pub sketch: Sketch,
     /// What of the model each of the sketch's references is.
     pub references: BTreeMap<EntityId, ModelRef>,
+}
+
+/// The origin planes' frames: top (XY, facing +Z), front (XZ, facing -Y)
+/// and right (YZ, facing +X), each with the sketch's Y along the world's Z
+/// where it can.
+pub fn origin_planes() -> [Transform; 3] {
+    let turned = |axis: Vec3, angle: f64| Transform { rotation: Quat::from_axis_angle(axis.normalize(), angle), ..Transform::IDENTITY };
+    [Transform::IDENTITY, turned(Vec3::X, FRAC_PI_2), turned(Vec3::ONE, TAU / 3.0)]
 }
 
 /// Where a sketch lies: its frame maps the sketch's X and Y into the world,

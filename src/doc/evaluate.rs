@@ -40,7 +40,8 @@ pub enum FeatureError {
     /// What of the model a sketch's reference names is gone; the
     /// reference stays where it was.
     MissingReference,
-    /// A sketch cannot follow its references; it keeps its own positions.
+    /// A sketch cannot follow its references; its references move, the
+    /// rest keeps its positions.
     Unsolved,
 }
 
@@ -389,10 +390,13 @@ impl State<'_> {
             }
         }
         if moved {
-            if !sketch.solve() {
+            // Unsolved, the references stay where the model is, so what no
+            // longer holds shows.
+            let solved = sketch.solve();
+            self.found.sketches.insert(id, sketch);
+            if !solved {
                 return Err(FeatureError::Unsolved);
             }
-            self.found.sketches.insert(id, sketch);
         }
         match missing {
             true => Err(FeatureError::MissingReference),

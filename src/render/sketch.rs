@@ -28,6 +28,8 @@ const DEFINED: RGBA = RGBA::grey(0xe8);
 const FREE: RGBA = RGBA::rgb(0x5c, 0xa8, 0xff);
 /// The model where it meets the sketch's plane.
 const REFERENCE: RGBA = RGBA::rgb(0xc4, 0x8c, 0xff);
+/// What does not hold.
+const CONFLICT: RGBA = RGBA::rgb(0xff, 0x4d, 0x4d);
 const HOVERED: RGBA = RGBA::rgb(0xff, 0xd0, 0x80);
 const SELECTED: RGBA = RGBA::rgb(0xff, 0x9a, 0x3c);
 /// Constraint icons and dimension lines: an accent of their own, of a
@@ -74,6 +76,8 @@ pub struct EditedSketch<'a> {
     pub cursor: Option<([f64; 2], bool)>,
     /// A dimension whose value is being typed, and the text so far.
     pub editing: Option<(ConstraintId, &'a str)>,
+    /// The constraints that do not hold, drawn with their entities in red.
+    pub conflicts: &'a [ConstraintId],
 }
 
 /// Where a constraint's mark is drawn, in physical pixels.
@@ -264,8 +268,14 @@ impl SketchOverlay {
             unused.extend(sketch.entity(id).map(Entity::points).unwrap_or_default());
         }
         let shown = |id: EntityId| !sketch.is_handle(id) && (!unused.contains(&id) || highlight(Item::Entity(id)).is_some());
+        let conflicting: BTreeSet<EntityId> = (edited.conflicts.iter())
+            .filter_map(|&c| sketch.constraint(c))
+            .flat_map(|c| c.entities())
+            .flat_map(|id| std::iter::once(id).chain(sketch.entity(id).map(Entity::points).unwrap_or_default()))
+            .collect();
         let color = |id: EntityId| {
             highlight(Item::Entity(id)).unwrap_or(match edited.moving.contains(&id) {
+                _ if conflicting.contains(&id) => CONFLICT,
                 true => FREE,
                 false if sketch.is_reference(id) || (id != Sketch::ORIGIN && sketch.is_fixed(id)) => REFERENCE,
                 false => DEFINED,
@@ -291,7 +301,10 @@ impl SketchOverlay {
             }
             sizes.push(overlay.measure(text, string));
         }
-        let mark_color = |mark: &Mark| highlight(Item::Constraint(mark.constraint)).unwrap_or(MARK);
+        let mark_color = |mark: &Mark| {
+            let normal = if edited.conflicts.contains(&mark.constraint) { CONFLICT } else { MARK };
+            highlight(Item::Constraint(mark.constraint)).unwrap_or(normal)
+        };
         let padding = Vec2::new(PANEL_PADDING, PANEL_PADDING * 0.5) * scale_factor;
         for (id, entity) in sketch.entities() {
             if !matches!(entity, Entity::Point { .. }) && shown(id) {

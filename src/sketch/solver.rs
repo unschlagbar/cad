@@ -372,6 +372,22 @@ pub fn dependence(sketch: &Sketch, id: ConstraintId) -> Option<Vec<ConstraintId>
     dependent.then_some(on)
 }
 
+/// The constraints that do not hold where the sketch is (a sketch that
+/// could not follow its references).
+pub fn unsatisfied(sketch: &Sketch) -> Vec<ConstraintId> {
+    let layout = Layout::new(sketch, None);
+    let (r, _, owners) = evaluate(sketch, &layout, &layout.read(sketch));
+    let mut ids: Vec<ConstraintId> = (r.iter().zip(&owners))
+        .filter(|(v, _)| v.abs() > TOLERANCE)
+        .filter_map(|(_, owner)| match *owner {
+            Owner::Constraint(id) => Some(id),
+            Owner::Arc => None,
+        })
+        .collect();
+    ids.dedup();
+    ids
+}
+
 /// What can still move: the unknowns whose direction the constraints' rows
 /// do not span.
 pub fn freedom(sketch: &Sketch) -> Freedom {

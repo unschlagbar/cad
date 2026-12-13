@@ -13,7 +13,7 @@ mod transform;
 
 pub use derived::Derived;
 pub use evaluate::FeatureError;
-pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, SketchFeature, SketchPlane};
+pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, SketchFeature, SketchPlane, origin_planes};
 pub use hole::Hole;
 pub use reference::ModelRef;
 pub use source::{FaceName, Import, Source};
