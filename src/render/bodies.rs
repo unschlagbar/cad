@@ -310,22 +310,8 @@ pub struct Bodies {
 
 impl Bodies {
     pub fn new(base: &VkBase, scene_pass: vk::RenderPass, pick_pass: vk::RenderPass) -> Self {
-        let push_range = vk::PushConstantRange {
-            stage_flags: vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment,
-            offset: 0,
-            size: size_of::<ScenePush>() as u32,
-        };
-        let layout = base
-            .device
-            .create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo {
-                    push_constant_range_count: 1,
-                    push_constant_ranges: &push_range,
-                    ..Default::default()
-                },
-                None,
-            )
-            .unwrap();
+        let stages = vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment;
+        let layout = pipeline::push_layout(base, stages, size_of::<ScenePush>());
         let scene = Pipelines::new(base, scene_pass, layout, false);
         let pick = Pipelines::new(base, pick_pass, layout, true);
 
@@ -575,7 +561,7 @@ impl Bodies {
                 normal: transform
                     .normal_axes()
                     .map(|n| view.transform_vector(n).to_f32()),
-                state: body_state(drawn.top, highlights),
+                state: highlight_state(&Selected::Body(drawn.top), highlights),
             });
             self.bounds.push((view.transform_point(sphere.0), sphere.1));
         }
@@ -798,15 +784,14 @@ impl Bodies {
     }
 }
 
-/// A body's own highlight state: selected or hovered as a whole.
-fn body_state(body: BodyId, highlights: Highlights) -> u32 {
-    let item = Selected::Body(body);
-    let selected = if highlights.selection.contains(&item) {
+/// The `SELECTED` and `HOVERED` bits of `item`.
+pub fn highlight_state(item: &Selected, highlights: Highlights) -> u32 {
+    let selected = if highlights.selection.contains(item) {
         SELECTED
     } else {
         0
     };
-    let hovered = if highlights.hover == Some(&item) {
+    let hovered = if highlights.hover == Some(item) {
         HOVERED
     } else {
         0

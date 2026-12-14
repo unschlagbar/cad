@@ -1,4 +1,4 @@
-use crate::doc::{BodyId, Command, Derived, Document, FeatureId, FeatureKind, Op, PickMode, Selected, Selection, SketchFeature, SketchPlane, select_all};
+use crate::doc::{BodyId, Command, Derived, Document, FeatureId, FeatureKind, Op, OriginPlane, PickMode, Selected, Selection, SketchFeature, SketchPlane, select_all};
 use crate::kernel::{Element, Shape};
 use crate::math::{Transform, Vec3};
 use crate::sketch::{Anchor, Sketch};
@@ -218,5 +218,20 @@ fn regions_count_as_faces_and_go_with_their_sketch() {
     selection.replace([region]);
     doc.commit(Command::RemoveFeatures(vec![id]));
     assert!(selection.retain(&doc, &derived));
+    assert!(selection.is_empty());
+}
+
+#[test]
+fn origin_planes_count_as_faces_and_are_framed_whole() {
+    let doc = Document::default();
+    let derived = Derived::new(|| {});
+    let mut selection = Selection::default();
+    let plane = Selected::Plane(OriginPlane::Front);
+    selection.replace([plane.clone()]);
+    assert!(!selection.retain(&doc, &derived), "the planes never go");
+    assert!(selection.bodies().is_empty());
+    assert_eq!(selection.bounds(&doc, &derived), Some(doc.origin_plane_bounds()));
+    assert!(!selection.set_mode(PickMode::Faces));
+    assert!(selection.set_mode(PickMode::Bodies));
     assert!(selection.is_empty());
 }

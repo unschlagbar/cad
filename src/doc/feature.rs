@@ -115,12 +115,35 @@ pub struct SketchFeature {
     pub references: BTreeMap<EntityId, ModelRef>,
 }
 
-/// The origin planes' frames: top (XY, facing +Z), front (XZ, facing -Y)
-/// and right (YZ, facing +X), each with the sketch's Y along the world's Z
-/// where it can.
-pub fn origin_planes() -> [Transform; 3] {
-    let turned = |axis: Vec3, angle: f64| Transform { rotation: Quat::from_axis_angle(axis.normalize(), angle), ..Transform::IDENTITY };
-    [Transform::IDENTITY, turned(Vec3::X, FRAC_PI_2), turned(Vec3::ONE, TAU / 3.0)]
+/// A plane through the origin that every document has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OriginPlane {
+    Top,
+    Front,
+    Right,
+}
+
+impl OriginPlane {
+    pub const ALL: [Self; 3] = [Self::Top, Self::Front, Self::Right];
+
+    /// Its frame: top (XY, facing +Z), front (XZ, facing -Y) and right (YZ,
+    /// facing +X), each with the sketch's Y along the world's Z where it can.
+    pub fn frame(self) -> Transform {
+        let turned = |axis: Vec3, angle: f64| Transform { rotation: Quat::from_axis_angle(axis.normalize(), angle), ..Transform::IDENTITY };
+        match self {
+            Self::Top => Transform::IDENTITY,
+            Self::Front => turned(Vec3::X, FRAC_PI_2),
+            Self::Right => turned(Vec3::ONE, TAU / 3.0),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Front => "Front",
+            Self::Right => "Right",
+        }
+    }
 }
 
 /// Where a sketch lies: its frame maps the sketch's X and Y into the world,

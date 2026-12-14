@@ -77,7 +77,7 @@ public uint stateOf(Body body, Push push)
     return body.state | push.highlight;
 }
 
-float3 highlightColor(uint state)
+public float3 highlightColor(uint state)
 {
     return (state & HOVERED) != 0 ? HOVERED_COLOR : SELECTED_COLOR;
 }

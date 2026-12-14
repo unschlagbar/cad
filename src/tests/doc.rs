@@ -1,6 +1,6 @@
 use crate::doc::{
-    BodyId, Combine, Command, Document, Extrude, FeatureError, Feature, FeatureId, FeatureKind, Hole, Op, Recipe,
-    Revolve, Selected, SketchFeature, SketchPlane, Solid, Source,
+    BodyId, Combine, Command, Document, Extrude, FeatureError, Feature, FeatureId, FeatureKind, Hole, Op, OriginPlane,
+    Recipe, Revolve, Selected, SketchFeature, SketchPlane, Solid, Source,
 };
 use crate::kernel::Shape;
 use crate::kernel::region::RegionName;
@@ -702,7 +702,7 @@ fn a_sketch_that_cannot_follow_the_model_keeps_its_points_and_shows_what_breaks(
 
 #[test]
 fn the_origin_planes_face_up_front_and_right_with_their_y_up() {
-    let [top, front, right] = crate::doc::origin_planes();
+    let [top, front, right] = crate::doc::OriginPlane::ALL.map(crate::doc::OriginPlane::frame);
     let axes = |frame: Transform| [Vec3::X, Vec3::Y, Vec3::Z].map(|v| frame.rotation.rotate(v));
     let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-12;
     let [x, y, z] = axes(top);
@@ -724,9 +724,41 @@ fn a_sketchs_regions_are_found_along_a_ray() {
     add(&mut doc, vec![feature]);
     assert_eq!(doc.regions(id).len(), 1);
     let down = Vec3::new(0.0, 0.0, -2.0);
-    let (distance, hit) = doc.region_at(Vec3::new(1.0, 1.0, 9.0), down).unwrap();
+    let (distance, hit) = doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), down).unwrap();
     assert!((distance - 2.0).abs() < 1e-12, "in lengths of the ray's direction");
     assert_eq!(hit, Selected::Region(id, doc.regions(id)[0].name.clone()));
-    assert!(doc.region_at(Vec3::new(5.0, 1.0, 9.0), down).is_none(), "beside it");
-    assert!(doc.region_at(Vec3::new(1.0, 1.0, 9.0), -down).is_none(), "behind the ray");
+    let beside = doc.sheet_at(Vec3::new(5.0, 1.0, 9.0), down);
+    assert_eq!(beside, Some((4.5, Selected::Plane(OriginPlane::Top))), "beside it, the floor");
+    assert!(doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), -down).is_none(), "behind the ray");
+}
+
+#[test]
+fn origin_planes_are_found_along_a_ray_within_their_squares() {
+    let mut doc = Document::default();
+    let half = doc.origin_plane_half();
+    let front = doc.sheet_at(Vec3::new(10.0, -80.0, 20.0), Vec3::Y);
+    assert_eq!(front, Some((80.0, Selected::Plane(OriginPlane::Front))));
+    let right = doc.sheet_at(Vec3::new(90.0, 20.0, 30.0), -Vec3::X);
+    assert_eq!(right, Some((90.0, Selected::Plane(OriginPlane::Right))));
+    let past = Vec3::new(half + 1.0, 0.0, 9.0);
+    assert!(doc.sheet_at(past, Vec3::new(0.0, 0.0, -1.0)).is_none(), "past the square's side");
+    // A body reaching farther grows them.
+    let shape = Shape::Box { size: Vec3::new(10.0, 10.0, 10.0) };
+    let feature = doc.new_solid(shape, Transform::at(Vec3::new(200.0, 0.0, 0.0)));
+    add(&mut doc, vec![feature]);
+    assert!(doc.origin_plane_half() > 200.0);
+    assert!(doc.sheet_at(past, Vec3::new(0.0, 0.0, -1.0)).is_some());
+}
+
+#[test]
+fn a_region_wins_over_the_origin_plane_it_lies_on() {
+    let mut doc = Document::default();
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let plane = SketchPlane::Placed(OriginPlane::Top.frame());
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+    let id = feature.id;
+    add(&mut doc, vec![feature]);
+    let (_, hit) = doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), Vec3::new(0.0, 0.0, -1.0)).unwrap();
+    assert_eq!(hit, Selected::Region(id, doc.regions(id)[0].name.clone()));
 }

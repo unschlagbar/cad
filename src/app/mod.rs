@@ -135,7 +135,7 @@ pub struct App {
     /// The element under the cursor, as the image on screen shows it.
     hover: Option<Hit>,
     /// The sketch region under the cursor, in front of `hover`.
-    hover_region: Option<Selected>,
+    hover_sheet: Option<Selected>,
     /// A frame changed the scene under the cursor since the last pick.
     hover_stale: bool,
     /// A pick was asked for and its answer is wanted.
@@ -214,6 +214,9 @@ impl App {
         // Tab enters and leaves a sketch; it moves the focus only inside the UI.
         ui.tab_enters_focus = false;
         let doc = Document::default();
+        let mut camera = OrbitCamera::default();
+        let (center, radius) = doc.framed();
+        camera.frame(center, radius, 1.0);
         let display = Display::default();
         ui::build(&mut ui, &doc, &display);
 
@@ -245,7 +248,7 @@ impl App {
             size: PhysicalSize::default(),
             redraw: Redraw::default(),
             stats: FrameStats::default(),
-            camera: OrbitCamera::default(),
+            camera,
             cursor: PhysicalPosition::default(),
             pending_move: false,
             modifiers: ModifiersState::empty(),
@@ -254,7 +257,7 @@ impl App {
             ui_grab: None,
             status: StatusLine::default(),
             hover: None,
-            hover_region: None,
+            hover_sheet: None,
             hover_stale: false,
             picking: false,
             pending_click: None,
@@ -347,6 +350,7 @@ impl App {
             sketch: self.sketching.as_ref().map(sketching::SketchMode::edited),
             // While sketching, only on a plane parallel to the floor.
             grid: (self.sketching.as_ref()).is_none_or(|mode| mode.frame.rotation.rotate(Vec3::Z).z.abs() > 1.0 - 1e-9),
+            planes: self.sketching.is_none().then(|| self.doc.origin_plane_half()),
         };
         let timing = match renderer.draw_frame(&mut self.ui, &scene) {
             Ok(Some(timing)) => timing,
@@ -482,18 +486,18 @@ impl App {
             // The pick saw the last frame; the body can be gone since.
             let shown = |hit: &Hit| self.doc.body(hit.body).is_some() && self.doc.top(hit.body) == hit.body;
             let hit = hit.filter(shown);
-            let region = self.region_under(hit);
-            self.set_hover(hit, region);
+            let sheet = self.sheet_under(hit);
+            self.set_hover(hit, sheet);
             if let Some(click) = self.pending_click.take() {
                 self.apply_click(click);
             }
         }
     }
 
-    fn set_hover(&mut self, hit: Option<Hit>, region: Option<Selected>) {
+    fn set_hover(&mut self, hit: Option<Hit>, sheet: Option<Selected>) {
         let before = self.hover_target();
         self.hover = hit;
-        self.hover_region = region;
+        self.hover_sheet = sheet;
         if self.hover_target() != before {
             self.redraw.mark(RedrawFlags::SELECTION);
         }
@@ -502,26 +506,27 @@ impl App {
     /// What a click would select or place a hole on: the hovered element
     /// as the pick mode takes it.
     fn hover_target(&self) -> Option<Selected> {
-        if let Some(region) = &self.hover_region {
-            return Some(region.clone());
+        if let Some(sheet) = &self.hover_sheet {
+            return Some(sheet.clone());
         }
         let hit = self.hover?;
         self.pick_mode().target(hit.body, hit.element)
     }
 
-    /// The sketch region under the cursor that lies no farther than `hit`,
-    /// so a region on a face wins over the face; none where the pick mode
-    /// takes no regions or the Hole tool waits for a face.
-    fn region_under(&self, hit: Option<Hit>) -> Option<Selected> {
-        if self.placing_hole || !self.pick_mode().picks_regions() {
+    /// The sheet (a sketch region or an origin plane) under the cursor that
+    /// lies no farther than `hit`, so a region on a face wins over the face;
+    /// none where the pick mode takes no sheets or the Hole tool waits for a
+    /// face.
+    fn sheet_under(&self, hit: Option<Hit>) -> Option<Selected> {
+        if self.placing_hole || !self.pick_mode().picks_sheets() {
             return None;
         }
         let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;
         let (near, along) = self.camera.ray(viewport, [self.cursor.x, self.cursor.y])?;
-        let (distance, region) = self.doc.region_at(near, along)?;
+        let (distance, sheet) = self.doc.sheet_at(near, along)?;
         let slack = self.doc.tolerance() / along.length();
         let behind = hit.is_some_and(|hit| (hit.point - near).dot(along) / along.dot(along) + slack < distance);
-        (!behind).then_some(region)
+        (!behind).then_some(sheet)
     }
 
     /// The selection's pick mode, or faces while the Hole tool waits.
@@ -1113,16 +1118,14 @@ impl App {
         self.derived.reset();
         self.selection.clear();
         self.hover = None;
-        self.hover_region = None;
+        self.hover_sheet = None;
         self.hover_stale = true;
         self.pending_click = None;
         self.computing_from = None;
         self.set_last_op(None);
         self.document_changed(self.doc.mark());
         self.redraw.mark(RedrawFlags::SELECTION);
-        if let Some(sphere) = self.doc.bounds() {
-            self.frame_view(sphere);
-        }
+        self.frame_view(self.doc.framed());
     }
 
     /// The project file the document belongs to, shown in the title.
@@ -1298,11 +1301,7 @@ impl App {
 
     fn run(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
-            Action::FrameAll => {
-                if let Some(sphere) = self.doc.bounds() {
-                    self.frame_view(sphere);
-                }
-            }
+            Action::FrameAll => self.frame_view(self.doc.framed()),
             Action::View(view) => {
                 let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
                 to.look(view);
@@ -1530,7 +1529,7 @@ impl App {
             .filter_map(|item| match *item {
                 Selected::Body(id) => Some(Selected::Body(copy_of(id)?)),
                 Selected::Element(id, element) => Some(Selected::Element(copy_of(id)?, element)),
-                Selected::Region(..) => None,
+                Selected::Region(..) | Selected::Plane(_) => None,
             })
             .collect();
         self.commit(self.doc.adding(copies));

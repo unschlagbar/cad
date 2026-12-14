@@ -32,22 +32,7 @@ pub struct Grid {
 
 impl Grid {
     pub fn new(base: &VkBase, scene_pass: vk::RenderPass) -> Self {
-        let push_range = vk::PushConstantRange {
-            stage_flags: vk::ShaderStageFlags::Fragment,
-            offset: 0,
-            size: size_of::<GridPush>() as u32,
-        };
-        let layout = base
-            .device
-            .create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo {
-                    push_constant_range_count: 1,
-                    push_constant_ranges: &push_range,
-                    ..Default::default()
-                },
-                None,
-            )
-            .unwrap();
+        let layout = pipeline::push_layout(base, vk::ShaderStageFlags::Fragment, size_of::<GridPush>());
         let desc = PipelineDesc {
             spv: include_bytes!("../../spv/grid.spv"),
             vertex: c"vsmain",

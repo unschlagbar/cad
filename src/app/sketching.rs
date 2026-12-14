@@ -18,7 +18,7 @@ use winit::{
 
 use super::{App, redraw::RedrawFlags};
 use crate::{
-    doc::{Command, Document, FaceRef, origin_planes, Feature, FeatureId, FeatureKind, ModelRef, Recipe, Selected, SketchFeature, SketchPlane, SketchRegion},
+    doc::{Command, Document, FaceRef, Feature, FeatureId, FeatureKind, ModelRef, OriginPlane, Recipe, Selected, SketchFeature, SketchPlane, SketchRegion},
     kernel::{Element, Surface},
     math::{Transform, Vec3, ray_plane},
     render::{EditedSketch, Renderer, sketch_marks},
@@ -758,19 +758,16 @@ const SNAP_REACH: f64 = 8.0;
 
 impl App {
     /// Tab: enters a sketch on the selected flat face (its existing sketch,
-    /// else a new one), or without a face selected on the origin plane
-    /// facing the view most (its newest sketch, else a new one); leaves the
-    /// sketch being edited.
+    /// else a new one), or on the selected origin plane, else the one facing
+    /// the view most (its newest sketch, else a new one); leaves the sketch
+    /// being edited.
     pub(super) fn toggle_sketch(&mut self) {
         if self.sketching.is_some() {
             return self.leave_sketch();
         }
-        let face = (self.selection.items().iter().rev()).find_map(|item| match *item {
-            Selected::Element(body, Element::Face(face)) => Some((body, face)),
-            _ => None,
-        });
-        let (feature, plane, frame) = match face {
-            Some((body, face)) => {
+        let on = (self.selection.items().iter().rev()).find(|item| matches!(item, Selected::Element(_, Element::Face(_)) | Selected::Plane(_)));
+        let (feature, plane, frame) = match on.cloned() {
+            Some(Selected::Element(body, Element::Face(face))) => {
                 let (Some(face), Some(frame)) = (self.doc.face_ref(body, face), self.doc.face_frame(body, face)) else {
                     self.notice = Some("A sketch goes on a flat face".into());
                     return;
@@ -783,11 +780,16 @@ impl App {
                 let frame = feature.and_then(|id| self.doc.frame(id)).unwrap_or(frame);
                 (feature, SketchPlane::OnFace { face, fallback: frame }, frame)
             }
-            None => {
-                // The origin plane facing the view most, and its newest sketch.
+            on => {
+                // The selected origin plane, else the one facing the view
+                // most, and its newest sketch.
                 let forward = self.camera.forward();
-                let facing = |frame: &Transform| frame.rotation.rotate(Vec3::Z).dot(forward).abs();
-                let frame = (origin_planes().into_iter()).max_by(|a, b| facing(a).total_cmp(&facing(b))).expect("three planes");
+                let facing = |plane: &OriginPlane| plane.frame().rotation.rotate(Vec3::Z).dot(forward).abs();
+                let plane = match on {
+                    Some(Selected::Plane(plane)) => plane,
+                    _ => (OriginPlane::ALL.into_iter()).max_by(|a, b| facing(a).total_cmp(&facing(b))).expect("three planes"),
+                };
+                let frame = plane.frame();
                 let existing = (self.doc.features().iter().take(self.doc.rollback()).rev()).find(|f| {
                     matches!(&f.kind, FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Placed(on), .. }) if *on == frame)
                 });
@@ -878,7 +880,7 @@ impl App {
         self.cancel_sketch_drag();
         let Some(mode) = self.sketching.take() else { return };
         if let Some(feature) = mode.feature
-            && self.selection.mode().picks_regions()
+            && self.selection.mode().picks_sheets()
         {
             let regions = (mode.selected.into_iter()).filter_map(|item| match item {
                 Item::Region(name) => Some(Selected::Region(feature, name)),

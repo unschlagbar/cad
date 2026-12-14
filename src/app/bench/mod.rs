@@ -50,7 +50,7 @@ use crate::{
         import::import,
     },
     math::{Transform, Vec3},
-    render::{GpuTime, Renderer, Shown},
+    render::{GpuTime, OrbitCamera, Renderer, Shown},
     ui::Field,
 };
 use report::{Limit, Measure, Value};
@@ -76,8 +76,8 @@ const SPHERE_RADIUS: f64 = 0.27 * SCENE_SCALE;
 /// gets the least segments, 72 around, at the default tolerance: 5040
 /// triangles.
 const RADIUS_STEP: f64 = 3e-5;
-/// The scene's size against the view the bench starts with, whose camera
-/// moves away by as much, so the image is that of spheres of radius 0.27.
+/// The scene's size against the default camera's view, which moves away by
+/// as much, so the image is that of spheres of radius 0.27.
 const SCENE_SCALE: f64 = 1.0 / 0.27;
 /// Picks on a grid of this many columns and rows, one after the other.
 const PICK_GRID: (u32, u32) = (10, 5);
@@ -1241,8 +1241,8 @@ fn add_scene(app: &mut App) {
         })
         .collect();
     app.commit(app.doc.adding(bodies));
-    app.camera.target = app.camera.target * SCENE_SCALE;
-    app.camera.distance *= SCENE_SCALE;
+    let start = OrbitCamera::default();
+    app.camera = OrbitCamera { target: start.target * SCENE_SCALE, distance: start.distance * SCENE_SCALE, ..start };
     app.redraw.mark(RedrawFlags::CAMERA);
 }
 

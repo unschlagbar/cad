@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use super::{BodyId, Derived, Document, FeatureId, Recipe};
+use super::{BodyId, Derived, Document, FeatureId, OriginPlane, Recipe};
 use crate::{
     kernel::{Element, region::RegionName},
     math::{Vec3, bounding_sphere},
@@ -56,8 +56,9 @@ impl PickMode {
         Some(Selected::Element(body, picked))
     }
 
-    /// Whether the mode picks sketch regions, which count as faces.
-    pub fn picks_regions(self) -> bool {
+    /// Whether the mode picks sketch regions and origin planes, which count
+    /// as faces.
+    pub fn picks_sheets(self) -> bool {
         matches!(self, Self::Mixed | Self::Faces)
     }
 
@@ -66,7 +67,7 @@ impl PickMode {
     fn holds(self, item: &Selected) -> bool {
         match (self, item) {
             (Self::Mixed, _) | (Self::Bodies, Selected::Body(_)) => true,
-            (mode, Selected::Region(..)) => mode.picks_regions(),
+            (mode, Selected::Region(..) | Selected::Plane(_)) => mode.picks_sheets(),
             (Self::Bodies, _) | (_, Selected::Body(_)) => false,
             (mode, &Selected::Element(body, element)) => mode.target(body, element).as_ref() == Some(item),
         }
@@ -79,14 +80,15 @@ pub enum Selected {
     Element(BodyId, Element),
     /// A closed region of a sketch, by its name.
     Region(FeatureId, RegionName),
+    Plane(OriginPlane),
 }
 
 impl Selected {
-    /// The body it belongs to; none for a sketch's region.
+    /// The body it belongs to; none for a sketch's region or a plane.
     pub fn body(&self) -> Option<BodyId> {
         match *self {
             Self::Body(body) | Self::Element(body, _) => Some(body),
-            Self::Region(..) => None,
+            Self::Region(..) | Self::Plane(_) => None,
         }
     }
 }
@@ -197,6 +199,7 @@ impl Selection {
         self.items.retain(|item| {
             let keep = match *item {
                 Selected::Region(sketch, ref name) => doc.regions(sketch).iter().any(|r| r.name == *name),
+                Selected::Plane(_) => true,
                 Selected::Body(id) | Selected::Element(id, _) => {
                     doc.top(id) == id
                         && derived.element_counts(doc, id).is_some_and(|[faces, edges, vertices]| match *item {
@@ -222,6 +225,7 @@ impl Selection {
         for item in &self.items {
             match *item {
                 Selected::Body(id) => spheres.extend(doc.bounding_sphere(id)),
+                Selected::Plane(_) => spheres.push(doc.origin_plane_bounds()),
                 Selected::Region(sketch, ref name) => {
                     let (Some(frame), Some(region)) = (doc.frame(sketch), doc.regions(sketch).iter().find(|r| r.name == *name))
                     else {

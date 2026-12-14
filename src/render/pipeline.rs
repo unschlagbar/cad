@@ -23,6 +23,13 @@ pub struct PipelineDesc<'a> {
     pub blend: bool,
 }
 
+/// A pipeline layout with one range of `size` push constants for `stages`.
+pub fn push_layout(base: &VkBase, stages: vk::ShaderStageFlags, size: usize) -> vk::PipelineLayout {
+    let range = vk::PushConstantRange { stage_flags: stages, offset: 0, size: size as u32 };
+    let info = vk::PipelineLayoutCreateInfo { push_constant_range_count: 1, push_constant_ranges: &range, ..Default::default() };
+    base.device.create_pipeline_layout(&info, None).unwrap()
+}
+
 /// A vertex attribute of 32-bit floats.
 pub fn attribute(
     location: u32,

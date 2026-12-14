@@ -13,7 +13,7 @@ mod transform;
 
 pub use derived::Derived;
 pub use evaluate::{FeatureError, SketchRegion};
-pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, SketchFeature, SketchPlane, origin_planes};
+pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, OriginPlane, SketchFeature, SketchPlane};
 pub use hole::Hole;
 pub use reference::ModelRef;
 pub use source::{FaceName, Import, Source};
@@ -30,6 +30,9 @@ use crate::kernel::import::Report;
 use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
 use crate::math::{self, Transform, Vec3, bounding_sphere};
 use crate::sketch::{Reference, Sketch};
+
+/// Half the origin planes' least side, mm.
+const ORIGIN_PLANE_HALF: f64 = 50.0;
 
 /// Names a body: a top body, or one a boolean used up, by the feature that
 /// made it; the nodes features add over it by ids of their own.
@@ -248,25 +251,54 @@ impl Document {
         })
     }
 
-    /// The nearest sketch region the ray from `origin` along `along` passes
-    /// through, with how far along it (in lengths of `along`).
-    pub fn region_at(&self, origin: Vec3, along: Vec3) -> Option<(f64, Selected)> {
+    /// The nearest sheet the ray from `origin` along `along` passes through,
+    /// a sketch region or an origin plane, with how far along it (in lengths
+    /// of `along`). A region wins over the plane it lies on.
+    pub fn sheet_at(&self, origin: Vec3, along: Vec3) -> Option<(f64, Selected)> {
+        // Where the ray meets the plane of `frame`: how far along, and the
+        // point in the frame.
+        let meet = |frame: Transform| {
+            let world = math::ray_plane(origin, along, frame.translation, frame.rotation.rotate(Vec3::Z))?;
+            let distance = (world - origin).dot(along) / along.dot(along);
+            let local = frame.matrix().inverse()?.transform_point(world);
+            (distance >= 0.0).then_some((distance, [local.x, local.y]))
+        };
         let mut nearest: Option<(f64, Selected)> = None;
         for feature in self.features.iter().filter(|f| self.evaluation.regions.contains_key(&f.id)) {
-            let Some(frame) = self.frame(feature.id) else { continue };
-            let Some(world) = math::ray_plane(origin, along, frame.translation, frame.rotation.rotate(Vec3::Z)) else {
-                continue;
-            };
-            let distance = (world - origin).dot(along) / along.dot(along);
-            if distance < 0.0 || nearest.as_ref().is_some_and(|(d, _)| *d <= distance) {
+            let Some((distance, point)) = self.frame(feature.id).and_then(meet) else { continue };
+            if nearest.as_ref().is_some_and(|(d, _)| *d <= distance) {
                 continue;
             }
-            let Some(local) = frame.matrix().inverse().map(|m| m.transform_point(world)) else { continue };
-            if let Some(region) = self.regions(feature.id).iter().find(|r| r.filled.contains([local.x, local.y])) {
+            if let Some(region) = self.regions(feature.id).iter().find(|r| r.filled.contains(point)) {
                 nearest = Some((distance, Selected::Region(feature.id, region.name.clone())));
             }
         }
+        let half = self.origin_plane_half();
+        let slack = self.tolerance / along.length();
+        for plane in OriginPlane::ALL {
+            let Some((distance, [x, y])) = meet(plane.frame()) else { continue };
+            if x.abs() <= half && y.abs() <= half && nearest.as_ref().is_none_or(|(d, _)| distance + slack < *d) {
+                nearest = Some((distance, Selected::Plane(plane)));
+            }
+        }
         nearest
+    }
+
+    /// What the whole view frames: every body, else the origin planes.
+    pub fn framed(&self) -> (Vec3, f64) {
+        self.bounds().unwrap_or_else(|| self.origin_plane_bounds())
+    }
+
+    /// A sphere around the origin planes.
+    pub fn origin_plane_bounds(&self) -> (Vec3, f64) {
+        (Vec3::ZERO, self.origin_plane_half() * std::f64::consts::SQRT_2)
+    }
+
+    /// Half the side of the origin planes' squares: `ORIGIN_PLANE_HALF`, or
+    /// as far as the bodies reach from the origin.
+    pub fn origin_plane_half(&self) -> f64 {
+        let reach = self.bounds().map_or(0.0, |(center, radius)| center.length() + radius);
+        reach.max(ORIGIN_PLANE_HALF)
     }
 
     /// `model` placed in the sketch on `frame` as the model is now, nearest

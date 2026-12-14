@@ -66,14 +66,14 @@ float lines(float2 p, float2 perPixel, float spacing)
 FSOutput fsmain(VSOutput input)
 {
     float2 ndc = (input.position.xy - push.viewport.xy) / push.viewport.zw * 2.0 - 1.0;
-    // Two points of the pixel's ray, homogeneous: on the near plane (depth 1)
-    // and at depth 0.5. Their mix by `s` lies at depth 1 - s / 2.
-    float4 a = mul(push.eyeFromClip, float4(ndc, 1.0, 1.0));
-    float4 b = mul(push.eyeFromClip, float4(ndc, 0.5, 1.0));
-    float ha = a.z + push.eye.z * a.w;
-    float hb = b.z + push.eye.z * b.w;
-    float s = ha / (ha - hb);
-    float4 h = lerp(a, b, s);
+    // The pixel's ray, homogeneous and linear in the depth: `far` at depth 0
+    // (infinitely far in perspective) plus `perDepth` per unit of depth.
+    // Solved for the depth where it meets the ground, not mixed from two
+    // points near the eye, which loses the f32 precision far from it.
+    float4 far = mul(push.eyeFromClip, float4(ndc, 0.0, 1.0));
+    float4 perDepth = mul(push.eyeFromClip, float4(0.0, 0.0, 1.0, 0.0));
+    float depth = -(far.z + push.eye.z * far.w) / (perDepth.z + push.eye.z * perDepth.w);
+    float4 h = far + perDepth * depth;
     float3 fromEye = h.xyz / h.w;
     float2 p = fromEye.xy + push.eye.xy;
 
@@ -94,10 +94,10 @@ FSOutput fsmain(VSOutput input)
 
     // Behind the near plane, or beyond infinity: above the horizon. Tested
     // last, so the derivatives above see every pixel of a quad.
-    if (!(s >= 0.0 && s < 2.0))
+    if (!(depth > 0.0 && depth <= 1.0))
         discard;
     FSOutput output;
     output.color = color;
-    output.depth = 1.0 - s * 0.5;
+    output.depth = depth;
     return output;
 }
