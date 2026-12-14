@@ -1,11 +1,12 @@
-//! Panels of number fields that show values of the model: the active body's
+//! Panels of fields that show values of the model: the active body's
 //! properties and the last operation's values. A field is named by a
-//! [`Field`], which its events carry in their message, and shows its value
-//! in the display unit, degrees or as a factor.
+//! [`Field`], which its events carry in their message: a number field shows
+//! its value in the display unit, degrees or as a factor, a choice the
+//! index of its option, a switch 1 or 0.
 
 use iron_oxide::{
     node, rect,
-    ui::{Container, ElementFlags, FlexAxis, NumberField, Text, TextInput, Ui, UiElement, UiUnit, Unit},
+    ui::{Container, ElementFlags, FlexAxis, NumberField, Segmented, Text, TextInput, Toggle, Ui, UiElement, UiUnit, Unit},
 };
 
 use super::{caption, field_frame, gap, label, theme::DIM};
@@ -30,12 +31,29 @@ pub enum Field {
     Diameter,
     /// A hole's depth below the surface.
     Depth,
+    /// An extrude's signed distance along its sketch's normal.
+    Distance,
+    /// An extrude's op: new body, join, cut, intersect (`ExtrudeOp::ALL`).
+    Op,
+    /// Whether an extrude runs to both sides.
+    Symmetric,
 }
 
+#[derive(Clone, Copy)]
 enum Quantity {
     Length,
     Angle,
     Factor,
+}
+
+/// How a field shows its value.
+#[derive(Clone, Copy)]
+enum Control {
+    Number(Quantity),
+    /// One of these options; the value is its index.
+    Choice(&'static [&'static str]),
+    /// On or off, with this label; the value is 1 or 0.
+    Switch(&'static str),
 }
 
 /// Field codes in a message, past a panel's base message.
@@ -53,13 +71,22 @@ impl Field {
     pub const MOVE: [Field; 3] = [Field::Move(0), Field::Move(1), Field::Move(2)];
     pub const FACTOR: [Field; 3] = [Field::Factor(0), Field::Factor(1), Field::Factor(2)];
 
-    fn quantity(self) -> Quantity {
+    fn control(self) -> Control {
         match self {
-            Field::Location(_) | Field::Dimension(_) | Field::Move(_) | Field::Diameter | Field::Depth => {
-                Quantity::Length
+            Field::Location(_) | Field::Dimension(_) | Field::Move(_) | Field::Diameter | Field::Depth | Field::Distance => {
+                Control::Number(Quantity::Length)
             }
-            Field::Rotation(_) | Field::Turn => Quantity::Angle,
-            Field::Scale(_) | Field::Factor(_) => Quantity::Factor,
+            Field::Rotation(_) | Field::Turn => Control::Number(Quantity::Angle),
+            Field::Scale(_) | Field::Factor(_) => Control::Number(Quantity::Factor),
+            Field::Op => Control::Choice(&["New", "Join", "Cut", "Intersect"]),
+            Field::Symmetric => Control::Switch("Symmetric"),
+        }
+    }
+
+    fn quantity(self) -> Option<Quantity> {
+        match self.control() {
+            Control::Number(quantity) => Some(quantity),
+            Control::Choice(_) | Control::Switch(_) => None,
         }
     }
 
@@ -74,6 +101,9 @@ impl Field {
             Field::Factor(i) => 16 + i as u16,
             Field::Diameter => 19,
             Field::Depth => 20,
+            Field::Distance => 21,
+            Field::Op => 22,
+            Field::Symmetric => 23,
         }
     }
 
@@ -89,6 +119,9 @@ impl Field {
             16..19 => Field::Factor(i(16)),
             19 => Field::Diameter,
             20 => Field::Depth,
+            21 => Field::Distance,
+            22 => Field::Op,
+            23 => Field::Symmetric,
             _ => return None,
         })
     }
@@ -96,34 +129,52 @@ impl Field {
     /// `value`, in model units and radians, as the field shows it.
     pub fn shown(self, value: f64, display: &Display) -> f64 {
         match self.quantity() {
-            Quantity::Length => display.unit.length(value),
-            Quantity::Angle => value.to_degrees(),
-            Quantity::Factor => value,
+            Some(Quantity::Length) => display.unit.length(value),
+            Some(Quantity::Angle) => value.to_degrees(),
+            Some(Quantity::Factor) | None => value,
         }
     }
 
     /// The model value of `shown`.
     pub fn model(self, shown: f64, display: &Display) -> f64 {
         match self.quantity() {
-            Quantity::Length => display.unit.to_mm(shown),
-            Quantity::Angle => shown.to_radians(),
-            Quantity::Factor => shown,
+            Some(Quantity::Length) => display.unit.to_mm(shown),
+            Some(Quantity::Angle) => shown.to_radians(),
+            Some(Quantity::Factor) | None => shown,
         }
     }
 
     /// The units typed values may use, as factors to the shown unit.
     pub fn units(self, display: &Display) -> Vec<Unit> {
         match self.quantity() {
-            Quantity::Length => length_units(display),
-            Quantity::Angle => angle_units(),
-            Quantity::Factor => Vec::new(),
+            Some(Quantity::Length) => length_units(display),
+            Some(Quantity::Angle) => angle_units(),
+            Some(Quantity::Factor) | None => Vec::new(),
         }
     }
 
-    /// A number field for this field in a panel with base message `base`.
-    fn number_field(self, base: u16, display: &Display) -> NumberField {
+    /// This field's element in a panel with base message `base`.
+    fn element(self, base: u16, display: &Display) -> UiElement {
+        let message = base + self.code();
+        match self.control() {
+            Control::Number(quantity) => self.number_field(quantity, message, display).into_element("", TextInput::default()),
+            Control::Choice(options) => {
+                let mut choice = Segmented::new(options, 0);
+                choice.width = UiUnit::FILL;
+                choice.message = message;
+                node!(choice)
+            }
+            Control::Switch(label) => {
+                let mut switch = Toggle::switch(label, false);
+                switch.message = message;
+                node!(switch)
+            }
+        }
+    }
+
+    fn number_field(self, quantity: Quantity, message: u16, display: &Display) -> NumberField {
         // Per pixel of drag and per Ctrl step, as shown.
-        let (speed, step, min) = match (self, self.quantity()) {
+        let (speed, step, min) = match (self, quantity) {
             (Field::Dimension(_) | Field::Diameter | Field::Depth, _) => (0.01, 1.0, 0.001),
             (_, Quantity::Length) => (0.01, 1.0, f64::NEG_INFINITY),
             (_, Quantity::Angle) => (0.5, 15.0, f64::NEG_INFINITY),
@@ -140,7 +191,7 @@ impl Field {
             step,
             decimals: display.decimals,
             units: self.units(display),
-            message: base + self.code(),
+            message,
             ..Default::default()
         }
     }
@@ -158,7 +209,8 @@ pub fn angle_units() -> Vec<Unit> {
     vec![angle("°", 1.0), angle("deg", 1.0), angle("rad", 180.0 / std::f64::consts::PI)]
 }
 
-/// A row of a panel: a caption over one field per axis or a single field.
+/// A row of a panel: a caption (none if empty) over one field per axis or a
+/// single field.
 pub struct Row<'a> {
     pub caption: &'a str,
     pub fields: &'a [Field],
@@ -198,7 +250,9 @@ impl FieldPanel {
             ui.add_child(caption(title), panel);
         }
         for row in rows {
-            ui.add_child(caption(row.caption), panel);
+            if !row.caption.is_empty() {
+                ui.add_child(caption(row.caption), panel);
+            }
             let line = node!(
                 Container {
                     width: UiUnit::FILL,
@@ -215,10 +269,7 @@ impl FieldPanel {
                 if i > 0 {
                     ui.add_child(spacer(), line);
                 }
-                let element = field
-                    .number_field(self.base, display)
-                    .into_element("", TextInput::default());
-                if let Some(element) = ui.add_child(element, line) {
+                if let Some(element) = ui.add_child(field.element(self.base, display), line) {
                     self.fields.push((field, element.id()));
                 }
             }
@@ -238,12 +289,16 @@ impl FieldPanel {
         ui.add_child(node!(text, flags(ElementFlags::Transparent)), panel);
     }
 
-    /// Shows each field's `value` (model units and radians). A field the
-    /// user is changing keeps what it shows.
+    /// Shows each field's `value` (model units and radians). A number field
+    /// the user is changing keeps what it shows.
     pub fn show_values(&self, ui: &mut Ui, display: &Display, value: impl Fn(Field) -> f64) {
         for &(field, id) in &self.fields {
-            if let Some(element) = ui.get_element(id) {
-                NumberField::set_value(ui, element, field.shown(value(field), display));
+            let Some(element) = ui.get_element(id) else { continue };
+            let shown = field.shown(value(field), display);
+            match field.control() {
+                Control::Number(_) => NumberField::set_value(ui, element, shown),
+                Control::Choice(_) => Segmented::set_selected(ui, element, shown as usize),
+                Control::Switch(_) => Toggle::set_on(ui, element, shown != 0.0),
             }
         }
     }

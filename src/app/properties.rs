@@ -5,7 +5,10 @@
 
 use iron_oxide::ui::ValueChange;
 
-use super::App;
+use super::{
+    App,
+    extrude::{ExtrudeOp, Extrusion},
+};
 use crate::{
     doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Solid, Source, Space, TransformValue, op_name, transformed},
     kernel::Shape,
@@ -50,6 +53,8 @@ pub enum LastOp {
         target: BodyId,
         hole: Hole,
     },
+    /// An extrude, also while its tool runs.
+    Extrude(Extrusion),
 }
 
 impl LastOp {
@@ -62,6 +67,7 @@ impl LastOp {
             },
             LastOp::Add { solid, .. } => solid.source.name(),
             LastOp::Hole { .. } => "Hole",
+            LastOp::Extrude(_) => "Extrude",
         }
     }
 
@@ -99,6 +105,20 @@ impl LastOp {
                     fields: &[Field::Depth],
                 },
             ],
+            LastOp::Extrude(_) => vec![
+                Row {
+                    caption: "Distance",
+                    fields: &[Field::Distance],
+                },
+                Row {
+                    caption: "Result",
+                    fields: &[Field::Op],
+                },
+                Row {
+                    caption: "",
+                    fields: &[Field::Symmetric],
+                },
+            ],
         }
     }
 
@@ -115,11 +135,15 @@ impl LastOp {
             (LastOp::Hole { hole, .. }, Field::Diameter) => hole.diameter,
             (LastOp::Hole { hole, .. }, Field::Depth) => hole.depth,
             (LastOp::Hole { .. }, _) => 0.0,
+            (LastOp::Extrude(values), Field::Distance) => values.distance,
+            (LastOp::Extrude(values), Field::Op) => ExtrudeOp::ALL.iter().position(|&op| op == values.op).unwrap_or(0) as f64,
+            (LastOp::Extrude(values), Field::Symmetric) => f64::from(u8::from(values.symmetric)),
+            (LastOp::Extrude(_), _) => 0.0,
         }
     }
 
-    /// The operation with `field` set to `value`.
-    pub fn with(&self, field: Field, value: f64) -> LastOp {
+    /// The operation with `field` set to `value`, or why it cannot be.
+    pub fn with(&self, field: Field, value: f64) -> Result<LastOp, String> {
         let mut op = self.clone();
         match &mut op {
             LastOp::Transform { value: v, .. } => match (v, field) {
@@ -136,8 +160,19 @@ impl LastOp {
                 Field::Depth => hole.depth = value,
                 _ => {}
             },
+            LastOp::Extrude(values) => match field {
+                Field::Distance => values.distance = value,
+                Field::Op => {
+                    let chosen = ExtrudeOp::ALL[(value as usize).min(ExtrudeOp::ALL.len() - 1)];
+                    if !values.set_op(chosen) {
+                        return Err(format!("{} needs a body: sketch on its face", chosen.name()));
+                    }
+                }
+                Field::Symmetric => values.symmetric = value != 0.0,
+                _ => {}
+            },
         }
-        op
+        Ok(op)
     }
 
     /// The command of the step as the operation stands.
@@ -156,6 +191,7 @@ impl LastOp {
                 *at,
                 Feature { id: *id, kind: FeatureKind::Hole { target: *target, hole: *hole } },
             )]),
+            LastOp::Extrude(values) => values.command(),
         }
     }
 }
@@ -199,7 +235,7 @@ pub fn solid_value(solid: &Solid, field: Field) -> f64 {
         Field::Rotation(i) => t.rotation.to_euler().to_array()[i],
         Field::Scale(i) => t.scale.to_array()[i],
         Field::Dimension(i) => solid.source.shape().map_or(0.0, |shape| shape.dimensions()[i]),
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth => 0.0,
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric => 0.0,
     }
 }
 
@@ -216,7 +252,7 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
                 *shape = shape.with_dimension(i, value);
             }
         }
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth => {}
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric => {}
     }
     solid
 }
@@ -248,6 +284,12 @@ impl App {
         self.panels.last_op = op;
     }
 
+    /// Shows new values of the operation the panel was built for.
+    pub(super) fn show_last_op(&mut self, op: LastOp) {
+        self.panels.adjust.show_values(&mut self.ui, &self.display, |field| op.value(field));
+        self.panels.last_op = Some(op);
+    }
+
     /// Builds both panels again, for a new unit or number of decimals.
     pub(super) fn rebuild_panels(&mut self) {
         self.panels.properties_for = None;
@@ -274,7 +316,16 @@ impl App {
         let changed = match change {
             ValueChange::Begin(_) => return,
             ValueChange::Preview(shown) | ValueChange::Commit(shown) => op.with(field, field.model(shown, &self.display)),
-            ValueChange::Cancel(_) => op.clone(),
+            ValueChange::Cancel(_) => Ok(op.clone()),
+        };
+        let changed = match changed {
+            Ok(changed) => changed,
+            Err(reason) => {
+                self.notice = Some(reason);
+                let op = op.clone();
+                self.show_last_op(op);
+                return;
+            }
         };
         self.doc.amend(changed.command());
         if let ValueChange::Commit(_) = change {

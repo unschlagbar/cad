@@ -11,6 +11,7 @@ use winit::event_loop::ActiveEventLoop;
 use super::{
     App,
     modal::{Modal, PointerGrab},
+    properties::LastOp,
     redraw::RedrawFlags,
     tool_input::{Keys, Typed, VirtualCursor, length_step, snap},
 };
@@ -36,6 +37,9 @@ pub enum ExtrudeOp {
 }
 
 impl ExtrudeOp {
+    /// In the order the adjust panel offers them (`ui::Field::Op`).
+    pub const ALL: [ExtrudeOp; 4] = [Self::New, Self::Join, Self::Cut, Self::Intersect];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::New => "New body",
@@ -66,7 +70,10 @@ enum Reading {
     Vertical(f64),
 }
 
-pub struct ExtrudeTool {
+/// An extrude's values, what its feature and its step are made of: the
+/// running tool's, and the adjust panel's once it is committed.
+#[derive(Clone, Debug)]
+pub struct Extrusion {
     id: FeatureId,
     sketch: FeatureId,
     regions: Vec<RegionName>,
@@ -79,6 +86,55 @@ pub struct ExtrudeTool {
     pub symmetric: bool,
     /// Signed, millimetres: negative runs against the normal.
     pub distance: f64,
+}
+
+impl Extrusion {
+    /// Takes `op`; join, cut and intersect only with a body to take. Returns
+    /// whether it did.
+    pub fn set_op(&mut self, op: ExtrudeOp) -> bool {
+        let fits = op == ExtrudeOp::New || self.target.is_some();
+        if fits {
+            self.op = op;
+        }
+        fits
+    }
+
+    /// The feature for the current values.
+    pub fn feature(&self) -> Feature {
+        let d = self.distance;
+        let (from, to) = match self.symmetric {
+            true => (-d.abs() / 2.0, d.abs() / 2.0),
+            false => (d.min(0.0), d.max(0.0)),
+        };
+        let op = match (self.op.op(), self.target) {
+            (Some(op), Some(target)) => Combine::With(op, target),
+            _ => Combine::New,
+        };
+        let extrude = Extrude { sketch: self.sketch, regions: self.regions.clone(), from, to, op };
+        Feature { id: self.id, kind: FeatureKind::Extrude(extrude) }
+    }
+
+    /// What previews the current values: the feature's add the first time,
+    /// then its change.
+    pub fn preview(&self, doc: &Document) -> Command {
+        match doc.feature(self.id) {
+            Some(_) => Command::SetFeatures(vec![self.feature()]),
+            None => self.command(),
+        }
+    }
+
+    /// The step: the feature's add, which takes the document from before
+    /// the first preview to the current values.
+    pub fn command(&self) -> Command {
+        Command::AddFeatures(vec![(self.at, self.feature())])
+    }
+}
+
+pub struct ExtrudeTool {
+    pub values: Extrusion,
+    /// On a body's face the op follows the drag until one is chosen: out of
+    /// the body joins, into it cuts.
+    op_follows: bool,
     /// On the sketch's plane, in the middle of the regions.
     pub pivot: Vec3,
     pub normal: Vec3,
@@ -91,8 +147,9 @@ pub struct ExtrudeTool {
 
 impl ExtrudeTool {
     /// The tool on `regions` of sketch `sketch`, `None` when the sketch is
-    /// not evaluated. Its feature gets a fresh id of `doc`; join is the op
-    /// where the sketch lies on a body's face. `cursor` is in physical pixels.
+    /// not evaluated. Its feature gets a fresh id of `doc`; on a body's face
+    /// the op follows the drag, else it makes a new body. `cursor` is in
+    /// physical pixels.
     pub fn new(
         doc: &mut Document,
         sketch: FeatureId,
@@ -133,7 +190,7 @@ impl ExtrudeTool {
             }
             false => Reading::Plane(side),
         };
-        Some(Self {
+        let values = Extrusion {
             id: doc.new_feature_id(),
             sketch,
             regions,
@@ -142,6 +199,10 @@ impl ExtrudeTool {
             op: if on_face.is_some() { ExtrudeOp::Join } else { ExtrudeOp::New },
             symmetric: false,
             distance: 0.0,
+        };
+        Some(Self {
+            values,
+            op_follows: on_face.is_some(),
             pivot,
             normal,
             camera,
@@ -152,20 +213,18 @@ impl ExtrudeTool {
         })
     }
 
-    /// Takes `op`; join, cut and intersect only with a body to take. Returns
-    /// whether it did.
+    /// Chooses `op`, which then no longer follows the drag; join, cut and
+    /// intersect only with a body to take. Returns whether it did.
     pub fn set_op(&mut self, op: ExtrudeOp) -> bool {
-        let fits = op == ExtrudeOp::New || self.target.is_some();
-        if fits {
-            self.op = op;
-        }
+        let fits = self.values.set_op(op);
+        self.op_follows &= !fits;
         fits
     }
 
-    /// Computes the distance for the current input. `scale` is the UI scale
-    /// factor.
+    /// Computes the distance for the current input, and the op where it
+    /// follows the drag. `scale` is the UI scale factor.
     pub fn update(&mut self, keys: Keys, unit: Unit, scale: f32) {
-        self.distance = match self.typed.value() {
+        let distance = match self.typed.value() {
             Some(typed) => unit.to_mm(typed),
             None => {
                 let dragged = self.dragged();
@@ -175,6 +234,12 @@ impl ExtrudeTool {
                 }
             }
         };
+        let values = &mut self.values;
+        values.distance = distance;
+        if self.op_follows {
+            let into = values.distance < 0.0 && !values.symmetric;
+            values.op = if into { ExtrudeOp::Cut } else { ExtrudeOp::Join };
+        }
     }
 
     /// The distance the pointer dragged since the start, along the normal.
@@ -194,42 +259,12 @@ impl ExtrudeTool {
         }
     }
 
-    /// The feature for the current values.
-    pub fn feature(&self) -> Feature {
-        let d = self.distance;
-        let (from, to) = match self.symmetric {
-            true => (-d.abs() / 2.0, d.abs() / 2.0),
-            false => (d.min(0.0), d.max(0.0)),
-        };
-        let op = match (self.op.op(), self.target) {
-            (Some(op), Some(target)) => Combine::With(op, target),
-            _ => Combine::New,
-        };
-        let extrude = Extrude { sketch: self.sketch, regions: self.regions.clone(), from, to, op };
-        Feature { id: self.id, kind: FeatureKind::Extrude(extrude) }
-    }
-
-    /// What previews the current values: the feature's add the first time,
-    /// then its change.
-    pub fn preview(&self, doc: &Document) -> Command {
-        match doc.feature(self.id) {
-            Some(_) => Command::SetFeatures(vec![self.feature()]),
-            None => self.command(),
-        }
-    }
-
-    /// The step the tool commits: the feature's add, which takes the
-    /// document from before the first preview to the current values.
-    pub fn command(&self) -> Command {
-        Command::AddFeatures(vec![(self.at, self.feature())])
-    }
-
     /// Writes the distance as typed or as it is.
     pub fn write_value(&self, out: &mut String, display: &Display) {
         let symbol = display.unit.symbol();
         let _ = match self.typed.typing() {
             true => write!(out, "{}| {symbol}", self.typed.text()),
-            false => write!(out, "{:.*} {symbol}", display.decimals, display.unit.length(self.distance)),
+            false => write!(out, "{:.*} {symbol}", display.decimals, display.unit.length(self.values.distance)),
         };
     }
 }
@@ -259,6 +294,7 @@ impl App {
         self.hover_viewport(None);
         let Some(window) = &self.window else { return };
         let grab = PointerGrab::start(window, event_loop, self.cursor);
+        self.set_last_op(Some(LastOp::Extrude(tool.values.clone())));
         self.modal = Some(Modal::Extrude { tool: Box::new(tool), grab });
         self.update_extrude();
     }
@@ -325,7 +361,7 @@ impl App {
     /// `S` during the extrude.
     pub(super) fn toggle_symmetric(&mut self) {
         let Some(Modal::Extrude { tool, .. }) = &mut self.modal else { return };
-        tool.symmetric = !tool.symmetric;
+        tool.values.symmetric = !tool.values.symmetric;
         self.update_extrude();
     }
 
@@ -343,25 +379,31 @@ impl App {
         let keys = self.tool_keys();
         let Some(Modal::Extrude { tool, .. }) = &mut self.modal else { return };
         tool.update(keys, self.display.unit, self.ui.scale_factor);
-        let command = tool.preview(&self.doc);
+        let values = tool.values.clone();
         let before = self.doc.mark();
-        self.doc.preview(command);
+        self.doc.preview(values.preview(&self.doc));
         self.document_previewed(before);
+        self.show_last_op(LastOp::Extrude(values));
     }
 
-    /// Ends the extrude: commits it as one step, or with `cancel` or
-    /// without a length takes the preview back.
+    /// Ends the extrude: commits it as one step, whose values the adjust
+    /// panel then changes, or with `cancel` or without a length takes the
+    /// preview back.
     pub(super) fn end_extrude(&mut self, tool: &ExtrudeTool, cancel: bool) {
-        if cancel || tool.distance == 0.0 {
+        let values = &tool.values;
+        if cancel || values.distance == 0.0 {
             if !cancel {
                 self.notice = Some("An extrude needs a length".into());
             }
+            self.set_last_op(None);
             let before = self.doc.mark();
             if self.doc.cancel() {
                 self.document_previewed(before);
             }
             return;
         }
-        self.commit(tool.command());
+        if self.commit(values.command()) {
+            self.set_last_op(Some(LastOp::Extrude(values.clone())));
+        }
     }
 }

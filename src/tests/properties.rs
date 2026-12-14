@@ -47,7 +47,7 @@ fn a_last_move_changes_its_distance() {
         value: TransformValue::Move(Vec3::X * 20.0),
     };
     assert_eq!(op.value(Field::Move(0)), 20.0);
-    let op = op.with(Field::Move(1), 5.0);
+    let op = op.with(Field::Move(1), 5.0).unwrap();
     let Command::SetTransforms(moves) = op.command() else {
         panic!();
     };
@@ -56,7 +56,7 @@ fn a_last_move_changes_its_distance() {
 
 #[test]
 fn a_last_add_changes_its_body() {
-    let op = LastOp::Add { at: 1, id: ID, solid: solid() }.with(Field::Dimension(0), 2.5);
+    let op = LastOp::Add { at: 1, id: ID, solid: solid() }.with(Field::Dimension(0), 2.5).unwrap();
     let bigger = Solid { source: Source::Shape(Shape::Sphere { radius: 2.5 }), ..solid() };
     assert_eq!(op.command(), Command::AddFeatures(vec![(1, Feature { id: ID, kind: FeatureKind::Solid(bigger) })]));
     assert_eq!(op.rows().len(), 2);
@@ -73,7 +73,7 @@ fn a_last_hole_changes_its_diameter_and_depth() {
     let target = BodyId(4);
     let op = LastOp::Hole { at: 2, id: ID, target, hole };
     assert_eq!(op.value(Field::Diameter), 0.5);
-    let op = op.with(Field::Diameter, 5.0).with(Field::Depth, 2.0);
+    let op = op.with(Field::Diameter, 5.0).unwrap().with(Field::Depth, 2.0).unwrap();
     let wider = Hole {
         diameter: 5.0,
         depth: 2.0,

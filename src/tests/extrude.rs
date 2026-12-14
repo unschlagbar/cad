@@ -77,7 +77,7 @@ fn extrude_of(feature: &Feature) -> &Extrude {
 
 /// Previews the tool's values as the app does on every input.
 fn preview(doc: &mut Document, tool: &ExtrudeTool) {
-    let command = tool.preview(doc);
+    let command = tool.values.preview(doc);
     doc.preview(command);
 }
 
@@ -85,21 +85,21 @@ fn preview(doc: &mut Document, tool: &ExtrudeTool) {
 fn a_drag_previews_and_the_commit_is_one_step_that_undoes_and_redoes() {
     let (mut doc, sketch) = rectangle_on_top();
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
-    assert_eq!(tool.op, ExtrudeOp::New);
+    assert_eq!(tool.values.op, ExtrudeOp::New);
     tool.update(Keys::default(), Unit::Mm, 1.0);
     preview(&mut doc, &tool);
-    assert!(matches!(tool.preview(&doc), Command::SetFeatures(_)), "the add is previewed once, then changed");
+    assert!(matches!(tool.values.preview(&doc), Command::SetFeatures(_)), "the add is previewed once, then changed");
     tool.pointer.motion(0.0, -40.0, Keys::default());
     tool.update(Keys::default(), Unit::Mm, 1.0);
     preview(&mut doc, &tool);
     tool.pointer.motion(0.0, -60.0, Keys::default());
     tool.update(Keys::default(), Unit::Mm, 1.0);
     preview(&mut doc, &tool);
-    assert!(tool.distance > 0.0, "up in a front view is up along the top plane's normal");
+    assert!(tool.values.distance > 0.0, "up in a front view is up along the top plane's normal");
     assert_eq!(doc.tops().count(), 1);
 
-    assert!(doc.commit(tool.command()));
-    let distance = tool.distance;
+    assert!(doc.commit(tool.values.command()));
+    let distance = tool.values.distance;
     let check = |doc: &Document| {
         let extrude = doc.features().iter().find(|f| matches!(f.kind, FeatureKind::Extrude(_))).map(extrude_of).unwrap();
         assert_eq!((extrude.from, extrude.to, extrude.op), (0.0, distance, Combine::New));
@@ -118,12 +118,12 @@ fn a_drag_previews_and_the_commit_is_one_step_that_undoes_and_redoes() {
 fn on_a_face_the_op_joins_its_body_and_x_cuts_it() {
     let (mut doc, block, sketch) = circle_on_a_box();
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
-    assert_eq!(tool.op, ExtrudeOp::Join);
-    assert_eq!(extrude_of(&tool.feature()).op, Combine::With(Op::Union, block));
+    assert_eq!(tool.values.op, ExtrudeOp::Join);
+    assert_eq!(extrude_of(&tool.values.feature()).op, Combine::With(Op::Union, block));
     assert!(tool.set_op(ExtrudeOp::Cut));
     type_value(&mut tool, "3-");
     preview(&mut doc, &tool);
-    assert!(doc.commit(tool.command()));
+    assert!(doc.commit(tool.values.command()));
     let extrude = extrude_of(doc.features().last().unwrap());
     assert_eq!((extrude.from, extrude.to, extrude.op), (-3.0, 0.0, Combine::With(Op::Difference, block)));
     assert!(doc.errors().is_empty());
@@ -136,15 +136,15 @@ fn join_takes_the_only_body_and_is_refused_without_one() {
     let (mut doc, sketch) = rectangle_on_top();
     let mut alone = tool(&mut doc, sketch, ViewPreset::Front);
     assert!(!alone.set_op(ExtrudeOp::Join));
-    assert_eq!(alone.op, ExtrudeOp::New);
+    assert_eq!(alone.values.op, ExtrudeOp::New);
 
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     let body = block.id.body();
     assert!(doc.commit(doc.adding(vec![block])));
     let mut with_body = tool(&mut doc, sketch, ViewPreset::Front);
-    assert_eq!(with_body.op, ExtrudeOp::New, "a sketch on a plane makes a new body");
+    assert_eq!(with_body.values.op, ExtrudeOp::New, "a sketch on a plane makes a new body");
     assert!(with_body.set_op(ExtrudeOp::Intersect));
-    assert_eq!(extrude_of(&with_body.feature()).op, Combine::With(Op::Intersection, body));
+    assert_eq!(extrude_of(&with_body.values.feature()).op, Combine::With(Op::Intersection, body));
 }
 
 #[test]
@@ -153,13 +153,13 @@ fn typed_values_are_in_the_display_unit_and_symmetric_halves_them() {
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
     tool.typed.type_char('4');
     tool.update(Keys::default(), Unit::Cm, 1.0);
-    assert_eq!(tool.distance, 40.0);
-    tool.symmetric = true;
-    let extrude = tool.feature();
+    assert_eq!(tool.values.distance, 40.0);
+    tool.values.symmetric = true;
+    let extrude = tool.values.feature();
     assert_eq!((extrude_of(&extrude).from, extrude_of(&extrude).to), (-20.0, 20.0));
     tool.typed.type_char('-');
     tool.update(Keys::default(), Unit::Cm, 1.0);
-    let extrude = tool.feature();
+    let extrude = tool.values.feature();
     assert_eq!((extrude_of(&extrude).from, extrude_of(&extrude).to), (-20.0, 20.0), "symmetric ignores the sign");
 }
 
@@ -171,7 +171,7 @@ fn looking_along_the_normal_the_pointer_drags_up_toward_the_viewer() {
         tool.pointer.motion(0.0, -50.0, Keys::default());
         tool.update(Keys::default(), Unit::Mm, 1.0);
         let expected = 50.0 * camera(view).world_per_pixel(viewport().extent.height, tool.pivot);
-        assert!((tool.distance - sign * expected).abs() < 1e-9, "{view:?}: {}", tool.distance);
+        assert!((tool.values.distance - sign * expected).abs() < 1e-9, "{view:?}: {}", tool.values.distance);
     }
 }
 
@@ -182,6 +182,44 @@ fn ctrl_snaps_the_dragged_distance_to_the_move_step() {
     tool.pointer.motion(0.0, -77.0, Keys::default());
     tool.update(Keys { snap: true, fine: false }, Unit::Mm, 1.0);
     let step = crate::app::tool_input::length_step(&camera(ViewPreset::Front), viewport(), tool.pivot, Unit::Mm, 1.0, false);
-    assert!(tool.distance > 0.0);
-    assert!((tool.distance / step - (tool.distance / step).round()).abs() < 1e-9);
+    assert!(tool.values.distance > 0.0);
+    assert!((tool.values.distance / step - (tool.values.distance / step).round()).abs() < 1e-9);
+}
+
+#[test]
+fn on_a_face_the_op_follows_the_drag_until_one_is_chosen() {
+    let (mut doc, _, sketch) = circle_on_a_box();
+    let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
+    type_value(&mut tool, "3-");
+    assert_eq!(tool.values.op, ExtrudeOp::Cut, "into the body cuts");
+    tool.typed.clear();
+    type_value(&mut tool, "3");
+    assert_eq!(tool.values.op, ExtrudeOp::Join, "out of it joins");
+    assert!(tool.set_op(ExtrudeOp::New));
+    type_value(&mut tool, "-");
+    assert_eq!(tool.values.op, ExtrudeOp::New, "a chosen op stays");
+}
+
+#[test]
+fn the_adjust_panel_changes_the_committed_extrude_in_place() {
+    use crate::app::properties::LastOp;
+    use crate::ui::Field;
+
+    let (mut doc, block, sketch) = circle_on_a_box();
+    let mut running = tool(&mut doc, sketch, ViewPreset::Front);
+    type_value(&mut running, "3");
+    preview(&mut doc, &running);
+    assert!(doc.commit(running.values.command()));
+    let op = LastOp::Extrude(running.values.clone());
+    assert_eq!(op.value(Field::Op), 1.0, "join");
+    let changed = op.with(Field::Distance, 7.0).unwrap().with(Field::Op, 2.0).unwrap().with(Field::Symmetric, 1.0).unwrap();
+    doc.amend(changed.command());
+    let extrude = extrude_of(doc.features().last().unwrap());
+    assert_eq!((extrude.from, extrude.to, extrude.op), (-3.5, 3.5, Combine::With(Op::Difference, block)));
+    assert!(doc.undo());
+    assert!(doc.features().iter().all(|f| !matches!(f.kind, FeatureKind::Extrude(_))), "one undo takes the amended step out");
+
+    let (mut doc, sketch) = rectangle_on_top();
+    let alone = tool(&mut doc, sketch, ViewPreset::Front);
+    assert!(LastOp::Extrude(alone.values.clone()).with(Field::Op, 1.0).is_err(), "join without a body");
 }

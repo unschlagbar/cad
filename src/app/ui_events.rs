@@ -4,7 +4,7 @@
 
 use iron_oxide::{
     primitives::Vec2,
-    ui::{MenuEntry, UiEvent},
+    ui::{MenuEntry, UiEvent, ValueChange},
 };
 use winit::{event::MouseButton, event_loop::ActiveEventLoop};
 
@@ -52,6 +52,8 @@ impl App {
                     self.run(event_loop, action);
                 }
                 (message, UiEvent::Value(change)) => self.field_changed(message, change),
+                (message, UiEvent::Choice(i)) => self.field_changed(message, ValueChange::Commit(i as f64)),
+                (message, UiEvent::Toggle(on)) => self.field_changed(message, ValueChange::Commit(f64::from(u8::from(on)))),
                 _ => {}
             }
             self.set_display(display);
