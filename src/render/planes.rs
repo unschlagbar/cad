@@ -1,47 +1,62 @@
 //! The origin planes, drawn in the scene pass after the grid: each a
 //! translucent square with an outline (`shaders/plane.slang`), depth tested
-//! against the bodies, not writing depth.
+//! against the bodies. Where planes overlap, every outline shows but only
+//! the nearest fill: the outlines are drawn first, then the fills' depth a
+//! little farther back, then the fills where they are the nearest.
 
 use iron_oxide::graphics::{VkBase, as_bytes};
 use pyronyx::vk;
 
-use super::{Highlights, OrbitCamera, bodies, pipeline, pipeline::PipelineDesc, scene_pass};
+use super::{Highlights, OrbitCamera, bodies, pipeline, pipeline::{Color, PipelineDesc}, scene_pass};
 use crate::doc::{OriginPlane, Selected};
 use crate::math::{Mat4, Transform, Vec3};
 
 /// The outline's width, in logical pixels.
 const OUTLINE_WIDTH: f32 = 1.5;
+/// How much farther the depth pass puts the fills, relative to their depth:
+/// far above the rounding between pipelines, far below the gap between planes
+/// except where they cross.
+const DEPTH_PASS_SCALE: f32 = 1.0 - 1e-5;
 
-/// Matches `Push` in `shaders/plane.slang`.
+/// Matches `PlanePush` in `shaders/plane.slang`.
 #[repr(C)]
 struct PlanePush {
     clip_from_local: [[f32; 4]; 4],
     state: u32,
     outline: f32,
+    depth_scale: f32,
 }
 
 pub struct Planes {
     layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
+    /// The outlines, the fills' depth, and the fills.
+    passes: [(vk::Pipeline, f32); 3],
 }
 
 impl Planes {
     pub fn new(base: &VkBase, scene_pass: vk::RenderPass) -> Self {
         let stages = vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment;
         let layout = pipeline::push_layout(base, stages, size_of::<PlanePush>());
-        let desc = PipelineDesc {
-            spv: include_bytes!("../../spv/plane.spv"),
-            vertex: c"vsmain",
-            fragment: c"fsmain",
-            samples: scene_pass::SAMPLES,
-            bindings: &[],
-            attributes: &[],
-            cull: vk::CullModeFlags::None,
-            depth_write: false,
-            blend: true,
+        let create = |fragment, depth_write, color| {
+            let desc = PipelineDesc {
+                spv: include_bytes!("../../spv/plane.spv"),
+                vertex: c"vsmain",
+                fragment,
+                samples: scene_pass::SAMPLES,
+                bindings: &[],
+                attributes: &[],
+                cull: vk::CullModeFlags::None,
+                depth_write,
+                color,
+            };
+            pipeline::create(base, scene_pass, layout, &desc)
         };
-        let pipeline = pipeline::create(base, scene_pass, layout, &desc);
-        Self { layout, pipeline }
+        let passes = [
+            (create(c"fsoutline", false, Color::Blended), 1.0),
+            (create(c"fsfill", true, Color::Off), DEPTH_PASS_SCALE),
+            (create(c"fsfill", false, Color::Blended), 1.0),
+        ];
+        Self { layout, passes }
     }
 
     /// Draws the origin planes as squares of half side `half`.
@@ -54,24 +69,30 @@ impl Planes {
         highlights: Highlights,
         scale_factor: f32,
     ) {
-        cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, self.pipeline);
         let clip_from_world = projection * camera.view();
-        for plane in OriginPlane::ALL {
-            let square = Transform { scale: Vec3::ONE * half, ..plane.frame() };
-            let push = PlanePush {
-                clip_from_local: (clip_from_world * square.matrix()).to_f32(),
-                state: bodies::highlight_state(&Selected::Plane(plane), highlights),
-                outline: OUTLINE_WIDTH * scale_factor,
-            };
-            // `PlanePush` is f32 and u32 data without padding.
-            let bytes = unsafe { as_bytes(std::slice::from_ref(&push)) };
-            cmd.push_constants(self.layout, vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment, 0, bytes);
-            cmd.draw(6, 1, 0, 0);
+        let stages = vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment;
+        for (pipeline, depth_scale) in self.passes {
+            cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, pipeline);
+            for plane in OriginPlane::ALL {
+                let square = Transform { scale: Vec3::ONE * half, ..plane.frame() };
+                let push = PlanePush {
+                    clip_from_local: (clip_from_world * square.matrix()).to_f32(),
+                    state: bodies::highlight_state(&Selected::Plane(plane), highlights),
+                    outline: OUTLINE_WIDTH * scale_factor,
+                    depth_scale,
+                };
+                // `PlanePush` is f32 and u32 data without padding.
+                let bytes = unsafe { as_bytes(std::slice::from_ref(&push)) };
+                cmd.push_constants(self.layout, stages, 0, bytes);
+                cmd.draw(6, 1, 0, 0);
+            }
         }
     }
 
     pub fn destroy(&self, device: &vk::Device) {
-        device.destroy_pipeline(self.pipeline, None);
+        for (pipeline, _) in self.passes {
+            device.destroy_pipeline(pipeline, None);
+        }
         device.destroy_pipeline_layout(self.layout, None);
     }
 }

@@ -19,8 +19,18 @@ pub struct PipelineDesc<'a> {
     pub attributes: &'a [vk::VertexInputAttributeDescription],
     pub cull: vk::CullModeFlags,
     pub depth_write: bool,
-    /// Blends by the fragment's alpha over what is drawn.
-    pub blend: bool,
+    pub color: Color,
+}
+
+/// What a pipeline does with its fragments' colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Color {
+    /// Writes it.
+    Opaque,
+    /// Blends it by its alpha over what is drawn.
+    Blended,
+    /// Writes none: a pass for depth only.
+    Off,
 }
 
 /// A pipeline layout with one range of `size` push constants for `stages`.
@@ -113,14 +123,17 @@ pub fn create(
         ..Default::default()
     };
     let blend_attachment = vk::PipelineColorBlendAttachmentState {
-        blend_enable: if desc.blend { vk::TRUE } else { vk::FALSE },
+        blend_enable: if desc.color == Color::Blended { vk::TRUE } else { vk::FALSE },
         src_color_blend_factor: vk::BlendFactor::SrcAlpha,
         dst_color_blend_factor: vk::BlendFactor::OneMinusSrcAlpha,
         color_blend_op: vk::BlendOp::Add,
         src_alpha_blend_factor: vk::BlendFactor::One,
         dst_alpha_blend_factor: vk::BlendFactor::OneMinusSrcAlpha,
         alpha_blend_op: vk::BlendOp::Add,
-        color_write_mask: vk::ColorComponentFlags::RGBA,
+        color_write_mask: match desc.color {
+            Color::Off => vk::ColorComponentFlags::empty(),
+            _ => vk::ColorComponentFlags::RGBA,
+        },
     };
     let color_blend = vk::PipelineColorBlendStateCreateInfo {
         attachment_count: 1,

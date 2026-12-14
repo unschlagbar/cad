@@ -43,7 +43,7 @@ impl Grid {
             attributes: &[],
             cull: vk::CullModeFlags::None,
             depth_write: false,
-            blend: true,
+            color: pipeline::Color::Blended,
         };
         let pipeline = pipeline::create(base, scene_pass, layout, &desc);
         Self { layout, pipeline }
