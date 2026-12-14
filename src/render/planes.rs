@@ -1,8 +1,9 @@
 //! The origin planes, drawn in the scene pass after the grid: each a
 //! translucent square with an outline (`shaders/plane.slang`), depth tested
-//! against the bodies. Where planes overlap, every outline shows but only
-//! the nearest fill: the outlines are drawn first, then the fills' depth a
-//! little farther back, then the fills where they are the nearest.
+//! against the bodies. Where planes overlap, every outline shows, and of
+//! the planes that are not lit only the nearest fill: the outlines are drawn
+//! first, then the lit planes' fills whole, then the other fills' depth a
+//! little farther back, then those fills where they are the nearest.
 
 use iron_oxide::graphics::{VkBase, as_bytes};
 use pyronyx::vk;
@@ -30,7 +31,9 @@ struct PlanePush {
 pub struct Planes {
     layout: vk::PipelineLayout,
     /// The outlines, the fills' depth, and the fills.
-    passes: [(vk::Pipeline, f32); 3],
+    outline: vk::Pipeline,
+    depth: vk::Pipeline,
+    fill: vk::Pipeline,
 }
 
 impl Planes {
@@ -51,12 +54,12 @@ impl Planes {
             };
             pipeline::create(base, scene_pass, layout, &desc)
         };
-        let passes = [
-            (create(c"fsoutline", false, Color::Blended), 1.0),
-            (create(c"fsfill", true, Color::Off), DEPTH_PASS_SCALE),
-            (create(c"fsfill", false, Color::Blended), 1.0),
-        ];
-        Self { layout, passes }
+        Self {
+            layout,
+            outline: create(c"fsoutline", false, Color::Blended),
+            depth: create(c"fsfill", true, Color::Off),
+            fill: create(c"fsfill", false, Color::Blended),
+        }
     }
 
     /// Draws the origin planes as squares of half side `half`.
@@ -71,13 +74,22 @@ impl Planes {
     ) {
         let clip_from_world = projection * camera.view();
         let stages = vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment;
-        for (pipeline, depth_scale) in self.passes {
+        let state = |plane| bodies::highlight_state(&Selected::Plane(plane), highlights);
+        let lit = |plane| state(plane) != 0;
+        let passes: [(_, f32, &dyn Fn(OriginPlane) -> bool); 4] = [
+            (self.outline, 1.0, &|_| true),
+            // A selected or hovered plane is never hidden by the planes in front.
+            (self.fill, 1.0, &lit),
+            (self.depth, DEPTH_PASS_SCALE, &|plane| !lit(plane)),
+            (self.fill, 1.0, &|plane| !lit(plane)),
+        ];
+        for (pipeline, depth_scale, drawn) in passes {
             cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, pipeline);
-            for plane in OriginPlane::ALL {
+            for plane in OriginPlane::ALL.into_iter().filter(|&plane| drawn(plane)) {
                 let square = Transform { scale: Vec3::ONE * half, ..plane.frame() };
                 let push = PlanePush {
                     clip_from_local: (clip_from_world * square.matrix()).to_f32(),
-                    state: bodies::highlight_state(&Selected::Plane(plane), highlights),
+                    state: state(plane),
                     outline: OUTLINE_WIDTH * scale_factor,
                     depth_scale,
                 };
@@ -90,7 +102,7 @@ impl Planes {
     }
 
     pub fn destroy(&self, device: &vk::Device) {
-        for (pipeline, _) in self.passes {
+        for pipeline in [self.outline, self.depth, self.fill] {
             device.destroy_pipeline(pipeline, None);
         }
         device.destroy_pipeline_layout(self.layout, None);
