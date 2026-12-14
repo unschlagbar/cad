@@ -496,3 +496,18 @@ fn picks_make_a_constraint_in_any_order() {
     assert_eq!(pick(ConstraintKind::Parallel, &[a, a]), Picked::Wrong);
     assert_eq!(pick(ConstraintKind::Horizontal, &[a, b]), Picked::Wrong);
 }
+
+#[test]
+fn the_sketchs_own_line_on_a_model_edge_is_nearer_than_the_edge() {
+    use crate::sketch::Reference;
+
+    let mut sketch = Sketch::new();
+    let edge = sketch.add_reference(Reference::Line([3.0, 0.0], [3.0, 10.0]));
+    let corner = sketch.add_reference(Reference::Point([3.0, 0.0]));
+    let (a, b) = (sketch.add_point([3.0, 2.0]), sketch.add_point([3.0, 8.0]));
+    let line = sketch.add_line(a, b).unwrap();
+    assert_eq!(sketch.nearest([3.0, 5.0], 0.5, &[]), Some(line), "on both, the sketch's line");
+    assert_eq!(sketch.nearest([3.01, 2.0], 0.5, &[]), Some(a), "a point before any curve");
+    assert_eq!(sketch.nearest([3.0, 9.0], 0.5, &[]), Some(edge), "past the line, the edge");
+    assert_eq!(sketch.nearest([3.0, 0.1], 0.5, &[]), Some(corner));
+}

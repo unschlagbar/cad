@@ -19,18 +19,22 @@ pub enum Anchor {
 }
 
 impl Sketch {
-    /// The entity nearest `at` within `reach`: a point before any curve,
-    /// skipping `skip` and references' handles.
+    /// The entity nearest `at` within `reach`: a point before any curve, and
+    /// of each the sketch's own before references (a line drawn on a model
+    /// edge is taken, not the edge), skipping `skip` and references' handles.
     pub fn nearest(&self, at: [f64; 2], reach: f64, skip: &[EntityId]) -> Option<EntityId> {
-        let within = |points: bool| {
+        let within = |points: bool, references: bool| {
             (self.entities.iter())
-                .filter(|(id, e)| matches!(e, Entity::Point { .. }) == points && !skip.contains(id) && !(points && self.is_handle(**id)))
+                .filter(|(id, e)| matches!(e, Entity::Point { .. }) == points && self.is_reference(**id) == references)
+                .filter(|(id, _)| !skip.contains(id) && !(points && self.is_handle(**id)))
                 .filter_map(|(&id, _)| Some((id, self.distance_to(id, at)?)))
                 .filter(|&(_, d)| d <= reach)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(id, _)| id)
         };
-        within(true).or_else(|| within(false))
+        (within(true, false).or_else(|| within(true, true)))
+            .or_else(|| within(false, false))
+            .or_else(|| within(false, true))
     }
 
     /// Where a point drawn at `at` goes: onto the nearest point or curve
