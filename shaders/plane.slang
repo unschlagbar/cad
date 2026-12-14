@@ -30,7 +30,7 @@ struct VSOutput
 };
 
 [shader("vertex")]
-VSOutput vsmain(uint id : SV_VertexID)
+VSOutput vsmain(uint id : SV_VulkanVertexID)
 {
     uint corner = CORNERS[id];
     float2 local = float2(corner & 1, corner >> 1) * 2.0 - 1.0;
