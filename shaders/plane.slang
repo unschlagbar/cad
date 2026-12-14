@@ -1,19 +1,26 @@
-// An origin plane: the square from -1 to 1 in its frame, translucent, with
-// an outline inside its edge of constant pixel width. Outlines and fills are
-// drawn apart, so where planes overlap only the nearest one's fill shows.
+// The origin planes, all three in one draw of 18 vertices: each the square
+// from -1 to 1 in its frame, translucent, with an outline inside its edge
+// of constant pixel width. A plane the draw leaves out is a triangle without
+// area. Where planes overlap only the nearest fill of those not lit shows.
 import body;
 
-// Matches `PlanePush` in `src/render/planes.rs`.
+// Matches `PlanePush` in `src/render/planes.rs`: 128 bytes, the push
+// constants every device has.
 struct PlanePush
 {
-    float4x4 clipFromLocal;
-    // `SELECTED` and `HOVERED` bits.
-    uint state;
+    // The planes' common centre in clip space.
+    float4 origin;
+    // Per plane, its local X and Y axes times its half side, in clip space.
+    float4 axes[6];
     // The outline's width, physical pixels.
     float outline;
     // Scales the depth: below 1 for the depth pass, so the fill drawn after
     // it passes only where its plane is the nearest.
     float depthScale;
+    // Per plane, 8 bits of `SELECTED` and `HOVERED`.
+    uint states;
+    // The planes this draw covers, one bit each.
+    uint drawn;
 };
 
 [[vk::push_constant]]
@@ -25,45 +32,53 @@ static const float OUTLINE_ALPHA = 0.45;
 static const float HIGHLIGHT_FILL_ALPHA = 0.16;
 static const float HIGHLIGHT_OUTLINE_ALPHA = 1.0;
 
-static const uint CORNERS[6] = { 0, 1, 2, 2, 1, 3 };
+// The corners of a square's two triangles, 0 to 3, two bits each.
+static const uint CORNERS = 0xDA4;
 
 struct VSOutput
 {
     float4 position : SV_Position;
     float2 local : LOCAL;
+    nointerpolation uint state : STATE;
 };
 
 [shader("vertex")]
 VSOutput vsmain(uint id : SV_VulkanVertexID)
 {
-    uint corner = CORNERS[id];
+    uint plane = id / 6;
+    uint corner = CORNERS >> (2 * (id % 6)) & 3;
     float2 local = float2(corner & 1, corner >> 1) * 2.0 - 1.0;
     VSOutput output;
-    output.position = mul(push.clipFromLocal, float4(local, 0.0, 1.0));
+    output.position = push.origin + push.axes[2 * plane] * local.x + push.axes[2 * plane + 1] * local.y;
     output.position.z *= push.depthScale;
+    if ((push.drawn >> plane & 1) == 0)
+        output.position = float4(0.0, 0.0, 0.0, 1.0);
     output.local = local;
+    output.state = push.states >> (8 * plane) & 0xff;
     return output;
 }
 
-float3 color()
+float3 color(uint state)
 {
-    return push.state != 0 ? highlightColor(push.state) : COLOR;
+    return state != 0 ? highlightColor(state) : COLOR;
 }
 
-// The outline alone.
+// The outline, and for a lit plane its fill too.
 [shader("fragment")]
 float4 fsoutline(VSOutput input) : SV_Target
 {
     // Pixels to the nearer edge.
     float2 inside = (1.0 - abs(input.local)) / fwidth(input.local);
     float edge = saturate(push.outline + 0.5 - min(inside.x, inside.y));
-    float alpha = push.state != 0 ? HIGHLIGHT_OUTLINE_ALPHA : OUTLINE_ALPHA;
-    return float4(color(), alpha * edge);
+    bool lit = input.state != 0;
+    float fill = lit ? HIGHLIGHT_FILL_ALPHA : 0.0;
+    float outline = lit ? HIGHLIGHT_OUTLINE_ALPHA : OUTLINE_ALPHA;
+    return float4(color(input.state), lerp(fill, outline, edge));
 }
 
-// The fill alone; the depth pass runs it too, writing no colour.
+// The fill; the depth pass runs it too, writing no colour.
 [shader("fragment")]
 float4 fsfill(VSOutput input) : SV_Target
 {
-    return float4(color(), push.state != 0 ? HIGHLIGHT_FILL_ALPHA : FILL_ALPHA);
+    return float4(color(input.state), input.state != 0 ? HIGHLIGHT_FILL_ALPHA : FILL_ALPHA);
 }

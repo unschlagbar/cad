@@ -1,8 +1,9 @@
 //! The origin planes, drawn in the scene pass after the grid: each a
 //! translucent square with an outline (`shaders/plane.slang`), depth tested
-//! against the bodies. Where planes overlap, every outline shows, and of
-//! the planes that are not lit only the nearest fill: the outlines are drawn
-//! first, then the lit planes' fills whole, then the other fills' depth a
+//! against the bodies. Each pass is one draw of all three planes, a mask
+//! saying which it covers. Where planes overlap, every outline shows, and of
+//! the planes that are not lit only the nearest fill: the outlines and the
+//! lit planes' whole fills are drawn first, then the other fills' depth a
 //! little farther back, then those fills where they are the nearest.
 
 use iron_oxide::graphics::{VkBase, as_bytes};
@@ -22,15 +23,17 @@ const DEPTH_PASS_SCALE: f32 = 1.0 - 1e-5;
 /// Matches `PlanePush` in `shaders/plane.slang`.
 #[repr(C)]
 struct PlanePush {
-    clip_from_local: [[f32; 4]; 4],
-    state: u32,
+    origin: [f32; 4],
+    axes: [[f32; 4]; 6],
     outline: f32,
     depth_scale: f32,
+    states: u32,
+    drawn: u32,
 }
 
 pub struct Planes {
     layout: vk::PipelineLayout,
-    /// The outlines, the fills' depth, and the fills.
+    /// The outlines with the lit fills, the other fills' depth, and those fills.
     outline: vk::Pipeline,
     depth: vk::Pipeline,
     fill: vk::Pipeline,
@@ -62,7 +65,8 @@ impl Planes {
         }
     }
 
-    /// Draws the origin planes as squares of half side `half`.
+    /// Draws the origin planes as squares of half side `half`: three draws,
+    /// one when all are lit.
     pub fn draw(
         &self,
         cmd: vk::CommandBuffer,
@@ -73,31 +77,36 @@ impl Planes {
         scale_factor: f32,
     ) {
         let clip_from_world = projection * camera.view();
+        let mut push = PlanePush {
+            // The planes' frames are centred on the world's origin.
+            origin: clip_from_world.to_f32()[3],
+            axes: [[0.0; 4]; 6],
+            outline: OUTLINE_WIDTH * scale_factor,
+            depth_scale: 1.0,
+            states: 0,
+            drawn: 0,
+        };
+        let mut lit = 0;
+        for (i, plane) in OriginPlane::ALL.into_iter().enumerate() {
+            let square = Transform { scale: Vec3::ONE * half, ..plane.frame() };
+            let [x, y, ..] = (clip_from_world * square.matrix()).to_f32();
+            push.axes[2 * i] = x;
+            push.axes[2 * i + 1] = y;
+            let state = bodies::highlight_state(&Selected::Plane(plane), highlights);
+            push.states |= state << (8 * i);
+            lit |= u32::from(state != 0) << i;
+        }
+        let all = (1 << OriginPlane::ALL.len()) - 1;
+        let passes = [(self.outline, 1.0, all), (self.depth, DEPTH_PASS_SCALE, all & !lit), (self.fill, 1.0, all & !lit)];
         let stages = vk::ShaderStageFlags::Vertex | vk::ShaderStageFlags::Fragment;
-        let state = |plane| bodies::highlight_state(&Selected::Plane(plane), highlights);
-        let lit = |plane| state(plane) != 0;
-        let passes: [(_, f32, &dyn Fn(OriginPlane) -> bool); 4] = [
-            (self.outline, 1.0, &|_| true),
-            // A selected or hovered plane is never hidden by the planes in front.
-            (self.fill, 1.0, &lit),
-            (self.depth, DEPTH_PASS_SCALE, &|plane| !lit(plane)),
-            (self.fill, 1.0, &|plane| !lit(plane)),
-        ];
-        for (pipeline, depth_scale, drawn) in passes {
+        for (pipeline, depth_scale, drawn) in passes.into_iter().filter(|&(.., drawn)| drawn != 0) {
+            push.depth_scale = depth_scale;
+            push.drawn = drawn;
             cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, pipeline);
-            for plane in OriginPlane::ALL.into_iter().filter(|&plane| drawn(plane)) {
-                let square = Transform { scale: Vec3::ONE * half, ..plane.frame() };
-                let push = PlanePush {
-                    clip_from_local: (clip_from_world * square.matrix()).to_f32(),
-                    state: state(plane),
-                    outline: OUTLINE_WIDTH * scale_factor,
-                    depth_scale,
-                };
-                // `PlanePush` is f32 and u32 data without padding.
-                let bytes = unsafe { as_bytes(std::slice::from_ref(&push)) };
-                cmd.push_constants(self.layout, stages, 0, bytes);
-                cmd.draw(6, 1, 0, 0);
-            }
+            // `PlanePush` is f32 and u32 data without padding.
+            let bytes = unsafe { as_bytes(std::slice::from_ref(&push)) };
+            cmd.push_constants(self.layout, stages, 0, bytes);
+            cmd.draw(6 * OriginPlane::ALL.len() as u32, 1, 0, 0);
         }
     }
 
