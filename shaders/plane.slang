@@ -42,6 +42,19 @@ struct VSOutput
     nointerpolation uint state : STATE;
 };
 
+// `push.axes[i]` without indexing by a value computed in the shader (a
+// loop is turned back into that): with it, Intel's Windows driver draws the
+// last plane wrong in orthographic projection.
+float4 axis(uint i)
+{
+    return i == 0 ? push.axes[0]
+        : i == 1 ? push.axes[1]
+        : i == 2 ? push.axes[2]
+        : i == 3 ? push.axes[3]
+        : i == 4 ? push.axes[4]
+        : push.axes[5];
+}
+
 [shader("vertex")]
 VSOutput vsmain(uint id : SV_VulkanVertexID)
 {
@@ -49,7 +62,7 @@ VSOutput vsmain(uint id : SV_VulkanVertexID)
     uint corner = CORNERS >> (2 * (id % 6)) & 3;
     float2 local = float2(corner & 1, corner >> 1) * 2.0 - 1.0;
     VSOutput output;
-    output.position = push.origin + push.axes[2 * plane] * local.x + push.axes[2 * plane + 1] * local.y;
+    output.position = push.origin + axis(2 * plane) * local.x + axis(2 * plane + 1) * local.y;
     output.position.z *= push.depthScale;
     if ((push.drawn >> plane & 1) == 0)
         output.position = float4(0.0, 0.0, 0.0, 1.0);
