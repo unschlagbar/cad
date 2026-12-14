@@ -5,7 +5,7 @@
 use pyronyx::vk::Rect2D;
 use winit::dpi::PhysicalPosition;
 
-use super::{App, redraw::RedrawFlags, selecting::Click};
+use super::{App, redraw::RedrawFlags, selecting::Click, waiting::Waiting};
 use crate::{
     doc::{PickMode, PlaneHit, RayHit, Selected},
     render::{Hit, Lost, Renderer, VIEWPORT_CANVAS},
@@ -37,6 +37,10 @@ impl App {
     pub(super) fn hover_viewport(&mut self, cursor: Option<PhysicalPosition<f64>>) {
         if self.sketching.is_some() {
             return self.sketch_hover(cursor);
+        }
+        if let Some(Waiting::Axis { .. }) = self.waiting {
+            self.clear_hover();
+            return self.hover_waiting_axis(cursor.map(|c| [c.x, c.y]));
         }
         let mode = self.pick_mode();
         let Some(renderer) = &mut self.renderer else {
@@ -106,6 +110,10 @@ impl App {
     /// What a click would select or place a hole on: the hovered sheet,
     /// else the hovered element as the pick mode takes it.
     pub(super) fn hover_target(&self) -> Option<Selected> {
+        if let Some(Waiting::Regions) = self.waiting {
+            let sketch = self.last_sketch();
+            return self.hover.sheet.clone().filter(|sheet| matches!(sheet, Selected::Region(of, _) if Some(*of) == sketch));
+        }
         if let Some(sheet) = &self.hover.sheet {
             return Some(sheet.clone());
         }
@@ -115,9 +123,9 @@ impl App {
 
     /// The selection's pick mode, or faces while the Hole tool waits.
     pub(super) fn pick_mode(&self) -> PickMode {
-        match self.placing_hole {
-            true => PickMode::Faces,
-            false => self.selection.mode(),
+        match self.waiting {
+            Some(Waiting::Hole | Waiting::Regions) => PickMode::Faces,
+            Some(Waiting::Axis { .. }) | None => self.selection.mode(),
         }
     }
 
@@ -126,7 +134,7 @@ impl App {
     /// it; none where the pick mode takes no sheets or the Hole tool waits
     /// for a face.
     fn sheet_under(&self, hit: Option<Hit>) -> Option<Selected> {
-        if self.placing_hole || !self.pick_mode().picks_sheets() {
+        if matches!(self.waiting, Some(Waiting::Hole)) || !self.pick_mode().picks_sheets() {
             return None;
         }
         let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;

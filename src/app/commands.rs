@@ -16,6 +16,7 @@ use super::{
     shortcuts::{Action, Context},
     sketching::{self, SketchTool},
     transform::Tool,
+    waiting::Waiting,
 };
 use crate::{
     doc::{Op, PickMode, select_all},
@@ -294,7 +295,7 @@ impl App {
 
             Action::Undo => self.step_history(true),
             Action::Redo => self.step_history(false),
-            Action::CancelWork if self.placing_hole => self.stop_hole(),
+            Action::CancelWork if self.waiting.is_some() => self.stop_waiting(),
             Action::CancelWork => self.cancel_work(Instant::now()),
 
             Action::Import => self.ask_import(),
@@ -365,7 +366,7 @@ impl App {
                 Action::SketchTool(tool) => tool_running(Some(sketching::Tool::Draw(tool))),
                 Action::ConstraintTool(kind) => tool_running(Some(sketching::Tool::Constrain(kind))),
                 Action::SelectTool => tool_running(None),
-                Action::Hole => self.placing_hole,
+                Action::Hole => matches!(self.waiting, Some(Waiting::Hole)),
                 _ => false,
             };
             let enabled = self.can_run(action);

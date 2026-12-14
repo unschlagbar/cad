@@ -8,7 +8,7 @@ use iron_oxide::primitives::Vec2;
 use pyronyx::vk;
 use winit::{dpi::PhysicalPosition, event_loop::ActiveEventLoop};
 
-use super::{App, modal::Modal, redraw::RedrawFlags};
+use super::{App, modal::Modal, redraw::RedrawFlags, waiting::Waiting};
 use crate::{
     doc::{BodyId, PickMode, Recipe, Selected},
     kernel::{Element, Mesh},
@@ -38,9 +38,10 @@ impl App {
     }
 
     pub(super) fn apply_click(&mut self, click: Click) {
-        match self.placing_hole {
-            true => self.place_hole(),
-            false => self.select(click),
+        match self.waiting {
+            Some(Waiting::Hole) => self.place_hole(),
+            Some(Waiting::Axis { .. } | Waiting::Regions) => self.waiting_clicked(),
+            None => self.select(click),
         }
     }
 

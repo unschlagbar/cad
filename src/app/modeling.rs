@@ -3,7 +3,7 @@
 
 use winit::event_loop::ActiveEventLoop;
 
-use super::{App, properties::LastOp, redraw::RedrawFlags, transform::Tool};
+use super::{App, properties::LastOp, redraw::RedrawFlags, transform::Tool, waiting::Waiting};
 use crate::{
     doc::{Body, BodyId, FeatureKind, Hole, Op, Selected},
     kernel::{Element, Shape},
@@ -74,24 +74,15 @@ impl App {
 
     /// Starts the Hole tool, or stops it when it waits.
     pub(super) fn toggle_hole(&mut self) {
-        match self.placing_hole {
-            true => self.stop_hole(),
-            false => self.start_hole(),
+        match self.waiting {
+            Some(Waiting::Hole) => self.stop_waiting(),
+            _ => self.start_hole(),
         }
     }
 
     /// Starts the Hole tool, which waits for a click on a face.
     pub(super) fn start_hole(&mut self) {
-        self.placing_hole = true;
-        self.refresh_hover();
-        self.redraw.mark(RedrawFlags::SELECTION);
-    }
-
-    pub(super) fn stop_hole(&mut self) {
-        if std::mem::take(&mut self.placing_hole) {
-            self.refresh_hover();
-            self.redraw.mark(RedrawFlags::SELECTION);
-        }
+        self.start_waiting(Waiting::Hole);
     }
 
     /// Places a hole through the hovered face's body at the hovered point,
@@ -112,7 +103,7 @@ impl App {
             self.notice = Some(format!("No hole: {name} is not a solid"));
             return;
         };
-        self.stop_hole();
+        self.stop_waiting();
         let (at, id) = (self.doc.rollback(), feature.id);
         if self.commit(self.doc.adding(vec![feature])) {
             self.set_last_op(Some(LastOp::Hole { at, id, target: hit.body, hole }));

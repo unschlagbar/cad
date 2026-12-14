@@ -2,14 +2,20 @@
 //! properties and the last operation's values. A field is named by a
 //! [`Field`], which its events carry in their message: a number field shows
 //! its value in the display unit, degrees or as a factor, a choice the
-//! index of its option, a switch 1 or 0.
+//! index of its option, a switch 1 or 0, and a pick field names what an
+//! operation takes from the model and, clicked, reports a release.
 
 use iron_oxide::{
     node, rect,
-    ui::{Container, ElementFlags, FlexAxis, NumberField, Segmented, Text, TextInput, Toggle, Ui, UiElement, UiUnit, Unit},
+    ui::{
+        Button, Container, ElementFlags, FlexAxis, NumberField, Segmented, Text, TextInput, Toggle, Ui, UiElement, UiUnit, Unit,
+    },
 };
 
-use super::{caption, field_frame, gap, label, theme::DIM};
+use super::{
+    caption, field_frame, gap, label,
+    theme::{ACCENT, BORDER, CORNER, DIM, FIELD},
+};
 use crate::render::Display;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +46,10 @@ pub enum Field {
     Symmetric,
     /// A revolve's angle.
     Angle,
+    /// The regions an extrude or a revolve sweeps.
+    Regions,
+    /// A revolve's axis.
+    Axis,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +67,8 @@ enum Control {
     Choice(&'static [&'static str]),
     /// On or off, with this label; the value is 1 or 0.
     Switch(&'static str),
+    /// What is picked, as text (`FieldPanel::show_pick`); a click picks again.
+    Pick,
 }
 
 /// Field codes in a message, past a panel's base message.
@@ -83,13 +95,14 @@ impl Field {
             Field::Scale(_) | Field::Factor(_) => Control::Number(Quantity::Factor),
             Field::Op => Control::Choice(&["New", "Join", "Cut", "Intersect"]),
             Field::Symmetric => Control::Switch("Symmetric"),
+            Field::Regions | Field::Axis => Control::Pick,
         }
     }
 
     fn quantity(self) -> Option<Quantity> {
         match self.control() {
             Control::Number(quantity) => Some(quantity),
-            Control::Choice(_) | Control::Switch(_) => None,
+            Control::Choice(_) | Control::Switch(_) | Control::Pick => None,
         }
     }
 
@@ -108,6 +121,8 @@ impl Field {
             Field::Op => 22,
             Field::Symmetric => 23,
             Field::Angle => 24,
+            Field::Regions => 25,
+            Field::Axis => 26,
         }
     }
 
@@ -127,6 +142,8 @@ impl Field {
             22 => Field::Op,
             23 => Field::Symmetric,
             24 => Field::Angle,
+            25 => Field::Regions,
+            26 => Field::Axis,
             _ => return None,
         })
     }
@@ -174,6 +191,20 @@ impl Field {
                 switch.message = message;
                 node!(switch)
             }
+            Control::Pick => node!(
+                Button {
+                    width: UiUnit::Fill(1.0),
+                    height: UiUnit::Fit,
+                    color: FIELD,
+                    border: [1; 4],
+                    border_color: BORDER,
+                    corner: [UiUnit::Px(CORNER); 4],
+                    padding: rect!(5, 6),
+                    message,
+                    ..Default::default()
+                },
+                node!(label(""), flags(ElementFlags::Transparent))
+            ),
         }
     }
 
@@ -304,7 +335,26 @@ impl FieldPanel {
                 Control::Number(_) => NumberField::set_value(ui, element, shown),
                 Control::Choice(_) => Segmented::set_selected(ui, element, shown as usize),
                 Control::Switch(_) => Toggle::set_on(ui, element, shown != 0.0),
+                Control::Pick => {}
             }
+        }
+    }
+
+    /// Shows what pick field `field` holds, lit while it picks.
+    pub fn show_pick(&self, ui: &mut Ui, field: Field, text: &str, picking: bool) {
+        let id = self.fields.iter().find(|&&(f, _)| f == field).map(|&(_, id)| id);
+        let Some(mut button) = id.and_then(|id| ui.get_element(id)) else { return };
+        let border = if picking { ACCENT } else { BORDER };
+        let frame = button.downcast_mut::<Button>(ui);
+        let lit = frame.border_color != border;
+        frame.border_color = border;
+        if lit {
+            ui.color_changed();
+        }
+        if let Some(mut label) = button.child(0)
+            && label.downcast_mut::<Text>(ui).set_text(text)
+        {
+            ui.layout_changed();
         }
     }
 

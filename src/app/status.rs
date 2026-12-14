@@ -14,6 +14,7 @@ use super::{
     modal::{CameraDrag, Modal},
     sketching::SketchMode,
     transform::{TransformTool, axis_name},
+    waiting::Waiting,
 };
 use crate::{
     doc::{Document, FaceName, Selected, Selection, Space},
@@ -45,13 +46,13 @@ pub struct StatusLine {
 }
 
 impl StatusLine {
-    /// `hover` is what a click would select, or put a hole in while
-    /// `placing_hole`.
+    /// `hover` is what a click would select, or put a hole in while the
+    /// Hole tool waits.
     pub fn update(
         &mut self,
         ui: &mut Ui,
         modal: Option<&Modal>,
-        placing_hole: bool,
+        waiting: Option<&Waiting>,
         sketching: Option<&SketchMode>,
         handle: Option<Handle>,
         hover: Option<Hovered>,
@@ -96,12 +97,19 @@ impl StatusLine {
                 "Box select{SEPARATOR}Drag a box{SEPARATOR}Shift deselect{SEPARATOR}Esc cancel"
             ),
             None if let Some(mode) = sketching => mode.write_status(t, SEPARATOR),
-            None if placing_hole => {
+            None if let Some(Waiting::Hole) = waiting => {
                 let _ = write!(t, "Hole{SEPARATOR}");
                 match hover {
                     Some(hover) => hovered(t, hover),
                     None => write!(t, "Click a face{SEPARATOR}Esc cancel"),
                 }
+            }
+            None if let Some(Waiting::Axis { hovered }) = waiting => match hovered {
+                Some(_) => write!(t, "Axis{SEPARATOR}Click to turn around this line{SEPARATOR}Esc ends"),
+                None => write!(t, "Axis{SEPARATOR}Click a line of the sketch{SEPARATOR}Esc ends"),
+            },
+            None if let Some(Waiting::Regions) = waiting => {
+                write!(t, "Regions{SEPARATOR}Click a region to add or take it out{SEPARATOR}Esc ends")
             }
             None => {
                 let _ = write!(t, "{}", selection.mode().name());

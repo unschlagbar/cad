@@ -11,6 +11,8 @@ use super::{
     App,
     extrude::Extrusion,
     revolve::Revolution,
+    sweep::Sweep,
+    waiting::Waiting,
 };
 use crate::{
     doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Solid, Source, Space, TransformValue, op_name, transformed},
@@ -113,6 +115,10 @@ impl LastOp {
             ],
             LastOp::Extrude(_) => vec![
                 Row {
+                    caption: "Regions",
+                    fields: &[Field::Regions],
+                },
+                Row {
                     caption: "Distance",
                     fields: &[Field::Distance],
                 },
@@ -127,6 +133,14 @@ impl LastOp {
             ],
             LastOp::Revolve(_) => vec![
                 Row {
+                    caption: "Regions",
+                    fields: &[Field::Regions],
+                },
+                Row {
+                    caption: "Axis",
+                    fields: &[Field::Axis],
+                },
+                Row {
                     caption: "Angle",
                     fields: &[Field::Angle],
                 },
@@ -135,6 +149,23 @@ impl LastOp {
                     fields: &[Field::Op],
                 },
             ],
+        }
+    }
+
+    /// A sweep's values every sweep has.
+    pub fn sweep(&self) -> Option<&Sweep> {
+        match self {
+            LastOp::Extrude(values) => Some(&values.sweep),
+            LastOp::Revolve(values) => Some(&values.sweep),
+            LastOp::Transform { .. } | LastOp::Add { .. } | LastOp::Hole { .. } => None,
+        }
+    }
+
+    pub fn sweep_mut(&mut self) -> Option<&mut Sweep> {
+        match self {
+            LastOp::Extrude(values) => Some(&mut values.sweep),
+            LastOp::Revolve(values) => Some(&mut values.sweep),
+            LastOp::Transform { .. } | LastOp::Add { .. } | LastOp::Hole { .. } => None,
         }
     }
 
@@ -255,7 +286,7 @@ pub fn solid_value(solid: &Solid, field: Field) -> f64 {
         Field::Rotation(i) => t.rotation.to_euler().to_array()[i],
         Field::Scale(i) => t.scale.to_array()[i],
         Field::Dimension(i) => solid.source.shape().map_or(0.0, |shape| shape.dimensions()[i]),
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle => 0.0,
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle | Field::Regions | Field::Axis => 0.0,
     }
 }
 
@@ -272,7 +303,7 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
                 *shape = shape.with_dimension(i, value);
             }
         }
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle => {}
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle | Field::Regions | Field::Axis => {}
     }
     solid
 }
@@ -296,12 +327,42 @@ impl App {
     /// Makes `op` the operation the adjust panel changes, or with `None`
     /// hides the panel.
     pub(super) fn set_last_op(&mut self, op: Option<LastOp>) {
+        if self.waiting.as_ref().is_some_and(|w| w.field().is_some()) {
+            self.stop_waiting();
+        }
         if let Some(op) = &op {
             self.panels.adjust.build(&mut self.ui, op.title(), &op.rows(), &self.display);
             self.panels.adjust.show_values(&mut self.ui, &self.display, |field| op.value(field));
         }
         ui::show_adjust(&mut self.ui, op.is_some());
         self.panels.last_op = op;
+        self.show_picks();
+    }
+
+    /// Makes `op` the last step's values, in place (`Document::amend`).
+    pub(super) fn amend_last_op(&mut self, op: LastOp) {
+        self.doc.amend(op.command());
+        self.show_last_op(op);
+        self.show_picks();
+        self.document_previewed(self.doc.mark_before_last());
+    }
+
+    /// Shows what the last operation's pick fields hold, the one picking lit.
+    pub(super) fn show_picks(&mut self) {
+        let Some(op) = &self.panels.last_op else { return };
+        let Some(sweep) = op.sweep() else { return };
+        let picking = self.waiting.as_ref().and_then(Waiting::field);
+        let regions = match sweep.regions.len() {
+            1 => "1 region".to_string(),
+            n => format!("{n} regions"),
+        };
+        let panel = &self.panels.adjust;
+        panel.show_pick(&mut self.ui, Field::Regions, &regions, picking == Some(Field::Regions));
+        if let LastOp::Revolve(values) = op {
+            let reference = self.doc.sketch(sweep.sketch).is_some_and(|s| s.is_reference(values.axis));
+            let axis = format!("{} {}", if reference { "Edge" } else { "Line" }, values.axis.0);
+            panel.show_pick(&mut self.ui, Field::Axis, &axis, picking == Some(Field::Axis));
+        }
     }
 
     /// Shows new values of the operation the panel was built for.

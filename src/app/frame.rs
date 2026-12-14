@@ -14,9 +14,12 @@ use super::{
     redraw::RedrawFlags,
     sketching::SketchMode,
     transform::Tool,
+    waiting::Waiting,
 };
 use crate::{
+    math::Vec3,
     render::{Highlights, Lost, Renderer, Scene, SceneChanges, ToolGuide},
+    sketch::EntityId,
     ui,
 };
 
@@ -61,16 +64,7 @@ impl App {
                 };
                 (None, Some(guide))
             }
-            Some(Modal::RevolveAxis(pick)) => {
-                let guide = pick.hovered.map(|(_, [a, b])| ToolGuide {
-                    pivot: (a + b) * 0.5,
-                    axes: [Some(((b - a).normalize(), None)), None],
-                    cursor: None,
-                    to_cursor: false,
-                    value: "",
-                });
-                (None, guide)
-            }
+            Some(Modal::RevolveAxis(pick)) => (None, pick.hovered.map(line_guide)),
             Some(Modal::Revolve { tool, .. }) => {
                 self.tool_value.clear();
                 tool.write_value(&mut self.tool_value, self.display.decimals);
@@ -84,7 +78,10 @@ impl App {
                 };
                 (None, Some(guide))
             }
-            _ => (self.gizmo_at.filter(|_| self.sketching.is_none()), None),
+            _ => match &self.waiting {
+                Some(Waiting::Axis { hovered }) => (None, hovered.map(line_guide)),
+                _ => (self.gizmo_at.filter(|_| self.sketching.is_none()), None),
+            },
         };
         let grid = self.grid_frame();
         let Some(renderer) = &mut self.renderer else {
@@ -198,4 +195,9 @@ impl App {
         self.ui.color_changed();
         self.redraw.mark(flags | RedrawFlags::SURFACE | RedrawFlags::GEOMETRY);
     }
+}
+
+/// The guide of a line hovered as an axis: the line through its ends.
+fn line_guide((_, [a, b]): (EntityId, [Vec3; 2])) -> ToolGuide<'static> {
+    ToolGuide { pivot: (a + b) * 0.5, axes: [Some(((b - a).normalize(), None)), None], cursor: None, to_cursor: false, value: "" }
 }

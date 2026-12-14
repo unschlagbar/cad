@@ -141,3 +141,42 @@ fn looking_along_the_axis_the_cursors_turn_drags_the_angle() {
     tool.update(Keys::default());
     assert!(tool.values.angle.abs() < TAU - 0.1, "{}", tool.values.angle.to_degrees());
 }
+
+#[test]
+fn the_panel_picks_the_regions_and_the_axis_again() {
+    // The axis line runs through the square, splitting it in two regions.
+    let (mut doc, sketch, through) = square_and_line([[2.0, -1.0], [2.0, 3.0]]);
+    assert_eq!(doc.regions(sketch).len(), 2);
+    let running = tool(&mut doc, sketch, through, ViewPreset::Top);
+    let command = running.values.preview(&doc);
+    doc.preview(command);
+    assert!(doc.commit(running.values.command()));
+    assert_eq!(running.values.sweep.regions.len(), 2);
+
+    let mut op = LastOp::Revolve(running.values.clone());
+    assert!(op.rows().iter().any(|row| row.fields == [Field::Regions]) && op.rows().iter().any(|row| row.fields == [Field::Axis]));
+    op.sweep_mut().unwrap().regions.truncate(1);
+    doc.amend(op.command());
+    let revolve = |doc: &Document| {
+        (doc.features().iter())
+            .find_map(|f| match &f.kind {
+                FeatureKind::Revolve(revolve) => Some(revolve.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(revolve(&doc).regions.len(), 1, "one region picked out");
+    assert!(doc.errors().is_empty());
+
+    // Another line of the sketch: a side of the square.
+    let side = (doc.sketch(sketch).unwrap().entities())
+        .find_map(|(id, e)| matches!(e, crate::sketch::Entity::Line { .. }).then_some(id).filter(|&id| id != through))
+        .unwrap();
+    if let LastOp::Revolve(values) = &mut op {
+        values.axis = side;
+    }
+    doc.amend(op.command());
+    assert_eq!(revolve(&doc).axis, side);
+    assert!(doc.undo());
+    assert!(doc.features().iter().all(|f| !matches!(f.kind, FeatureKind::Revolve(_))), "every amend is the same step");
+}

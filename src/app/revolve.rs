@@ -291,17 +291,25 @@ impl App {
     }
 
     /// Finds the line of the sketch under the cursor while the axis is
-    /// picked: within the snap reach on screen, the nearest.
+    /// picked.
     fn hover_axis(&mut self) {
         let Some(Modal::RevolveAxis(pick)) = &self.modal else { return };
-        let viewport = self.renderer.as_ref().and_then(Renderer::viewport);
-        let (Some(viewport), Some(sketch), Some(frame)) = (viewport, self.doc.sketch(pick.sketch), self.doc.frame(pick.sketch)) else {
-            return;
-        };
+        let line = self.line_under(pick.sketch, [self.cursor.x, self.cursor.y]);
+        let Some(Modal::RevolveAxis(pick)) = &mut self.modal else { return };
+        if pick.hovered.map(|(id, _)| id) != line.map(|(id, _)| id) {
+            pick.hovered = line;
+            self.redraw.mark(RedrawFlags::OVERLAY);
+        }
+    }
+
+    /// The line of `sketch` nearest `cursor` on screen within the snap
+    /// reach, with its ends in the world.
+    pub(super) fn line_under(&self, sketch: FeatureId, cursor: [f64; 2]) -> Option<(EntityId, [Vec3; 2])> {
+        let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;
+        let (frame, sketch) = (self.doc.frame(sketch)?, self.doc.sketch(sketch)?);
         let camera = &self.view.camera;
         let reach = SNAP_REACH * self.ui.scale_factor as f64;
-        let cursor = [self.cursor.x, self.cursor.y];
-        let hovered = (sketch.entities())
+        (sketch.entities())
             .filter_map(|(id, entity)| {
                 let &Entity::Line { start, end } = entity else { return None };
                 let ends = [sketch.point(start)?, sketch.point(end)?].map(|[x, y]| frame.matrix().transform_point(Vec3::new(x, y, 0.0)));
@@ -310,12 +318,7 @@ impl App {
                 (distance <= reach).then_some((id, ends, distance))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
-            .map(|(id, ends, _)| (id, ends));
-        let Some(Modal::RevolveAxis(pick)) = &mut self.modal else { return };
-        if pick.hovered.map(|(id, _)| id) != hovered.map(|(id, _)| id) {
-            pick.hovered = hovered;
-            self.redraw.mark(RedrawFlags::OVERLAY);
-        }
+            .map(|(id, ends, _)| (id, ends))
     }
 
     /// A left press while the axis is picked: the hovered line is the axis.

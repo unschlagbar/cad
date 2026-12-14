@@ -46,6 +46,7 @@ mod status;
 pub(crate) mod revolve;
 pub(crate) mod sweep;
 pub(crate) mod tool_input;
+pub(crate) mod waiting;
 pub(crate) mod transform;
 mod ui_events;
 mod view;
@@ -145,8 +146,9 @@ pub struct App {
     view: View,
     display: Display,
     hover: Hover,
-    /// The Hole tool waits for a click on a face: the hover sees faces only.
-    placing_hole: bool,
+    /// What waits for clicks in the viewport, if anything: the Hole tool's
+    /// face, the adjust panel's regions or axis.
+    waiting: Option<waiting::Waiting>,
     /// The sketch being edited; the viewport's pointer and keys go to it.
     sketching: Option<sketching::SketchMode>,
     /// The constraints the open constrain menu offers, by its item ids.
@@ -217,7 +219,7 @@ impl App {
             view: View::new(camera),
             display,
             hover: Hover::default(),
-            placing_hole: false,
+            waiting: None,
             sketching: None,
             sketch_offered: Vec::new(),
             gizmo_at: None,
@@ -295,7 +297,7 @@ impl App {
         self.status.update(
             &mut self.ui,
             self.modal.as_ref(),
-            self.placing_hole,
+            self.waiting.as_ref(),
             self.sketching.as_ref(),
             handle,
             hover,
