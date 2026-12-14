@@ -807,7 +807,10 @@ impl Renderer {
                 let push = ScenePush::new(scene.camera, projection, area.extent, scale_factor);
                 self.bodies.draw(cmd, &push, scene.highlights, scale_factor);
                 let unit = scene.display.unit.to_mm(1.0);
-                self.grid.draw(cmd, scene.camera, projection, area, scene.grid, unit, scale_factor);
+                // In the edited sketch's plane, its axes stay clear of its geometry.
+                let sketched = scene.sketch.as_ref().filter(|sketch| sketch.frame == scene.grid);
+                let no_axes = sketched.and_then(|sketch| sketch.sketch.bounds());
+                self.grid.draw(cmd, scene.camera, projection, area, scene.grid, unit, scale_factor, no_axes);
                 self.planes.draw(cmd, scene.camera, projection, scene.planes, scene.highlights, scale_factor);
                 cmd.end_render_pass();
             }

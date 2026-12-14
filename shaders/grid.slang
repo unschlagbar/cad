@@ -18,6 +18,9 @@ struct Push
     // The axes' colours; alpha 0 draws no axis.
     uint xColor;
     uint yColor;
+    // Where no axis is drawn: lower and upper corner (an empty box: lower
+    // past upper), grown by AXIS_GAP line widths.
+    float4 noAxes;
 };
 
 [[vk::push_constant]]
@@ -29,6 +32,7 @@ static const float MIN_CELL = 8.0;
 static const float3 LINE = float3(0.62, 0.61, 0.59);
 static const float LINE_ALPHA = 0.32;
 static const float AXIS_ALPHA = 0.9;
+static const float AXIS_GAP = 12.0;
 // How much nearer than the plane the grid's depth is, relative, so it wins
 // over a face in the same plane.
 static const float PULL = 1e-4;
@@ -92,6 +96,9 @@ FSOutput fsmain(VSOutput input)
     float fade = 1.0 - smoothstep(push.fade * 0.25, push.fade, length(fromEye));
     float4 color = float4(LINE, grid * LINE_ALPHA * fade);
     float2 axis = saturate(push.halfWidth + 0.5 - abs(p.yx) / perPixel.yx);
+    float2 gap = AXIS_GAP * 2.0 * push.halfWidth * perPixel;
+    if (all(p >= push.noAxes.xy - gap) && all(p <= push.noAxes.zw + gap))
+        axis = 0.0;
     float4 x = unpack(push.xColor);
     float4 y = unpack(push.yColor);
     color = lerp(color, float4(x.rgb, AXIS_ALPHA * fade), axis.x * x.a);

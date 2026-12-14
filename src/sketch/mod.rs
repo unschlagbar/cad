@@ -523,6 +523,41 @@ impl Sketch {
         self.labels.retain(|id, _| !ids.contains(id));
     }
 
+    /// The box around its own geometry, lower and upper corner: its points
+    /// and curves, without the origin and references; `None` for none.
+    pub fn bounds(&self) -> Option<[[f64; 2]; 2]> {
+        let mut bounds: Option<[[f64; 2]; 2]> = None;
+        let mut add = |p: [f64; 2]| {
+            let [lo, hi] = bounds.get_or_insert([p, p]);
+            *lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+            *hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+        };
+        let own = |id: &EntityId| *id != Self::ORIGIN && !self.is_fixed(*id);
+        for (&id, entity) in self.entities.iter().filter(|(id, _)| own(id) && !self.references.contains(id)) {
+            match (entity, self.curve(id)) {
+                (Entity::Point { at }, _) => add(*at),
+                (_, Some(Curve::Circle { center, radius })) => {
+                    add([center[0] - radius, center[1] - radius]);
+                    add([center[0] + radius, center[1] + radius]);
+                }
+                (_, Some(Curve::Arc { center, radius, start, sweep })) => {
+                    // Its ends, and where it passes an axis of its circle.
+                    let at = |angle: f64| [center[0] + radius * angle.cos(), center[1] + radius * angle.sin()];
+                    add(at(start));
+                    add(at(start + sweep));
+                    for quarter in 0..4 {
+                        let angle = quarter as f64 * TAU / 4.0;
+                        if (angle - start).rem_euclid(TAU) <= sweep {
+                            add(at(angle));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        bounds
+    }
+
     /// The closed regions its curves bound, references and construction
     /// curves left out; a piece's tag is its curve's id.
     pub fn profiles(&self) -> Vec<Region> {

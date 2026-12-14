@@ -574,3 +574,19 @@ fn a_point_drawn_on_a_lines_middle_stays_there() {
     let (_, near) = sketch.draw_line(Anchor::Free([8.0, 8.0]), Anchor::Free([m[0] + 0.1, m[1]])).unwrap();
     assert_eq!(sketch.anchor([m[0] + 0.08, m[1]], 0.2, &[]), Anchor::Point(near));
 }
+#[test]
+fn the_bounds_hold_the_sketchs_own_geometry_only() {
+    let mut sketch = Sketch::new();
+    assert_eq!(sketch.bounds(), None, "the origin alone has none");
+    line(&mut sketch, [1.0, 2.0], [3.0, 2.5]);
+    assert_eq!(sketch.bounds(), Some([[1.0, 2.0], [3.0, 2.5]]));
+    let center = sketch.add_point([5.0, 5.0]);
+    sketch.add_circle(center, 1.0).unwrap();
+    assert_eq!(sketch.bounds(), Some([[1.0, 2.0], [6.0, 6.0]]));
+    // An arc over the top of its circle reaches down only to its ends.
+    let [c, a, b] = [[10.0, 0.0], [11.0, 0.0], [9.0, 0.0]].map(|p| sketch.add_point(p));
+    sketch.add_arc(c, a, b).unwrap();
+    assert_eq!(sketch.bounds(), Some([[1.0, 0.0], [11.0, 6.0]]));
+    sketch.add_reference(crate::sketch::Reference::Line([-50.0, -50.0], [-40.0, -50.0]));
+    assert_eq!(sketch.bounds(), Some([[1.0, 0.0], [11.0, 6.0]]), "references are the model's");
+}

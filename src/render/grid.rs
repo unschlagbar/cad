@@ -24,6 +24,7 @@ struct GridPush {
     half_width: f32,
     x_color: u32,
     y_color: u32,
+    no_axes: [f32; 4],
 }
 
 pub struct Grid {
@@ -51,7 +52,8 @@ impl Grid {
 
     /// Draws the grid in the XY plane of `frame` (unscaled) as `camera`
     /// sees it in `area`, its spacing a power of ten of `unit_mm`
-    /// millimetres.
+    /// millimetres, without its axes in and near `no_axes` (lower and upper
+    /// corner in the plane), so they never pass for a sketch's lines.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -62,6 +64,7 @@ impl Grid {
         frame: Transform,
         unit_mm: f64,
         scale_factor: f32,
+        no_axes: Option<[[f64; 2]; 2]>,
     ) {
         let turn = Transform { rotation: frame.rotation, ..Transform::IDENTITY };
         let view = Mat4::look_at(Vec3::ZERO, camera.forward(), Vec3::Z) * turn.matrix();
@@ -80,6 +83,10 @@ impl Grid {
             half_width: LINE_WIDTH * scale_factor * 0.5,
             x_color: axis_color(frame, Vec3::X),
             y_color: axis_color(frame, Vec3::Y),
+            no_axes: match no_axes {
+                Some([lo, hi]) => [lo[0], lo[1], hi[0], hi[1]].map(|c| c as f32),
+                None => [1.0, 1.0, -1.0, -1.0],
+            },
         };
         cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, self.pipeline);
         // `GridPush` is f32 and u32 data without padding.
