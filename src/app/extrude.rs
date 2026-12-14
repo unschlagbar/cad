@@ -1,7 +1,8 @@
 //! The extrude tool: regions of one sketch swept along its normal by a
 //! distance the pointer drags or a typed value, with an op on the body the
 //! sketch lies on. The feature is previewed in the document until the tool
-//! is confirmed (one step) or cancelled.
+//! is confirmed (one step) or cancelled. The adjust panel shows its values
+//! while it runs and changes them once it is committed.
 
 use std::fmt::Write;
 
@@ -13,51 +14,19 @@ use super::{
     modal::{Modal, PointerGrab},
     properties::LastOp,
     redraw::RedrawFlags,
+    sweep::{Sweep, SweepOp},
     tool_input::{Keys, Typed, VirtualCursor, length_step, snap},
 };
 use crate::{
-    doc::{BodyId, Combine, Command, Document, Extrude, Feature, FeatureId, FeatureKind, Op, Selected, SketchFeature, SketchPlane},
+    doc::{Command, Document, Extrude, Feature, FeatureId, FeatureKind},
     kernel::region::RegionName,
     math::{Vec3, ray_plane},
     render::{Display, OrbitCamera, Renderer, Unit},
-    sketch::Item,
 };
 
 /// Where the view looks along the normal closer than this, the pointer's
 /// vertical motion drags the distance: the sine of 10°.
 const ALONG_VIEW: f64 = 0.17;
-
-/// What the extruded solid does with the body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExtrudeOp {
-    New,
-    Join,
-    Cut,
-    Intersect,
-}
-
-impl ExtrudeOp {
-    /// In the order the adjust panel offers them (`ui::Field::Op`).
-    pub const ALL: [ExtrudeOp; 4] = [Self::New, Self::Join, Self::Cut, Self::Intersect];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::New => "New body",
-            Self::Join => "Join",
-            Self::Cut => "Cut",
-            Self::Intersect => "Intersect",
-        }
-    }
-
-    fn op(self) -> Option<Op> {
-        match self {
-            Self::New => None,
-            Self::Join => Some(Op::Union),
-            Self::Cut => Some(Op::Difference),
-            Self::Intersect => Some(Op::Intersection),
-        }
-    }
-}
 
 /// How the pointer becomes a distance, decided when the tool starts.
 #[derive(Clone, Copy, Debug)]
@@ -74,14 +43,7 @@ enum Reading {
 /// running tool's, and the adjust panel's once it is committed.
 #[derive(Clone, Debug)]
 pub struct Extrusion {
-    id: FeatureId,
-    sketch: FeatureId,
-    regions: Vec<RegionName>,
-    /// Where the feature goes in the list.
-    at: usize,
-    /// The body join, cut and intersect take, if any.
-    target: Option<BodyId>,
-    pub op: ExtrudeOp,
+    pub sweep: Sweep,
     /// The distance is the whole length, half to each side.
     pub symmetric: bool,
     /// Signed, millimetres: negative runs against the normal.
@@ -89,44 +51,29 @@ pub struct Extrusion {
 }
 
 impl Extrusion {
-    /// Takes `op`; join, cut and intersect only with a body to take. Returns
-    /// whether it did.
-    pub fn set_op(&mut self, op: ExtrudeOp) -> bool {
-        let fits = op == ExtrudeOp::New || self.target.is_some();
-        if fits {
-            self.op = op;
-        }
-        fits
-    }
-
-    /// The feature for the current values.
-    pub fn feature(&self) -> Feature {
+    fn kind(&self) -> FeatureKind {
         let d = self.distance;
         let (from, to) = match self.symmetric {
             true => (-d.abs() / 2.0, d.abs() / 2.0),
             false => (d.min(0.0), d.max(0.0)),
         };
-        let op = match (self.op.op(), self.target) {
-            (Some(op), Some(target)) => Combine::With(op, target),
-            _ => Combine::New,
-        };
-        let extrude = Extrude { sketch: self.sketch, regions: self.regions.clone(), from, to, op };
-        Feature { id: self.id, kind: FeatureKind::Extrude(extrude) }
+        let sweep = &self.sweep;
+        FeatureKind::Extrude(Extrude { sketch: sweep.sketch, regions: sweep.regions.clone(), from, to, op: sweep.combine() })
     }
 
-    /// What previews the current values: the feature's add the first time,
-    /// then its change.
+    /// The feature for the current values.
+    pub fn feature(&self) -> Feature {
+        self.sweep.feature(self.kind())
+    }
+
+    /// What previews the current values.
     pub fn preview(&self, doc: &Document) -> Command {
-        match doc.feature(self.id) {
-            Some(_) => Command::SetFeatures(vec![self.feature()]),
-            None => self.command(),
-        }
+        self.sweep.preview(doc, self.kind())
     }
 
-    /// The step: the feature's add, which takes the document from before
-    /// the first preview to the current values.
+    /// The step the values make.
     pub fn command(&self) -> Command {
-        Command::AddFeatures(vec![(self.at, self.feature())])
+        self.sweep.command(self.kind())
     }
 }
 
@@ -146,10 +93,9 @@ pub struct ExtrudeTool {
 }
 
 impl ExtrudeTool {
-    /// The tool on `regions` of sketch `sketch`, `None` when the sketch is
-    /// not evaluated. Its feature gets a fresh id of `doc`; on a body's face
-    /// the op follows the drag, else it makes a new body. `cursor` is in
-    /// physical pixels.
+    /// The tool on `regions` of sketch `sketch` (`Sweep::new`), `None` when
+    /// the sketch is not evaluated; on a body's face the op follows the
+    /// drag. `cursor` is in physical pixels.
     pub fn new(
         doc: &mut Document,
         sketch: FeatureId,
@@ -159,27 +105,9 @@ impl ExtrudeTool {
         cursor: [f64; 2],
     ) -> Option<Self> {
         let frame = doc.frame(sketch)?;
-        let on_face = match &doc.feature(sketch)?.kind {
-            FeatureKind::Sketch(SketchFeature { plane: SketchPlane::OnFace { face, .. }, .. }) => doc.face_body(face),
-            _ => None,
-        };
-        let only = match doc.tops().map(|body| body.id).collect::<Vec<_>>()[..] {
-            [only] => Some(only),
-            _ => None,
-        };
-        let points = (doc.regions(sketch).iter())
-            .filter(|region| regions.contains(&region.name))
-            .flat_map(|region| region.filled.points.iter());
-        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for p in points {
-            low = [low[0].min(p[0]), low[1].min(p[1])];
-            high = [high[0].max(p[0]), high[1].max(p[1])];
-        }
-        if low[0] > high[0] {
-            return None;
-        }
-        let middle = Vec3::new((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, 0.0);
-        let pivot = frame.matrix().transform_point(middle);
+        let sweep = Sweep::new(doc, sketch, regions)?;
+        let [x, y] = sweep.middle(doc)?;
+        let pivot = frame.matrix().transform_point(Vec3::new(x, y, 0.0));
         let normal = frame.rotation.rotate(Vec3::Z);
         let forward = camera.forward();
         let side = forward - normal * forward.dot(normal);
@@ -190,19 +118,11 @@ impl ExtrudeTool {
             }
             false => Reading::Plane(side),
         };
-        let values = Extrusion {
-            id: doc.new_feature_id(),
-            sketch,
-            regions,
-            at: doc.rollback(),
-            target: on_face.or(only),
-            op: if on_face.is_some() { ExtrudeOp::Join } else { ExtrudeOp::New },
-            symmetric: false,
-            distance: 0.0,
-        };
+        let op_follows = sweep.on_face;
+        let values = Extrusion { sweep, symmetric: false, distance: 0.0 };
         Some(Self {
             values,
-            op_follows: on_face.is_some(),
+            op_follows,
             pivot,
             normal,
             camera,
@@ -215,8 +135,8 @@ impl ExtrudeTool {
 
     /// Chooses `op`, which then no longer follows the drag; join, cut and
     /// intersect only with a body to take. Returns whether it did.
-    pub fn set_op(&mut self, op: ExtrudeOp) -> bool {
-        let fits = self.values.set_op(op);
+    pub fn set_op(&mut self, op: SweepOp) -> bool {
+        let fits = self.values.sweep.set_op(op);
         self.op_follows &= !fits;
         fits
     }
@@ -238,7 +158,7 @@ impl ExtrudeTool {
         values.distance = distance;
         if self.op_follows {
             let into = values.distance < 0.0 && !values.symmetric;
-            values.op = if into { ExtrudeOp::Cut } else { ExtrudeOp::Join };
+            values.sweep.op = if into { SweepOp::Cut } else { SweepOp::Join };
         }
     }
 
@@ -273,7 +193,7 @@ impl App {
     /// `E`: starts the extrude on the regions to extrude, leaving sketch
     /// mode first.
     pub(super) fn start_extrude(&mut self, event_loop: &ActiveEventLoop) {
-        let Some((sketch, regions)) = self.extrude_regions() else {
+        let Some((sketch, regions)) = self.sweep_regions() else {
             self.notice = Some("Extrude takes the regions of a sketch: select them".into());
             return;
         };
@@ -296,65 +216,6 @@ impl App {
         let grab = PointerGrab::start(window, event_loop, self.cursor);
         self.set_last_op(Some(LastOp::Extrude(tool.values.clone())));
         self.modal = Some(Modal::Extrude { tool: Box::new(tool), grab });
-        self.update_extrude();
-    }
-
-    /// Whether `E` finds regions to extrude, without gathering them.
-    pub(super) fn can_extrude(&self) -> bool {
-        let Some(sketch) = self.extrude_sketch() else { return false };
-        let selected = match &self.sketching {
-            Some(mode) => mode.selected.iter().any(|item| matches!(item, Item::Region(_))),
-            None => true,
-        };
-        selected || self.doc.regions(sketch).len() == 1
-    }
-
-    /// The sketch `E` extrudes: the edited one, else the one of the region
-    /// selected last.
-    fn extrude_sketch(&self) -> Option<FeatureId> {
-        match &self.sketching {
-            Some(mode) => mode.feature,
-            None => (self.selection.items().iter().rev()).find_map(|item| match item {
-                Selected::Region(sketch, _) => Some(*sketch),
-                _ => None,
-            }),
-        }
-    }
-
-    /// The regions `E` extrudes, with their sketch: the selected ones (in
-    /// sketch mode, else those of the sketch of the one selected last), else
-    /// the sketch's only region.
-    fn extrude_regions(&self) -> Option<(FeatureId, Vec<RegionName>)> {
-        let sketch = self.extrude_sketch()?;
-        let mut regions: Vec<RegionName> = match &self.sketching {
-            Some(mode) => (mode.selected.iter())
-                .filter_map(|item| match item {
-                    Item::Region(name) => Some(name.clone()),
-                    _ => None,
-                })
-                .collect(),
-            None => (self.selection.items().iter())
-                .filter_map(|item| match item {
-                    Selected::Region(of, name) if *of == sketch => Some(name.clone()),
-                    _ => None,
-                })
-                .collect(),
-        };
-        if regions.is_empty()
-            && let [only] = self.doc.regions(sketch)
-        {
-            regions.push(only.name.clone());
-        }
-        (!regions.is_empty()).then_some((sketch, regions))
-    }
-
-    /// An op key during the extrude.
-    pub(super) fn extrude_op(&mut self, op: ExtrudeOp) {
-        let Some(Modal::Extrude { tool, .. }) = &mut self.modal else { return };
-        if !tool.set_op(op) {
-            self.notice = Some(format!("{} needs a body: sketch on its face", op.name()));
-            return;
-        }
         self.update_extrude();
     }
 

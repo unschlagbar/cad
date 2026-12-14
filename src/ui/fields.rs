@@ -33,7 +33,7 @@ pub enum Field {
     Depth,
     /// An extrude's signed distance along its sketch's normal.
     Distance,
-    /// An extrude's op: new body, join, cut, intersect (`ExtrudeOp::ALL`).
+    /// An extrude's op: new body, join, cut, intersect (`SweepOp::ALL`).
     Op,
     /// Whether an extrude runs to both sides.
     Symmetric,

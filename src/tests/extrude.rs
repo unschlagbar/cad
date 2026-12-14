@@ -1,6 +1,7 @@
 use pyronyx::vk::{Extent2D, Offset2D, Rect2D};
 
-use crate::app::extrude::{ExtrudeOp, ExtrudeTool};
+use crate::app::extrude::ExtrudeTool;
+use crate::app::sweep::SweepOp;
 use crate::app::tool_input::Keys;
 use crate::doc::{
     BodyId, Combine, Command, Document, Extrude, Feature, FeatureId, FeatureKind, Op, Recipe, SketchFeature, SketchPlane,
@@ -85,7 +86,7 @@ fn preview(doc: &mut Document, tool: &ExtrudeTool) {
 fn a_drag_previews_and_the_commit_is_one_step_that_undoes_and_redoes() {
     let (mut doc, sketch) = rectangle_on_top();
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
-    assert_eq!(tool.values.op, ExtrudeOp::New);
+    assert_eq!(tool.values.sweep.op, SweepOp::New);
     tool.update(Keys::default(), Unit::Mm, 1.0);
     preview(&mut doc, &tool);
     assert!(matches!(tool.values.preview(&doc), Command::SetFeatures(_)), "the add is previewed once, then changed");
@@ -118,9 +119,9 @@ fn a_drag_previews_and_the_commit_is_one_step_that_undoes_and_redoes() {
 fn on_a_face_the_op_joins_its_body_and_x_cuts_it() {
     let (mut doc, block, sketch) = circle_on_a_box();
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
-    assert_eq!(tool.values.op, ExtrudeOp::Join);
+    assert_eq!(tool.values.sweep.op, SweepOp::Join);
     assert_eq!(extrude_of(&tool.values.feature()).op, Combine::With(Op::Union, block));
-    assert!(tool.set_op(ExtrudeOp::Cut));
+    assert!(tool.set_op(SweepOp::Cut));
     type_value(&mut tool, "3-");
     preview(&mut doc, &tool);
     assert!(doc.commit(tool.values.command()));
@@ -135,15 +136,15 @@ fn on_a_face_the_op_joins_its_body_and_x_cuts_it() {
 fn join_takes_the_only_body_and_is_refused_without_one() {
     let (mut doc, sketch) = rectangle_on_top();
     let mut alone = tool(&mut doc, sketch, ViewPreset::Front);
-    assert!(!alone.set_op(ExtrudeOp::Join));
-    assert_eq!(alone.values.op, ExtrudeOp::New);
+    assert!(!alone.set_op(SweepOp::Join));
+    assert_eq!(alone.values.sweep.op, SweepOp::New);
 
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     let body = block.id.body();
     assert!(doc.commit(doc.adding(vec![block])));
     let mut with_body = tool(&mut doc, sketch, ViewPreset::Front);
-    assert_eq!(with_body.values.op, ExtrudeOp::New, "a sketch on a plane makes a new body");
-    assert!(with_body.set_op(ExtrudeOp::Intersect));
+    assert_eq!(with_body.values.sweep.op, SweepOp::New, "a sketch on a plane makes a new body");
+    assert!(with_body.set_op(SweepOp::Intersect));
     assert_eq!(extrude_of(&with_body.values.feature()).op, Combine::With(Op::Intersection, body));
 }
 
@@ -191,13 +192,13 @@ fn on_a_face_the_op_follows_the_drag_until_one_is_chosen() {
     let (mut doc, _, sketch) = circle_on_a_box();
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
     type_value(&mut tool, "3-");
-    assert_eq!(tool.values.op, ExtrudeOp::Cut, "into the body cuts");
+    assert_eq!(tool.values.sweep.op, SweepOp::Cut, "into the body cuts");
     tool.typed.clear();
     type_value(&mut tool, "3");
-    assert_eq!(tool.values.op, ExtrudeOp::Join, "out of it joins");
-    assert!(tool.set_op(ExtrudeOp::New));
+    assert_eq!(tool.values.sweep.op, SweepOp::Join, "out of it joins");
+    assert!(tool.set_op(SweepOp::New));
     type_value(&mut tool, "-");
-    assert_eq!(tool.values.op, ExtrudeOp::New, "a chosen op stays");
+    assert_eq!(tool.values.sweep.op, SweepOp::New, "a chosen op stays");
 }
 
 #[test]

@@ -213,7 +213,7 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
         Action::Dimension => "Dimension",
         Action::ConstrainMenu => "Constrain",
         Action::Extrude => "Extrude",
-        Action::ExtrudeOp(op) => op.name(),
+        Action::SweepOp(op) => op.name(),
         Action::ToggleSymmetric => "Symmetric",
         Action::Search => "Search commands",
     }
@@ -340,7 +340,7 @@ impl App {
             Action::ConstrainMenu => self.sketch_constrain_menu(),
 
             Action::Extrude => self.start_extrude(event_loop),
-            Action::ExtrudeOp(op) => self.extrude_op(op),
+            Action::SweepOp(op) => self.sweep_op(op),
             Action::ToggleSymmetric => self.toggle_symmetric(),
         }
     }
@@ -411,7 +411,7 @@ impl App {
                 !self.selection.is_empty()
             }
             Action::Export | Action::FrameAll => self.doc.tops().next().is_some(),
-            Action::Extrude => self.can_extrude(),
+            Action::Extrude => self.can_sweep(),
             Action::Undo => self.doc.can_undo(),
             Action::Redo => self.doc.can_redo(),
             _ => true,

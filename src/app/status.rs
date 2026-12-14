@@ -161,7 +161,7 @@ fn transforming(t: &mut String, tool: &TransformTool, display: &Display) -> std:
 }
 
 fn extruding(t: &mut String, tool: &ExtrudeTool, display: &Display) -> std::fmt::Result {
-    write!(t, "Extrude{SEPARATOR}{}{SEPARATOR}", tool.values.op.name())?;
+    write!(t, "Extrude{SEPARATOR}{}{SEPARATOR}", tool.values.sweep.op.name())?;
     if tool.values.symmetric {
         write!(t, "Symmetric{SEPARATOR}")?;
     }

@@ -5,7 +5,7 @@
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use super::{extrude::ExtrudeOp, sketching::SketchTool, transform::Tool};
+use super::{sketching::SketchTool, sweep::SweepOp, transform::Tool};
 use crate::{
     doc::{Op, PickMode},
     render::ViewPreset,
@@ -99,7 +99,7 @@ pub enum Action {
     /// Extrudes the regions selected (or a sketch's only one).
     Extrude,
     /// The running extrude's op.
-    ExtrudeOp(ExtrudeOp),
+    SweepOp(SweepOp),
     /// Extrudes the same length to both sides, or back to one.
     ToggleSymmetric,
     /// Opens the search over the commands of the mode.
@@ -280,10 +280,10 @@ impl Default for Shortcuts {
             shortcuts.bind(context, Chord::plain(KeyCode::KeyE), Action::Extrude);
         }
         let extrude = [
-            (KeyCode::KeyN, Action::ExtrudeOp(ExtrudeOp::New)),
-            (KeyCode::KeyJ, Action::ExtrudeOp(ExtrudeOp::Join)),
-            (KeyCode::KeyX, Action::ExtrudeOp(ExtrudeOp::Cut)),
-            (KeyCode::KeyI, Action::ExtrudeOp(ExtrudeOp::Intersect)),
+            (KeyCode::KeyN, Action::SweepOp(SweepOp::New)),
+            (KeyCode::KeyJ, Action::SweepOp(SweepOp::Join)),
+            (KeyCode::KeyX, Action::SweepOp(SweepOp::Cut)),
+            (KeyCode::KeyI, Action::SweepOp(SweepOp::Intersect)),
             (KeyCode::KeyS, Action::ToggleSymmetric),
             (KeyCode::Enter, Action::ConfirmModal),
             (KeyCode::NumpadEnter, Action::ConfirmModal),

@@ -7,7 +7,8 @@ use iron_oxide::ui::ValueChange;
 
 use super::{
     App,
-    extrude::{ExtrudeOp, Extrusion},
+    extrude::Extrusion,
+    sweep::SweepOp,
 };
 use crate::{
     doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Solid, Source, Space, TransformValue, op_name, transformed},
@@ -136,7 +137,7 @@ impl LastOp {
             (LastOp::Hole { hole, .. }, Field::Depth) => hole.depth,
             (LastOp::Hole { .. }, _) => 0.0,
             (LastOp::Extrude(values), Field::Distance) => values.distance,
-            (LastOp::Extrude(values), Field::Op) => ExtrudeOp::ALL.iter().position(|&op| op == values.op).unwrap_or(0) as f64,
+            (LastOp::Extrude(values), Field::Op) => SweepOp::ALL.iter().position(|&op| op == values.sweep.op).unwrap_or(0) as f64,
             (LastOp::Extrude(values), Field::Symmetric) => f64::from(u8::from(values.symmetric)),
             (LastOp::Extrude(_), _) => 0.0,
         }
@@ -163,9 +164,9 @@ impl LastOp {
             LastOp::Extrude(values) => match field {
                 Field::Distance => values.distance = value,
                 Field::Op => {
-                    let chosen = ExtrudeOp::ALL[(value as usize).min(ExtrudeOp::ALL.len() - 1)];
-                    if !values.set_op(chosen) {
-                        return Err(format!("{} needs a body: sketch on its face", chosen.name()));
+                    let chosen = SweepOp::ALL[(value as usize).min(SweepOp::ALL.len() - 1)];
+                    if !values.sweep.set_op(chosen) {
+                        return Err(chosen.refusal());
                     }
                 }
                 Field::Symmetric => values.symmetric = value != 0.0,

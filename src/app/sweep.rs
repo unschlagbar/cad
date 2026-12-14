@@ -1,0 +1,203 @@
+//! What the sweep tools (extrude, revolve) share: the values every sweep
+//! feature has, its op on a body, and the regions a key takes from the
+//! selection.
+
+use super::{App, modal::Modal};
+use crate::{
+    doc::{BodyId, Combine, Command, Document, Feature, FeatureId, FeatureKind, Op, Selected, SketchFeature, SketchPlane},
+    kernel::region::RegionName,
+    sketch::Item,
+};
+
+/// What the swept solid does with the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SweepOp {
+    New,
+    Join,
+    Cut,
+    Intersect,
+}
+
+impl SweepOp {
+    /// In the order the adjust panel offers them (`ui::Field::Op`).
+    pub const ALL: [SweepOp; 4] = [Self::New, Self::Join, Self::Cut, Self::Intersect];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::New => "New body",
+            Self::Join => "Join",
+            Self::Cut => "Cut",
+            Self::Intersect => "Intersect",
+        }
+    }
+
+    fn op(self) -> Option<Op> {
+        match self {
+            Self::New => None,
+            Self::Join => Some(Op::Union),
+            Self::Cut => Some(Op::Difference),
+            Self::Intersect => Some(Op::Intersection),
+        }
+    }
+
+    /// Why `self` cannot be taken without a body.
+    pub fn refusal(self) -> String {
+        format!("{} needs a body: sketch on its face", self.name())
+    }
+}
+
+/// The values every sweep feature has.
+#[derive(Clone, Debug)]
+pub struct Sweep {
+    id: FeatureId,
+    pub sketch: FeatureId,
+    pub regions: Vec<RegionName>,
+    /// Where the feature goes in the list.
+    at: usize,
+    /// The body join, cut and intersect take, if any.
+    target: Option<BodyId>,
+    pub op: SweepOp,
+    /// The sketch lies on a face of `target`.
+    pub on_face: bool,
+}
+
+impl Sweep {
+    /// A sweep of `regions` of `sketch` with a fresh feature id of `doc`, at
+    /// the rollback marker. It joins the body whose face the sketch lies on,
+    /// else makes a new body; join, cut and intersect take that body, else
+    /// the only body there is.
+    pub fn new(doc: &mut Document, sketch: FeatureId, regions: Vec<RegionName>) -> Option<Self> {
+        let face = match &doc.feature(sketch)?.kind {
+            FeatureKind::Sketch(SketchFeature { plane: SketchPlane::OnFace { face, .. }, .. }) => doc.face_body(face),
+            _ => None,
+        };
+        let only = match doc.tops().map(|body| body.id).collect::<Vec<_>>()[..] {
+            [only] => Some(only),
+            _ => None,
+        };
+        Some(Self {
+            id: doc.new_feature_id(),
+            sketch,
+            regions,
+            at: doc.rollback(),
+            target: face.or(only),
+            op: if face.is_some() { SweepOp::Join } else { SweepOp::New },
+            on_face: face.is_some(),
+        })
+    }
+
+    /// Takes `op`; join, cut and intersect only with a body to take. Returns
+    /// whether it did.
+    pub fn set_op(&mut self, op: SweepOp) -> bool {
+        let fits = op == SweepOp::New || self.target.is_some();
+        if fits {
+            self.op = op;
+        }
+        fits
+    }
+
+    pub fn combine(&self) -> Combine {
+        match (self.op.op(), self.target) {
+            (Some(op), Some(target)) => Combine::With(op, target),
+            _ => Combine::New,
+        }
+    }
+
+    /// The middle of the regions' bounds, in the sketch; `None` when `doc`
+    /// has none of them.
+    pub fn middle(&self, doc: &Document) -> Option<[f64; 2]> {
+        let points = (doc.regions(self.sketch).iter())
+            .filter(|region| self.regions.contains(&region.name))
+            .flat_map(|region| region.filled.points.iter());
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in points {
+            low = [low[0].min(p[0]), low[1].min(p[1])];
+            high = [high[0].max(p[0]), high[1].max(p[1])];
+        }
+        (low[0] <= high[0]).then(|| [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0])
+    }
+
+    /// The feature of `kind`.
+    pub fn feature(&self, kind: FeatureKind) -> Feature {
+        Feature { id: self.id, kind }
+    }
+
+    /// What previews `kind`: the feature's add the first time, then its
+    /// change.
+    pub fn preview(&self, doc: &Document, kind: FeatureKind) -> Command {
+        match doc.feature(self.id) {
+            Some(_) => Command::SetFeatures(vec![self.feature(kind)]),
+            None => self.command(kind),
+        }
+    }
+
+    /// The step: the feature's add, which takes the document from before
+    /// the first preview to `kind`.
+    pub fn command(&self, kind: FeatureKind) -> Command {
+        Command::AddFeatures(vec![(self.at, self.feature(kind))])
+    }
+}
+
+impl App {
+    /// Whether a sweep key finds regions, without gathering them.
+    pub(super) fn can_sweep(&self) -> bool {
+        let Some(sketch) = self.sweep_sketch() else { return false };
+        let selected = match &self.sketching {
+            Some(mode) => mode.selected.iter().any(|item| matches!(item, Item::Region(_))),
+            None => true,
+        };
+        selected || self.doc.regions(sketch).len() == 1
+    }
+
+    /// The sketch a sweep key takes: the edited one, else the one of the
+    /// region selected last.
+    fn sweep_sketch(&self) -> Option<FeatureId> {
+        match &self.sketching {
+            Some(mode) => mode.feature,
+            None => (self.selection.items().iter().rev()).find_map(|item| match item {
+                Selected::Region(sketch, _) => Some(*sketch),
+                _ => None,
+            }),
+        }
+    }
+
+    /// The regions a sweep key takes, with their sketch: the selected ones
+    /// (in sketch mode, else those of the sketch of the one selected last),
+    /// else the sketch's only region.
+    pub(super) fn sweep_regions(&self) -> Option<(FeatureId, Vec<RegionName>)> {
+        let sketch = self.sweep_sketch()?;
+        let mut regions: Vec<RegionName> = match &self.sketching {
+            Some(mode) => (mode.selected.iter())
+                .filter_map(|item| match item {
+                    Item::Region(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect(),
+            None => (self.selection.items().iter())
+                .filter_map(|item| match item {
+                    Selected::Region(of, name) if *of == sketch => Some(name.clone()),
+                    _ => None,
+                })
+                .collect(),
+        };
+        if regions.is_empty()
+            && let [only] = self.doc.regions(sketch)
+        {
+            regions.push(only.name.clone());
+        }
+        (!regions.is_empty()).then_some((sketch, regions))
+    }
+
+    /// An op key during a sweep tool.
+    pub(super) fn sweep_op(&mut self, op: SweepOp) {
+        let taken = match &mut self.modal {
+            Some(Modal::Extrude { tool, .. }) => tool.set_op(op),
+            _ => return,
+        };
+        if !taken {
+            self.notice = Some(op.refusal());
+            return;
+        }
+        self.update_extrude();
+    }
+}
