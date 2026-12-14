@@ -98,6 +98,8 @@ pub enum Action {
     Dimension,
     /// Offers the constraints the selected sketch entities can take.
     ConstrainMenu,
+    /// Makes the selected sketch curves construction, or all back.
+    Construction,
     /// Extrudes the regions selected (or a sketch's only one).
     Extrude,
     /// Revolves the regions selected (or a sketch's only one) around a line.
@@ -349,6 +351,7 @@ impl Default for Shortcuts {
             (KeyCode::KeyR, Action::SketchTool(SketchTool::Rectangle)),
             (KeyCode::Escape, Action::SketchBack),
             (KeyCode::KeyD, Action::Dimension),
+            (KeyCode::KeyQ, Action::Construction),
             (KeyCode::KeyX, Action::DeleteSelected),
             (KeyCode::Delete, Action::DeleteSelected),
         ];

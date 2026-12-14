@@ -23,6 +23,13 @@ pub const REVOLVE: &[IconStroke] = &[
     IconStroke::Line([-0.45, 0.6], [-0.85, 0.75]),
 ];
 
+/// A dashed line across.
+pub const CONSTRUCTION: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 1.0], [-0.5, 0.5]),
+    IconStroke::Line([-0.25, 0.25], [0.25, -0.25]),
+    IconStroke::Line([0.5, -0.5], [1.0, -1.0]),
+];
+
 pub const HOUSE: char = '\u{e0f5}';
 pub const AXES: char = '\u{e2fe}';
 pub const BOX: char = '\u{e061}';

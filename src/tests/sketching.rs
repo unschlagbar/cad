@@ -353,3 +353,25 @@ fn a_click_inside_a_region_selects_it_when_nothing_nearer_is_there() {
     mode.hover(Some([12.0, 10.05]), REACH, None);
     assert!(matches!(mode.hovered, Some(Item::Entity(_))));
 }
+
+#[test]
+fn q_makes_the_selected_curves_construction_as_one_step() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(Tool::Draw(SketchTool::Rectangle)));
+    click(&mut doc, &mut mode, [0.0, 0.0]);
+    assert!(click(&mut doc, &mut mode, [4.0, 3.0]));
+    mode.set_tool(None);
+    assert!(mode.toggling_construction().is_none(), "nothing selected");
+    mode.hover(Some([2.0, 0.0]), REACH, None);
+    mode.click(false, Instant::now());
+    let sketch = mode.toggling_construction().unwrap();
+    let steps = doc.history().count();
+    let command = mode.command(&mut doc, sketch);
+    assert!(doc.commit(command));
+    assert!(mode.refresh(&doc));
+    assert_eq!(doc.history().count(), steps + 1);
+    let sketch = sketch_of(&doc, &mode);
+    assert_eq!(sketch.construction().count(), 1);
+    assert!(sketch.profiles().is_empty(), "the rectangle is open without its side");
+}

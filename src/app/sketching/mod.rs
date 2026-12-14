@@ -344,6 +344,15 @@ impl App {
         }
     }
 
+    /// `Q`: the selected curves become construction, or all back.
+    pub(super) fn sketch_construction(&mut self) {
+        let Some(mode) = &self.sketching else { return };
+        match mode.toggling_construction() {
+            Some(sketch) => self.commit_sketch(sketch),
+            None => self.notice = Some("Q makes the selected lines, circles and arcs construction".into()),
+        }
+    }
+
     fn commit_sketch(&mut self, sketch: Sketch) {
         let Some(mode) = &mut self.sketching else { return };
         let command = mode.command(&mut self.doc, sketch);

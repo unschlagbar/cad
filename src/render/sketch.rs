@@ -53,6 +53,8 @@ const POINT: f32 = 2.5;
 const SNAP: f32 = 6.0;
 /// Segments of a full circle.
 const CIRCLE_SEGMENTS: usize = 96;
+/// A construction curve's dash and gap, logical px: longer than a guide's.
+const CONSTRUCTION_DASH: [f32; 2] = [8.0, 4.0];
 /// An icon's half size, and the step between icons on one entity, in logical pixels.
 const ICON: f32 = 5.0;
 const ICON_STEP: f32 = 18.0;
@@ -502,8 +504,13 @@ impl SketchOverlay {
     }
 
     /// A line, circle or arc as a polyline on screen.
+    /// Draws a curve of the sketch in `stroke`, dashed where it is construction.
     fn curve(&mut self, overlay: &mut Overlay, projection: &Projection, sketch: &Sketch, id: EntityId, stroke: Stroke) {
         self.points.clear();
+        let stroke = match sketch.is_construction(id) {
+            true => Stroke { dash: CONSTRUCTION_DASH[0], gap: CONSTRUCTION_DASH[1], ..stroke },
+            false => stroke,
+        };
         let (center, radius, start, sweep) = match *sketch.entity(id).expect("an entity of the sketch") {
             Entity::Point { .. } => return,
             Entity::Line { start, end } => {

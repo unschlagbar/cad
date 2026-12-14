@@ -539,6 +539,13 @@ impl SketchMode {
         Some(sketch)
     }
 
+    /// The sketch with the selected curves made construction, or all back
+    /// when all are; `None` when no curve of the sketch's own is selected.
+    pub fn toggling_construction(&self) -> Option<Sketch> {
+        let mut sketch = self.base.clone();
+        sketch.toggle_construction(&self.selected_entities()).then_some(sketch)
+    }
+
     fn selected_entities(&self) -> Vec<EntityId> {
         (self.selected.iter())
             .filter_map(|item| match *item {
@@ -673,7 +680,7 @@ impl SketchMode {
             },
             None => {
                 if !self.selected.is_empty() {
-                    write!(t, "{} selected{separator}X delete{separator}", self.selected.len())?;
+                    write!(t, "{} selected{separator}X delete{separator}Q construction{separator}", self.selected.len())?;
                 }
                 write!(
                     t,

@@ -223,6 +223,8 @@ pub struct Sketch {
     labels: BTreeMap<ConstraintId, [f64; 2]>,
     /// Entities placed from outside, which the solver never moves.
     references: BTreeSet<EntityId>,
+    /// Curves that guide the others but bound no region.
+    construction: BTreeSet<EntityId>,
     next_entity: u32,
     next_constraint: u32,
 }
@@ -243,6 +245,7 @@ impl Sketch {
             constraints: BTreeMap::new(),
             labels: BTreeMap::new(),
             references: BTreeSet::new(),
+            construction: BTreeSet::new(),
             next_entity: 1,
             next_constraint: 0,
         }
@@ -257,6 +260,7 @@ impl Sketch {
         constraints: Vec<(ConstraintId, Constraint)>,
         labels: Vec<(ConstraintId, [f64; 2])>,
         references: Vec<EntityId>,
+        construction: Vec<EntityId>,
         next_entity: u32,
         next_constraint: u32,
     ) -> Result<Self, &'static str> {
@@ -265,6 +269,7 @@ impl Sketch {
             constraints: constraints.into_iter().collect(),
             labels: labels.into_iter().collect(),
             references: references.into_iter().collect(),
+            construction: construction.into_iter().collect(),
             next_entity,
             next_constraint,
         };
@@ -298,6 +303,9 @@ impl Sketch {
         let placed = |id: &EntityId| matches!(sketch.entities.get(id), Some(Entity::Point { .. } | Entity::Line { .. } | Entity::Circle { .. }));
         if !sketch.references.iter().all(placed) || sketch.references.contains(&Self::ORIGIN) {
             return Err("a sketch's references");
+        }
+        if !sketch.construction.iter().all(|&id| sketch.is_own_curve(id)) {
+            return Err("a sketch's construction curves");
         }
         Ok(sketch)
     }
@@ -467,6 +475,36 @@ impl Sketch {
         self.constraints.retain(|_, c| c.entities().iter().all(|e| !gone.contains(e)));
         self.labels.retain(|id, _| self.constraints.contains_key(id));
         self.references.retain(|id| self.entities.contains_key(id));
+        self.construction.retain(|id| self.entities.contains_key(id));
+    }
+
+    pub fn is_construction(&self, id: EntityId) -> bool {
+        self.construction.contains(&id)
+    }
+
+    pub fn construction(&self) -> impl Iterator<Item = EntityId> {
+        self.construction.iter().copied()
+    }
+
+    /// Whether `id` is a line, circle or arc that is not a reference.
+    fn is_own_curve(&self, id: EntityId) -> bool {
+        let curve = matches!(self.entities.get(&id), Some(Entity::Line { .. } | Entity::Circle { .. } | Entity::Arc { .. }));
+        curve && !self.references.contains(&id)
+    }
+
+    /// Makes the curves among `ids` construction, or all of them back when
+    /// all are already; false when `ids` holds no curve of the sketch's own.
+    pub fn toggle_construction(&mut self, ids: &[EntityId]) -> bool {
+        let curves: Vec<EntityId> = ids.iter().copied().filter(|&id| self.is_own_curve(id)).collect();
+        if curves.is_empty() {
+            return false;
+        }
+        if curves.iter().all(|id| self.construction.contains(id)) {
+            self.construction.retain(|id| !curves.contains(id));
+        } else {
+            self.construction.extend(curves);
+        }
+        true
     }
 
     /// Removes constraints; what they held keeps its place.
@@ -475,10 +513,11 @@ impl Sketch {
         self.labels.retain(|id, _| !ids.contains(id));
     }
 
-    /// The closed regions its curves bound; a piece's tag is its curve's id.
+    /// The closed regions its curves bound, references and construction
+    /// curves left out; a piece's tag is its curve's id.
     pub fn profiles(&self) -> Vec<Region> {
         let curves: Vec<(u32, Curve)> = (self.entities.keys())
-            .filter(|id| !self.references.contains(id))
+            .filter(|id| !self.references.contains(id) && !self.construction.contains(id))
             .filter_map(|&id| Some((id.0, self.curve(id)?)))
             .collect();
         region::regions(&curves)

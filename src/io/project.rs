@@ -8,7 +8,7 @@
 //! damaged file could break: numbers, indices and sketches. Version 1 held
 //! bodies (solids and booleans of them); it is read as the features that
 //! make them; version 2 sketches have no placed labels, version 3 ones
-//! no references.
+//! no references, version 4 ones no construction curves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
@@ -29,7 +29,7 @@ use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Sketch};
 
 pub const EXTENSION: &str = "cad";
 const MAGIC: [u8; 8] = *b"cad\0proj";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// Whether `path` names a project file, by its extension.
 pub fn is_project(path: &std::path::Path) -> bool {
@@ -265,6 +265,9 @@ fn put_sketch(w: &mut Vec<u8>, sketch: &Sketch) {
     let references: Vec<_> = sketch.references().collect();
     put(w, references.len() as u32);
     references.iter().for_each(|id| put(w, id.0));
+    let construction: Vec<_> = sketch.construction().collect();
+    put(w, construction.len() as u32);
+    construction.iter().for_each(|id| put(w, id.0));
 }
 
 fn constraint_tag(constraint: &Constraint) -> u8 {
@@ -338,7 +341,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, Error> {
 }
 
 /// A feature of a file of `version`: before 3, sketches have no labels,
-/// before 4 no references.
+/// before 4 no references, before 5 no construction curves.
 fn get_feature(r: &mut Cursor<&[u8]>, imports: &[Source], version: u32) -> Result<FeatureKind, Error> {
     Ok(match get::<u8>(r)? {
         0 => FeatureKind::Solid(Solid { source: get_source(r, imports)?, transform: get_transform(r)? }),
@@ -479,7 +482,13 @@ fn get_sketch(r: &mut Cursor<&[u8]>, version: u32) -> Result<Sketch, Error> {
             references.push(EntityId(get(r)?));
         }
     }
-    Sketch::restore(entities, constraints, labels, references, next_entity, next_constraint).map_err(broken)
+    let mut construction = Vec::new();
+    if version >= 5 {
+        for _ in 0..get::<u32>(r)? {
+            construction.push(EntityId(get(r)?));
+        }
+    }
+    Sketch::restore(entities, constraints, labels, references, construction, next_entity, next_constraint).map_err(broken)
 }
 
 fn get_constraint(r: &mut Cursor<&[u8]>) -> Result<Constraint, Error> {

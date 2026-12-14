@@ -51,6 +51,7 @@ fn project() -> Document {
     sketch.constrain(Constraint::Tangent { a: line, b: circle, inside: false }).unwrap();
     let ring = sketch.add_point([0.6, 0.6]);
     let ring = sketch.add_circle(ring, 0.05).unwrap();
+    assert!(sketch.toggle_construction(&[line]));
     let names: Vec<_> = sketch.profiles().iter().map(|r| r.name()).collect();
     // The block's +X face where it crosses the sketch's plane, with a point on it.
     let side = crate::doc::FaceRef { face: crate::doc::FaceKey::Index(0), ..top };
@@ -179,6 +180,27 @@ fn a_version_1_project_reads_as_the_features_of_its_bodies() {
 fn version_1_booleans_in_a_cycle_are_refused() {
     let bytes = version_1(&[(0, None), (1, None), (10, Some((0, [11, 0]))), (11, Some((0, [10, 1])))]);
     assert!(read(&bytes).is_err());
+}
+
+/// A version 4 file has no list of construction curves.
+#[test]
+fn a_version_4_sketch_has_no_construction_curves() {
+    let mut doc = Document::default();
+    let mut sketch = Sketch::new();
+    let a = sketch.add_point([1.0, 0.0]);
+    sketch.add_line(Sketch::ORIGIN, a).unwrap();
+    let plane = SketchPlane::Placed(Transform::IDENTITY);
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+    doc.commit(doc.adding(vec![feature]));
+    let mut bytes = saved(&doc);
+    // At the end: the sketch's construction count, its feature's
+    // references count and the rollback marker, 4 bytes each.
+    let end = bytes.len();
+    assert_eq!(bytes[end - 12..end - 8], [0; 4]);
+    bytes.drain(end - 12..end - 8);
+    bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.features(), doc.features());
 }
 
 /// Every byte changed in turn: reading answers, and never panics.

@@ -47,7 +47,7 @@ const SKETCH_TOOLBAR: &[&[Action]] = &[
         Action::SketchTool(SketchTool::Arc),
         Action::SketchTool(SketchTool::Rectangle),
     ],
-    &[Action::Dimension],
+    &[Action::Dimension, Action::Construction],
     &[
         Action::ConstraintTool(ConstraintKind::Horizontal),
         Action::ConstraintTool(ConstraintKind::Vertical),
@@ -213,6 +213,7 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
         Action::SketchBack => "Back",
         Action::Dimension => "Dimension",
         Action::ConstrainMenu => "Constrain",
+        Action::Construction => "Construction",
         Action::Extrude => "Extrude",
         Action::Revolve => "Revolve",
         Action::SweepOp(op) => op.name(),
@@ -227,6 +228,7 @@ pub fn icon(action: Action, sketching: bool) -> Option<ToolIcon> {
         Action::ConstraintTool(kind) => return Some(ToolIcon::Lines(constraint_kind_icon(kind))),
         Action::Extrude => return Some(ToolIcon::Lines(icons::EXTRUDE)),
         Action::Revolve => return Some(ToolIcon::Lines(icons::REVOLVE)),
+        Action::Construction => return Some(ToolIcon::Lines(icons::CONSTRUCTION)),
         _ => {}
     }
     Some(ToolIcon::Glyph(match action {
@@ -341,6 +343,7 @@ impl App {
             Action::SketchBack => self.sketch_back(),
             Action::Dimension => self.sketch_dimension(),
             Action::ConstrainMenu => self.sketch_constrain_menu(),
+            Action::Construction => self.sketch_construction(),
 
             Action::Extrude => self.start_extrude(event_loop),
             Action::Revolve => self.start_revolve(event_loop),
@@ -409,7 +412,7 @@ impl App {
         let sketch_selection = self.sketching.as_ref().map(|mode| !mode.selected.is_empty());
         match action {
             Action::Boolean(_) => self.selection.bodies().len() == 2,
-            Action::Dimension | Action::ConstrainMenu => sketch_selection == Some(true),
+            Action::Dimension | Action::ConstrainMenu | Action::Construction => sketch_selection == Some(true),
             Action::DeleteSelected => sketch_selection.unwrap_or(!self.selection.is_empty()),
             Action::Transform(_) | Action::Duplicate | Action::FrameSelected | Action::SelectNone => {
                 !self.selection.is_empty()

@@ -511,3 +511,31 @@ fn the_sketchs_own_line_on_a_model_edge_is_nearer_than_the_edge() {
     assert_eq!(sketch.nearest([3.0, 9.0], 0.5, &[]), Some(edge), "past the line, the edge");
     assert_eq!(sketch.nearest([3.0, 0.1], 0.5, &[]), Some(corner));
 }
+
+#[test]
+fn construction_curves_bound_no_region() {
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let side = sketch.entities().find(|(_, e)| matches!(e, Entity::Line { .. })).unwrap().0;
+    let (across, _) = sketch.draw_line(Anchor::Free([2.0, -1.0]), Anchor::Free([2.0, 3.0])).unwrap();
+    assert_eq!(sketch.profiles().len(), 2);
+    let point = sketch.entity(across).unwrap().points()[0];
+    assert!(!sketch.toggle_construction(&[point]), "a point is no curve");
+
+    assert!(sketch.toggle_construction(&[across, point]));
+    assert!(sketch.is_construction(across) && !sketch.is_construction(point));
+    assert_eq!(sketch.profiles().len(), 1, "the line no longer splits the rectangle");
+    // Some construction: all become it; all of them: all back.
+    assert!(sketch.toggle_construction(&[across, side]));
+    assert_eq!(sketch.construction().collect::<Vec<_>>().len(), 2);
+    assert!(sketch.profiles().is_empty());
+    assert!(sketch.toggle_construction(&[across, side]));
+    assert_eq!(sketch.construction().count(), 0);
+    assert_eq!(sketch.profiles().len(), 2);
+
+    sketch.toggle_construction(&[across]);
+    sketch.remove(&[across]);
+    assert_eq!(sketch.construction().count(), 0, "removed with its curve");
+    let origin = vec![(Sketch::ORIGIN, Entity::Point { at: [0.0, 0.0] })];
+    assert!(Sketch::restore(origin, vec![], vec![], vec![], vec![Sketch::ORIGIN], 1, 0).is_err(), "only curves are construction");
+}
