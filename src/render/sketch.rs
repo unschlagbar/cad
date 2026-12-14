@@ -375,7 +375,6 @@ impl SketchOverlay {
             let color = if snapped { HOVERED } else { FREE };
             overlay.arc(p, SNAP * scale_factor, 0.0, TAU as f32, Stroke::solid(color, 1.0));
         }
-        overlay.raise();
         let mut label = 0;
         for mark in &marks {
             let border = Stroke::solid(highlight(Item::Constraint(mark.constraint)).unwrap_or(PANEL_BORDER), 1.0);
@@ -390,7 +389,6 @@ impl SketchOverlay {
                 }
             }
         }
-        overlay.raise();
         let mut label = 0;
         for mark in &marks {
             let Some(constraint) = sketch.constraint(mark.constraint) else { continue };
