@@ -184,6 +184,13 @@ impl OrbitCamera {
         };
     }
 
+    /// Whether the view looks straight at a plane facing along `normal`
+    /// (either way), as straight as the pitch allows: a view from above
+    /// stops `MAX_PITCH` short of vertical.
+    pub fn faces(&self, normal: Vec3) -> bool {
+        self.forward().dot(normal).abs() >= MAX_PITCH.sin() - 1e-9
+    }
+
     /// Looks at a plane from its front, along `-normal`, its direction
     /// `right` running to the right; Z stays up, so only a plane facing up
     /// or down turns to `right`, and one facing sideways shows it level.

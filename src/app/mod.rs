@@ -351,7 +351,7 @@ impl App {
             sketch: self.sketching.as_ref().map(sketching::SketchMode::edited),
             // While sketching, only on a plane parallel to the floor.
             grid,
-            planes: self.sketching.is_none().then(|| self.doc.origin_plane_half()),
+            planes: self.doc.origin_plane_half(),
         };
         let timing = match renderer.draw_frame(&mut self.ui, &scene) {
             Ok(Some(timing)) => timing,
@@ -1607,15 +1607,13 @@ impl App {
     }
 
     /// The viewport's aspect ratio as last drawn; 1 before the first frame.
-    /// Where the grid lies: in the sketch's plane while sketching, else in
-    /// the origin plane a straight view of a side faces, else on the floor.
+    /// Where the grid lies: in the plane the view looks straight at, the
+    /// sketch's before the origin planes, else on the floor.
     fn grid_frame(&self) -> Transform {
-        if let Some(mode) = &self.sketching {
-            return mode.frame;
-        }
-        let forward = self.camera.forward();
-        let faced = (OriginPlane::ALL.into_iter()).find(|plane| plane.frame().rotation.rotate(Vec3::Z).dot(forward).abs() > 1.0 - 1e-9);
-        faced.unwrap_or(OriginPlane::Top).frame()
+        let sketch = self.sketching.as_ref().map(|mode| mode.frame);
+        let planes = sketch.into_iter().chain(OriginPlane::ALL.map(OriginPlane::frame));
+        let faced = planes.into_iter().find(|frame| self.camera.faces(frame.rotation.rotate(Vec3::Z)));
+        faced.unwrap_or(OriginPlane::Top.frame())
     }
 
     fn viewport_aspect(&self) -> f64 {

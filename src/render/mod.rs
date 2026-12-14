@@ -149,8 +149,8 @@ pub struct Scene<'a> {
     pub sketch: Option<EditedSketch<'a>>,
     /// The frame in whose XY plane the grid lies.
     pub grid: Transform,
-    /// Half the side of the origin planes, which show while it is given.
-    pub planes: Option<f64>,
+    /// Half the side of the origin planes.
+    pub planes: f64,
 }
 
 /// What lies under the cursor.
@@ -808,9 +808,7 @@ impl Renderer {
                 self.bodies.draw(cmd, &push, scene.highlights, scale_factor);
                 let unit = scene.display.unit.to_mm(1.0);
                 self.grid.draw(cmd, scene.camera, projection, area, scene.grid, unit, scale_factor);
-                if let Some(half) = scene.planes {
-                    self.planes.draw(cmd, scene.camera, projection, half, scene.highlights, scale_factor);
-                }
+                self.planes.draw(cmd, scene.camera, projection, scene.planes, scene.highlights, scale_factor);
                 cmd.end_render_pass();
             }
             None => {
