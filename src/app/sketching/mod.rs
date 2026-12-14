@@ -132,7 +132,8 @@ impl App {
         let at = self.sketch_cursor(cursor);
         let Some(mode) = &mut self.sketching else { return };
         if mode.dragging() {
-            let Some(sketch) = at.and_then(|(at, _)| mode.drag_to(at)) else { return };
+            let at = at.map(|(at, _)| at).filter(|&at| mode.drag_at() != Some(at));
+            let Some(sketch) = at.and_then(|at| mode.drag_to(at)) else { return };
             if !mode.drags_point() {
                 self.redraw.mark(RedrawFlags::OVERLAY);
                 return;

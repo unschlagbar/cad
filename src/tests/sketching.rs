@@ -244,6 +244,7 @@ fn a_label_is_dragged_and_a_press_that_stays_is_a_click() {
     assert!(mode.drag_to([2.62, 1.3]).is_none(), "not yet a drag");
     assert!(!mode.drag_moved());
     let moved = mode.drag_to([3.1, 2.0]).unwrap();
+    assert_eq!(mode.drag_at(), Some([3.1, 2.0]), "a hover there again has nothing to move");
     let at = moved.label(id).unwrap();
     assert!((at[0] - 3.0).abs() < 1e-9 && (at[1] - 2.0).abs() < 1e-9, "{at:?}");
     assert!(!mode.drags_point());

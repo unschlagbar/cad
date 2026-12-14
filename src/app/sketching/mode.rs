@@ -134,6 +134,8 @@ struct Drag {
     /// Where the press was, and whether the pointer has left it.
     from: [f64; 2],
     moved: bool,
+    /// Where it was last moved to.
+    at: Option<[f64; 2]>,
 }
 
 /// A new dimension that follows the pointer: where its label goes, and
@@ -483,7 +485,7 @@ impl SketchMode {
             },
             _ => return false,
         };
-        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false });
+        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false, at: None });
         true
     }
 
@@ -502,6 +504,12 @@ impl SketchMode {
         self.drag.as_ref().is_some_and(|drag| drag.moved)
     }
 
+    /// Where the drag was last moved to; a hover there again (after a
+    /// frame) has nothing to move.
+    pub fn drag_at(&self) -> Option<[f64; 2]> {
+        self.drag.as_ref().and_then(|drag| drag.at)
+    }
+
     /// The sketch with the dragged point or label moved toward `at`; `None`
     /// while the pointer stays within half the snap reach of the press.
     pub fn drag_to(&mut self, at: [f64; 2]) -> Option<Sketch> {
@@ -510,6 +518,7 @@ impl SketchMode {
             return None;
         }
         drag.moved = true;
+        drag.at = Some(at);
         let mut sketch = drag.start.clone();
         let moved = match drag.what {
             Dragged::Point(point) => sketch.drag(point, at),
