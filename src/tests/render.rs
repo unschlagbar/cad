@@ -233,3 +233,33 @@ fn a_dimension_label_stands_off_its_line_and_icons_sit_beside_it() {
     let icon = marks.iter().find(|m| m.constraint == level).unwrap();
     assert!(!label.contains(icon.at, 1.0), "the label and the icon overlap");
 }
+
+#[test]
+fn a_constraint_between_two_curves_shows_beside_each_and_one_with_a_point_once() {
+    use crate::math::Transform;
+    use crate::render::sketch_marks;
+    use crate::sketch::{Constraint, Sketch};
+
+    let mut sketch = Sketch::new();
+    let (a, b) = (sketch.add_point([-1.0, 0.8]), sketch.add_point([1.0, 0.8]));
+    let (c, d) = (sketch.add_point([-1.2, -0.8]), sketch.add_point([1.2, -0.8]));
+    let top = sketch.add_line(a, b).unwrap();
+    let bottom = sketch.add_line(c, d).unwrap();
+    let equal = sketch.constrain(Constraint::Equal(top, bottom)).unwrap();
+    let free = sketch.add_point([0.0, 0.0]);
+    let on = sketch.constrain(Constraint::PointOnLine(free, top)).unwrap();
+    let camera = OrbitCamera::default();
+    let viewport = viewport();
+    let marks = sketch_marks(&sketch, Transform::IDENTITY, &camera, viewport, 1.0);
+    let of = |id| marks.iter().filter(|m| m.constraint == id).map(|m| m.at).collect::<Vec<_>>();
+    let near = |at: iron_oxide::primitives::Vec2<f32>, y: f64| {
+        let middle = camera.project(viewport, Vec3::new(0.0, y, 0.0)).unwrap();
+        (at - middle).len() < 60.0
+    };
+    let equal = of(equal);
+    assert_eq!(equal.len(), 2, "beside both lines");
+    assert!(equal.iter().any(|&at| near(at, 0.8)) && equal.iter().any(|&at| near(at, -0.8)));
+    let on = of(on);
+    assert_eq!(on.len(), 1, "once, beside the line");
+    assert!(near(on[0], 0.8));
+}

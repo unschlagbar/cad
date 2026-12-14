@@ -124,22 +124,34 @@ impl Mark {
     }
 }
 
-/// The marks of `sketch`'s constraints on screen. Icons on one entity stand
-/// in a row beside it, so they never cover each other.
+/// The marks of `sketch`'s constraints on screen: a dimension's label, or a
+/// geometric constraint's icon beside each line or curve it names (else
+/// beside its first point), so a constraint between two curves shows at
+/// both. Icons on one entity stand in a row beside it, so they never cover
+/// each other.
 pub fn marks(sketch: &Sketch, frame: Transform, camera: &OrbitCamera, viewport: Rect2D, scale_factor: f32) -> Vec<Mark> {
     let projection = Projection::new(camera, viewport, frame);
     let mut rows: Vec<(EntityId, usize)> = Vec::new();
     let mut marks = Vec::new();
     for (id, constraint) in sketch.constraints() {
-        let mark = match sketch.measured(constraint) {
-            None => icon_at(sketch, &projection, constraint, &mut rows, scale_factor),
+        match sketch.measured(constraint) {
+            None => {
+                let entities = constraint.entities();
+                let curves: Vec<EntityId> =
+                    entities.iter().copied().filter(|&e| !matches!(sketch.entity(e), Some(Entity::Point { .. }))).collect();
+                let hosts = if curves.is_empty() { &entities[..1] } else { &curves[..] };
+                for &host in hosts {
+                    if let Some(at) = icon_at(sketch, &projection, host, &mut rows, scale_factor) {
+                        marks.push(Mark { constraint: id, at, shape: MarkShape::Icon });
+                    }
+                }
+            }
             Some(measured) => {
                 let place = sketch.label(id).unwrap_or_else(|| default_place(&projection, measured, scale_factor));
-                projection.point(place).map(|at| (at, MarkShape::Label { measured, place }))
+                if let Some(at) = projection.point(place) {
+                    marks.push(Mark { constraint: id, at, shape: MarkShape::Label { measured, place } });
+                }
             }
-        };
-        if let Some((at, shape)) = mark {
-            marks.push(Mark { constraint: id, at, shape });
         }
     }
     marks
@@ -181,18 +193,14 @@ fn on_circle(center: [f64; 2], radius: f64, angle: f64) -> [f64; 2] {
     [center[0] + radius * angle.cos(), center[1] + radius * angle.sin()]
 }
 
+/// Where the next icon beside entity `host` stands.
 fn icon_at(
     sketch: &Sketch,
     projection: &Projection,
-    constraint: &Constraint,
+    host: EntityId,
     rows: &mut Vec<(EntityId, usize)>,
     scale_factor: f32,
-) -> Option<(Vec2<f32>, MarkShape)> {
-    let entities = constraint.entities();
-    // On the first curve or line, else on the point.
-    let host = (entities.iter().copied())
-        .find(|&e| !matches!(sketch.entity(e), Some(Entity::Point { .. })))
-        .unwrap_or(entities[0]);
+) -> Option<Vec2<f32>> {
     let slot = match rows.iter_mut().find(|(e, _)| *e == host) {
         Some((_, count)) => {
             *count += 1;
@@ -212,11 +220,11 @@ fn icon_at(
         let at = projection.point([middle[0] + (b[1] - a[1]) * off, middle[1] - (b[0] - a[0]) * off])?;
         let along = projection.point(b)? - projection.point(a)?;
         let along = along * (1.0 / along.len().max(1e-3));
-        return Some((at + along * (slot as f32 * ICON_STEP * scale_factor), MarkShape::Icon));
+        return Some(at + along * (slot as f32 * ICON_STEP * scale_factor));
     }
     let at = anchor(sketch, projection, host)?;
     let offset = Vec2::new(ICON_OFFSET + slot as f32 * ICON_STEP, -ICON_OFFSET) * scale_factor;
-    Some((at + offset, MarkShape::Icon))
+    Some(at + offset)
 }
 
 #[derive(Default)]
