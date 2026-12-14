@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// How near the cursor a point or curve snaps, in logical pixels.
-const SNAP_REACH: f64 = 8.0;
+pub(super) const SNAP_REACH: f64 = 8.0;
 
 impl App {
     /// Tab: enters a sketch on the selected flat face (its existing sketch,

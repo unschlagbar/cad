@@ -69,6 +69,14 @@ fn type_value(tool: &mut ExtrudeTool, text: &str) {
     tool.update(Keys::default(), Unit::Mm, 1.0);
 }
 
+/// The feature a step adds.
+fn added(command: Command) -> Feature {
+    match command {
+        Command::AddFeatures(mut added) if added.len() == 1 => added.remove(0).1,
+        command => panic!("not one add: {command:?}"),
+    }
+}
+
 fn extrude_of(feature: &Feature) -> &Extrude {
     match &feature.kind {
         FeatureKind::Extrude(extrude) => extrude,
@@ -120,7 +128,7 @@ fn on_a_face_the_op_joins_its_body_and_x_cuts_it() {
     let (mut doc, block, sketch) = circle_on_a_box();
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
     assert_eq!(tool.values.sweep.op, SweepOp::Join);
-    assert_eq!(extrude_of(&tool.values.feature()).op, Combine::With(Op::Union, block));
+    assert_eq!(extrude_of(&added(tool.values.command())).op, Combine::With(Op::Union, block));
     assert!(tool.set_op(SweepOp::Cut));
     type_value(&mut tool, "3-");
     preview(&mut doc, &tool);
@@ -145,7 +153,7 @@ fn join_takes_the_only_body_and_is_refused_without_one() {
     let mut with_body = tool(&mut doc, sketch, ViewPreset::Front);
     assert_eq!(with_body.values.sweep.op, SweepOp::New, "a sketch on a plane makes a new body");
     assert!(with_body.set_op(SweepOp::Intersect));
-    assert_eq!(extrude_of(&with_body.values.feature()).op, Combine::With(Op::Intersection, body));
+    assert_eq!(extrude_of(&added(with_body.values.command())).op, Combine::With(Op::Intersection, body));
 }
 
 #[test]
@@ -156,11 +164,11 @@ fn typed_values_are_in_the_display_unit_and_symmetric_halves_them() {
     tool.update(Keys::default(), Unit::Cm, 1.0);
     assert_eq!(tool.values.distance, 40.0);
     tool.values.symmetric = true;
-    let extrude = tool.values.feature();
+    let extrude = added(tool.values.command());
     assert_eq!((extrude_of(&extrude).from, extrude_of(&extrude).to), (-20.0, 20.0));
     tool.typed.type_char('-');
     tool.update(Keys::default(), Unit::Cm, 1.0);
-    let extrude = tool.values.feature();
+    let extrude = added(tool.values.command());
     assert_eq!((extrude_of(&extrude).from, extrude_of(&extrude).to), (-20.0, 20.0), "symmetric ignores the sign");
 }
 

@@ -13,6 +13,7 @@ use super::{
     App,
     extrude::ExtrudeTool,
     properties::LastOp,
+    revolve::{AxisPick, RevolveTool},
     redraw::RedrawFlags,
     shortcuts::Context,
     tool_input::{Keys, TYPED, Typed},
@@ -46,6 +47,14 @@ pub enum Modal {
         tool: Box<ExtrudeTool>,
         grab: PointerGrab,
     },
+    /// `Shift+R` without a selected line: a click on one is the axis.
+    RevolveAxis(AxisPick),
+    /// `Shift+R` on regions of a sketch around a line of it, previewed in
+    /// the document until it is confirmed or cancelled.
+    Revolve {
+        tool: Box<RevolveTool>,
+        grab: PointerGrab,
+    },
 }
 
 /// What a camera drag does: middle alone orbits, with Shift pans, with Ctrl
@@ -70,14 +79,17 @@ impl Modal {
             Self::BoxSelect { .. } => &[Context::BoxSelect, Context::Global],
             Self::Transform { .. } => &[Context::Transform],
             Self::Extrude { .. } => &[Context::Extrude],
+            Self::RevolveAxis(_) | Self::Revolve { .. } => &[Context::Revolve],
         }
     }
 
     /// The pointer grab of a modal that reads raw motion.
     pub fn grab(&self) -> Option<&PointerGrab> {
         match self {
-            Self::Camera { grab, .. } | Self::Transform { grab, .. } | Self::Extrude { grab, .. } => Some(grab),
-            Self::BoxSelect { .. } => None,
+            Self::Camera { grab, .. } | Self::Transform { grab, .. } | Self::Extrude { grab, .. } | Self::Revolve { grab, .. } => {
+                Some(grab)
+            }
+            Self::BoxSelect { .. } | Self::RevolveAxis(_) => None,
         }
     }
 
@@ -86,7 +98,8 @@ impl Modal {
         match self {
             Self::Transform { tool, .. } => Some(&mut tool.typed),
             Self::Extrude { tool, .. } => Some(&mut tool.typed),
-            Self::Camera { .. } | Self::BoxSelect { .. } => None,
+            Self::Revolve { tool, .. } => Some(&mut tool.typed),
+            Self::Camera { .. } | Self::BoxSelect { .. } | Self::RevolveAxis(_) => None,
         }
     }
 }
@@ -181,9 +194,18 @@ impl App {
                     self.end_modal(event_loop, true);
                 }
             }
-            Some(Modal::Extrude { .. }) => {
+            Some(Modal::Extrude { .. } | Modal::Revolve { .. }) => {
                 if pressed(MouseButton::Left, ElementState::Pressed) {
                     self.end_modal(event_loop, false);
+                } else if pressed(MouseButton::Right, ElementState::Pressed) {
+                    self.end_modal(event_loop, true);
+                }
+            }
+            Some(Modal::RevolveAxis(_)) => {
+                if let WindowEvent::CursorMoved { position, .. } = event {
+                    self.pick_axis_moved(*position);
+                } else if pressed(MouseButton::Left, ElementState::Pressed) {
+                    self.pick_axis_clicked(event_loop);
                 } else if pressed(MouseButton::Right, ElementState::Pressed) {
                     self.end_modal(event_loop, true);
                 }
@@ -199,6 +221,7 @@ impl App {
             Some(Modal::Camera { drag, .. }) => self.drag_camera(drag, dx, dy),
             Some(Modal::Transform { .. }) => self.move_transform(dx, dy),
             Some(Modal::Extrude { .. }) => self.move_extrude(dx, dy),
+            Some(Modal::Revolve { .. }) => self.move_revolve(dx, dy),
             _ if self.ui_grab.is_some() => {
                 self.ui.pointer_motion(dx, dy);
             }
@@ -249,6 +272,8 @@ impl App {
                 }
             }
             Modal::Extrude { tool, .. } => self.end_extrude(&tool, cancel),
+            Modal::RevolveAxis(_) => self.redraw.mark(RedrawFlags::OVERLAY),
+            Modal::Revolve { tool, .. } => self.end_revolve(&tool, cancel),
         }
         // No hover test ran meanwhile.
         self.pointer_moved();
@@ -284,6 +309,7 @@ impl App {
         match self.modal {
             Some(Modal::Transform { .. }) => self.update_transform(),
             Some(Modal::Extrude { .. }) => self.update_extrude(),
+            Some(Modal::Revolve { .. }) => self.update_revolve(),
             _ => {}
         }
     }

@@ -43,6 +43,7 @@ mod selecting;
 pub(crate) mod shortcuts;
 pub(crate) mod sketching;
 mod status;
+pub(crate) mod revolve;
 pub(crate) mod sweep;
 pub(crate) mod tool_input;
 pub(crate) mod transform;

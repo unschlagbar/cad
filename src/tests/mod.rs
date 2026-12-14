@@ -8,6 +8,7 @@ mod cdt;
 mod doc;
 mod expansion;
 mod extrude;
+mod revolve;
 mod files;
 mod hole;
 mod import;

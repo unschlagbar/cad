@@ -1,6 +1,9 @@
-//! What the modal tools (`G`, `R`, `S`, the extrude) read their value from:
-//! a virtual cursor summed from raw motion, a typed number, the modifier
-//! keys, and the snap step of a length.
+//! What the modal tools (`G`, `R`, `S`, extrude, revolve) read their value
+//! from: a virtual cursor summed from raw motion, its turn around a point on
+//! screen, a typed number, the modifier keys, and the snap steps of a length
+//! and an angle.
+
+use std::f64::consts::{PI, TAU};
 
 use iron_oxide::ui::parse_number;
 use pyronyx::vk::Rect2D;
@@ -14,6 +17,8 @@ use crate::{
 pub const TYPED: &str = "0123456789.,-";
 /// Motion and snap steps with Shift count this much.
 pub const FINE: f64 = 0.1;
+/// A turn's snap step, degrees.
+const SNAP_ANGLE: f64 = 15.0;
 /// A length's snap step is the smallest power of ten of the display unit
 /// at least this long on screen, in logical pixels.
 const SNAP_PIXELS: f64 = 12.0;
@@ -54,6 +59,54 @@ impl VirtualCursor {
         let wrap = |p: f64, start: i32, size: u32| start as f64 + (p - start as f64).rem_euclid(size.max(1) as f64);
         [wrap(self.now[0], v.offset.x, v.extent.width), wrap(self.now[1], v.offset.y, v.extent.height)]
     }
+}
+
+/// How far the virtual cursor turned around a point on screen since a tool
+/// started, clockwise, whole turns included.
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenTurn {
+    /// Physical pixels; `None` where the point is not on screen.
+    pub pivot: Option<[f64; 2]>,
+    pub turned: f64,
+}
+
+impl ScreenTurn {
+    pub fn new(pivot: Option<[f64; 2]>) -> Self {
+        Self { pivot, turned: 0.0 }
+    }
+
+    /// The screen angle of `pixel` around the pivot, `None` on top of it.
+    fn angle(&self, pixel: [f64; 2]) -> Option<f64> {
+        let pivot = self.pivot?;
+        let (x, y) = (pixel[0] - pivot[0], pixel[1] - pivot[1]);
+        (x.hypot(y) >= 1.0).then(|| y.atan2(x))
+    }
+
+    /// The cursor moved from `before` to `after`.
+    pub fn follow(&mut self, before: [f64; 2], after: [f64; 2]) {
+        if let (Some(before), Some(after)) = (self.angle(before), self.angle(after)) {
+            self.turned += wrap_angle(after - before);
+        }
+    }
+
+    /// Starts over with the turn from `start` to `now`, less than half a turn.
+    pub fn restart(&mut self, start: [f64; 2], now: [f64; 2]) {
+        self.turned = match (self.angle(start), self.angle(now)) {
+            (Some(from), Some(to)) => wrap_angle(to - from),
+            _ => 0.0,
+        };
+    }
+}
+
+/// `angle` into -π..π.
+fn wrap_angle(angle: f64) -> f64 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// The snap step of an angle, radians: 15°, a tenth of it with `fine`.
+pub fn angle_step(fine: bool) -> f64 {
+    let step = SNAP_ANGLE.to_radians();
+    if fine { step * FINE } else { step }
 }
 
 /// A value typed while a tool runs, which takes over from the pointer.

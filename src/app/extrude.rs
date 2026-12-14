@@ -18,7 +18,7 @@ use super::{
     tool_input::{Keys, Typed, VirtualCursor, length_step, snap},
 };
 use crate::{
-    doc::{Command, Document, Extrude, Feature, FeatureId, FeatureKind},
+    doc::{Command, Document, Extrude, FeatureId, FeatureKind},
     kernel::region::RegionName,
     math::{Vec3, ray_plane},
     render::{Display, OrbitCamera, Renderer, Unit},
@@ -59,11 +59,6 @@ impl Extrusion {
         };
         let sweep = &self.sweep;
         FeatureKind::Extrude(Extrude { sketch: sweep.sketch, regions: sweep.regions.clone(), from, to, op: sweep.combine() })
-    }
-
-    /// The feature for the current values.
-    pub fn feature(&self) -> Feature {
-        self.sweep.feature(self.kind())
     }
 
     /// What previews the current values.

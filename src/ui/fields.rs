@@ -33,10 +33,13 @@ pub enum Field {
     Depth,
     /// An extrude's signed distance along its sketch's normal.
     Distance,
-    /// An extrude's op: new body, join, cut, intersect (`SweepOp::ALL`).
+    /// An extrude's or revolve's op: new body, join, cut, intersect
+    /// (`SweepOp::ALL`).
     Op,
     /// Whether an extrude runs to both sides.
     Symmetric,
+    /// A revolve's angle.
+    Angle,
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +79,7 @@ impl Field {
             Field::Location(_) | Field::Dimension(_) | Field::Move(_) | Field::Diameter | Field::Depth | Field::Distance => {
                 Control::Number(Quantity::Length)
             }
-            Field::Rotation(_) | Field::Turn => Control::Number(Quantity::Angle),
+            Field::Rotation(_) | Field::Turn | Field::Angle => Control::Number(Quantity::Angle),
             Field::Scale(_) | Field::Factor(_) => Control::Number(Quantity::Factor),
             Field::Op => Control::Choice(&["New", "Join", "Cut", "Intersect"]),
             Field::Symmetric => Control::Switch("Symmetric"),
@@ -104,6 +107,7 @@ impl Field {
             Field::Distance => 21,
             Field::Op => 22,
             Field::Symmetric => 23,
+            Field::Angle => 24,
         }
     }
 
@@ -122,6 +126,7 @@ impl Field {
             21 => Field::Distance,
             22 => Field::Op,
             23 => Field::Symmetric,
+            24 => Field::Angle,
             _ => return None,
         })
     }

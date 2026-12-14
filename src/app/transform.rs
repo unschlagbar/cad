@@ -2,7 +2,6 @@
 //! virtual cursor summed from raw motion, and a typed value. It turns them
 //! into a [`TransformValue`] for the bodies it started with.
 
-use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
 
 use pyronyx::vk::Rect2D;
@@ -13,7 +12,7 @@ use super::{
     App,
     modal::{Modal, PointerGrab},
     redraw::RedrawFlags,
-    tool_input::{FINE, Keys, Typed, VirtualCursor, length_step, snap},
+    tool_input::{FINE, Keys, ScreenTurn, Typed, VirtualCursor, angle_step, length_step, snap},
 };
 use crate::{
     doc::{Command, FeatureId, Space, TransformValue, transformed},
@@ -21,7 +20,6 @@ use crate::{
     render::{Display, Handle, OrbitCamera, Renderer, Unit},
 };
 
-const SNAP_ANGLE: f64 = 15.0;
 const SNAP_SCALE: f64 = 0.1;
 /// Below this distance from the pivot on screen, in physical pixels, a
 /// scale drag has no length to compare against.
@@ -73,10 +71,8 @@ pub struct TransformTool {
     camera: OrbitCamera,
     viewport: Rect2D,
     pub pointer: VirtualCursor,
-    pivot_screen: Option<[f64; 2]>,
-    /// How far the cursor turned around the pivot on screen since the start,
-    /// clockwise, turns included.
-    turned: f64,
+    /// The cursor's turn around the pivot on screen.
+    turn: ScreenTurn,
     pub typed: Typed,
     /// The value of the last update.
     pub value: TransformValue,
@@ -107,8 +103,7 @@ impl TransformTool {
             camera,
             viewport,
             pointer: VirtualCursor::new(viewport, cursor),
-            pivot_screen,
-            turned: 0.0,
+            turn: ScreenTurn::new(pivot_screen),
             typed: Typed::default(),
             value: neutral(tool),
             drag: false,
@@ -120,13 +115,7 @@ impl TransformTool {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.typed.clear();
-        self.turned = match (
-            self.screen_angle(self.pointer.start),
-            self.screen_angle(self.pointer.now),
-        ) {
-            (Some(from), Some(to)) => wrap_angle(to - from),
-            _ => 0.0,
-        };
+        self.turn.restart(self.pointer.start, self.pointer.now);
     }
 
     /// Constrains to `axis`, or with `plane` to the plane without it. The
@@ -149,11 +138,9 @@ impl TransformTool {
 
     /// Raw motion of `dx`, `dy` pixels.
     pub fn motion(&mut self, dx: f64, dy: f64, keys: Keys) {
-        let before = self.screen_angle(self.pointer.now);
+        let before = self.pointer.now;
         self.pointer.motion(dx, dy, keys);
-        if let (Some(before), Some(after)) = (before, self.screen_angle(self.pointer.now)) {
-            self.turned += wrap_angle(after - before);
-        }
+        self.turn.follow(before, self.pointer.now);
     }
 
     /// The constraint's axes in the world, each with its index.
@@ -247,18 +234,9 @@ impl TransformTool {
                 // Screen y runs down, so `turned` is clockwise on screen: a
                 // negative turn around an axis that points at the viewer.
                 let toward_viewer = world.dot(forward) < 0.0;
-                let angle = if toward_viewer {
-                    -self.turned
-                } else {
-                    self.turned
-                };
-                let step = if keys.fine {
-                    SNAP_ANGLE * FINE
-                } else {
-                    SNAP_ANGLE
-                };
+                let angle = if toward_viewer { -self.turn.turned } else { self.turn.turned };
                 match keys.snap {
-                    true => snap(angle, step.to_radians()),
+                    true => snap(angle, angle_step(keys.fine)),
                     false => angle,
                 }
             }
@@ -269,7 +247,7 @@ impl TransformTool {
     fn scale_value(&self, typed: Option<f64>, keys: Keys) -> TransformValue {
         let factor = typed.unwrap_or_else(|| {
             let reach = |p: [f64; 2]| {
-                let pivot = self.pivot_screen?;
+                let pivot = self.turn.pivot?;
                 Some((p[0] - pivot[0]).hypot(p[1] - pivot[1]))
             };
             let factor = match (reach(self.pointer.start), reach(self.pointer.now)) {
@@ -304,13 +282,6 @@ impl TransformTool {
         }
         let (origin, direction) = self.camera.ray(self.viewport, pixel)?;
         ray_plane(origin, direction, self.pivot, normal)
-    }
-
-    /// The screen angle of `pixel` around the pivot, `None` on top of it.
-    fn screen_angle(&self, pixel: [f64; 2]) -> Option<f64> {
-        let pivot = self.pivot_screen?;
-        let (x, y) = (pixel[0] - pivot[0], pixel[1] - pivot[1]);
-        (x.hypot(y) >= 1.0).then(|| y.atan2(x))
     }
 
     /// Writes the value as typed or as it is, without the tool's name.
@@ -368,11 +339,6 @@ fn neutral(tool: Tool) -> TransformValue {
         },
         Tool::Scale => TransformValue::Scale(Vec3::ONE),
     }
-}
-
-/// `angle` into -π..π.
-fn wrap_angle(angle: f64) -> f64 {
-    (angle + PI).rem_euclid(TAU) - PI
 }
 
 /// The name of axis `i` (0 to 2).

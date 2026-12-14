@@ -96,6 +96,21 @@ impl Sweep {
         fits
     }
 
+    /// The op's index in [`SweepOp::ALL`], as the adjust panel's choice
+    /// shows it.
+    pub fn op_index(&self) -> f64 {
+        SweepOp::ALL.iter().position(|&op| op == self.op).unwrap_or(0) as f64
+    }
+
+    /// Takes the op of the panel's choice `index`, or says why it cannot.
+    pub fn choose_op(&mut self, index: f64) -> Result<(), String> {
+        let chosen = SweepOp::ALL[(index as usize).min(SweepOp::ALL.len() - 1)];
+        match self.set_op(chosen) {
+            true => Ok(()),
+            false => Err(chosen.refusal()),
+        }
+    }
+
     pub fn combine(&self) -> Combine {
         match (self.op.op(), self.target) {
             (Some(op), Some(target)) => Combine::With(op, target),
@@ -192,12 +207,13 @@ impl App {
     pub(super) fn sweep_op(&mut self, op: SweepOp) {
         let taken = match &mut self.modal {
             Some(Modal::Extrude { tool, .. }) => tool.set_op(op),
+            Some(Modal::Revolve { tool, .. }) => tool.values.sweep.set_op(op),
             _ => return,
         };
         if !taken {
             self.notice = Some(op.refusal());
             return;
         }
-        self.update_extrude();
+        self.update_tool();
     }
 }

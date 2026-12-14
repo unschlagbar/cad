@@ -16,6 +16,13 @@ pub const EXTRUDE: &[IconStroke] = &[
     IconStroke::Line([0.0, -1.0], [0.4, -0.6]),
 ];
 
+pub const REVOLVE: &[IconStroke] = &[
+    IconStroke::Line([0.0, -1.0], [0.0, 1.0]),
+    IconStroke::Arc { center: [0.0, 0.0], radius: 0.75, start: -2.2, sweep: 4.4 },
+    IconStroke::Line([-0.45, 0.6], [-0.75, 0.25]),
+    IconStroke::Line([-0.45, 0.6], [-0.85, 0.75]),
+];
+
 pub const HOUSE: char = '\u{e0f5}';
 pub const AXES: char = '\u{e2fe}';
 pub const BOX: char = '\u{e061}';

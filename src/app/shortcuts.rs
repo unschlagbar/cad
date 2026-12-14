@@ -27,6 +27,8 @@ pub enum Context {
     Transform,
     /// While the extrude runs, which reads held modifiers as a transform does.
     Extrude,
+    /// While the revolve runs, or its axis is picked; as `Extrude`.
+    Revolve,
     /// While a sketch is edited and no modal runs; it replaces `Scene`.
     Sketch,
 }
@@ -98,7 +100,9 @@ pub enum Action {
     ConstrainMenu,
     /// Extrudes the regions selected (or a sketch's only one).
     Extrude,
-    /// The running extrude's op.
+    /// Revolves the regions selected (or a sketch's only one) around a line.
+    Revolve,
+    /// The running extrude's or revolve's op.
     SweepOp(SweepOp),
     /// Extrudes the same length to both sides, or back to one.
     ToggleSymmetric,
@@ -278,6 +282,8 @@ impl Default for Shortcuts {
         ];
         for context in [Context::Scene, Context::Sketch] {
             shortcuts.bind(context, Chord::plain(KeyCode::KeyE), Action::Extrude);
+            let shift_r = Chord { key: KeyCode::KeyR, modifiers: ModifiersState::SHIFT };
+            shortcuts.bind(context, shift_r, Action::Revolve);
         }
         let extrude = [
             (KeyCode::KeyN, Action::SweepOp(SweepOp::New)),
@@ -290,6 +296,9 @@ impl Default for Shortcuts {
         ];
         for (key, action) in extrude {
             shortcuts.bind(Context::Extrude, Chord::plain(key), action);
+            if action != Action::ToggleSymmetric {
+                shortcuts.bind(Context::Revolve, Chord::plain(key), action);
+            }
         }
         for (key, tool) in tools {
             for context in [Context::Scene, Context::Transform] {
@@ -351,7 +360,7 @@ impl Default for Shortcuts {
             modifiers: ModifiersState::SHIFT,
         };
         shortcuts.bind(Context::Sketch, shift_c, Action::ConstrainMenu);
-        for context in [Context::Camera, Context::BoxSelect, Context::Transform, Context::Extrude] {
+        for context in [Context::Camera, Context::BoxSelect, Context::Transform, Context::Extrude, Context::Revolve] {
             shortcuts.bind(context, Chord::plain(KeyCode::Escape), Action::CancelModal);
         }
         shortcuts

@@ -41,7 +41,7 @@ impl App {
                 let guide = ToolGuide {
                     pivot: tool.pivot,
                     axes: [axes.next(), axes.next()],
-                    cursor: Vec2::new(x as f32, y as f32),
+                    cursor: Some(Vec2::new(x as f32, y as f32)),
                     to_cursor: tool.tool != Tool::Move,
                     value: &self.tool_value,
                 };
@@ -55,8 +55,31 @@ impl App {
                 let guide = ToolGuide {
                     pivot: tool.pivot,
                     axes: [Some((tool.normal, None)), None],
-                    cursor: Vec2::new(x as f32, y as f32),
+                    cursor: Some(Vec2::new(x as f32, y as f32)),
                     to_cursor: false,
+                    value: &self.tool_value,
+                };
+                (None, Some(guide))
+            }
+            Some(Modal::RevolveAxis(pick)) => {
+                let guide = pick.hovered.map(|(_, [a, b])| ToolGuide {
+                    pivot: (a + b) * 0.5,
+                    axes: [Some(((b - a).normalize(), None)), None],
+                    cursor: None,
+                    to_cursor: false,
+                    value: "",
+                });
+                (None, guide)
+            }
+            Some(Modal::Revolve { tool, .. }) => {
+                self.tool_value.clear();
+                tool.write_value(&mut self.tool_value, self.display.decimals);
+                let [x, y] = tool.pointer.on_screen();
+                let guide = ToolGuide {
+                    pivot: tool.pivot,
+                    axes: [Some((tool.direction, None)), None],
+                    cursor: Some(Vec2::new(x as f32, y as f32)),
+                    to_cursor: tool.turns(),
                     value: &self.tool_value,
                 };
                 (None, Some(guide))

@@ -199,9 +199,9 @@ impl App {
         };
         // A tool reads Ctrl and Shift as held keys, snap and fine steps;
         // only a transform's axis key takes Shift, for a plane.
-        if let [context @ (Context::Transform | Context::Extrude)] = contexts {
+        if let [context @ (Context::Transform | Context::Extrude | Context::Revolve)] = contexts {
             chord.modifiers.remove(ModifiersState::CONTROL);
-            if *context == Context::Extrude || !shortcuts::AXIS_KEYS.contains(&code) {
+            if *context != Context::Transform || !shortcuts::AXIS_KEYS.contains(&code) {
                 chord.modifiers.remove(ModifiersState::SHIFT);
             }
         }

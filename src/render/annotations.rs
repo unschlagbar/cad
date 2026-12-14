@@ -26,8 +26,9 @@ pub struct ToolGuide<'a> {
     /// Up to two axes: a direction in the model, and the index of the world
     /// axis (0 for X) whose colour it takes, else a neutral one.
     pub axes: [Option<(Vec3, Option<usize>)>; 2],
-    /// Physical pixels.
-    pub cursor: Vec2<f32>,
+    /// The virtual cursor, where the value is drawn: physical pixels; none
+    /// while the real cursor shows.
+    pub cursor: Option<Vec2<f32>>,
     /// A line from the pivot to the cursor, which a turn or a scale is read
     /// against.
     pub to_cursor: bool,
@@ -76,12 +77,12 @@ impl Annotations {
             let color = axis.map_or(LINE, axis_color);
             overlay.line(a - along, a + along, Stroke::solid(color, 1.5));
         }
+        let Some(c) = guide.cursor else { return };
         if let Some(pivot) = pivot
             && guide.to_cursor
         {
-            overlay.line(pivot, guide.cursor, Stroke::dashed(LINE, 1.0, 4.0, 3.0));
+            overlay.line(pivot, c, Stroke::dashed(LINE, 1.0, 4.0, 3.0));
         }
-        let c = guide.cursor;
         let arm = CURSOR * scale_factor;
         let cross = Stroke::solid(LABEL, 1.5);
         overlay.line(c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0), cross);

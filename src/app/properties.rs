@@ -3,12 +3,14 @@
 //! shows the last operation, and an edit there changes that step in place
 //! (`Document::amend`).
 
+use std::f64::consts::TAU;
+
 use iron_oxide::ui::ValueChange;
 
 use super::{
     App,
     extrude::Extrusion,
-    sweep::SweepOp,
+    revolve::Revolution,
 };
 use crate::{
     doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Solid, Source, Space, TransformValue, op_name, transformed},
@@ -56,6 +58,8 @@ pub enum LastOp {
     },
     /// An extrude, also while its tool runs.
     Extrude(Extrusion),
+    /// A revolve, also while its tool runs.
+    Revolve(Revolution),
 }
 
 impl LastOp {
@@ -69,6 +73,7 @@ impl LastOp {
             LastOp::Add { solid, .. } => solid.source.name(),
             LastOp::Hole { .. } => "Hole",
             LastOp::Extrude(_) => "Extrude",
+            LastOp::Revolve(_) => "Revolve",
         }
     }
 
@@ -120,6 +125,16 @@ impl LastOp {
                     fields: &[Field::Symmetric],
                 },
             ],
+            LastOp::Revolve(_) => vec![
+                Row {
+                    caption: "Angle",
+                    fields: &[Field::Angle],
+                },
+                Row {
+                    caption: "Result",
+                    fields: &[Field::Op],
+                },
+            ],
         }
     }
 
@@ -137,9 +152,12 @@ impl LastOp {
             (LastOp::Hole { hole, .. }, Field::Depth) => hole.depth,
             (LastOp::Hole { .. }, _) => 0.0,
             (LastOp::Extrude(values), Field::Distance) => values.distance,
-            (LastOp::Extrude(values), Field::Op) => SweepOp::ALL.iter().position(|&op| op == values.sweep.op).unwrap_or(0) as f64,
+            (LastOp::Extrude(values), Field::Op) => values.sweep.op_index(),
             (LastOp::Extrude(values), Field::Symmetric) => f64::from(u8::from(values.symmetric)),
             (LastOp::Extrude(_), _) => 0.0,
+            (LastOp::Revolve(values), Field::Angle) => values.angle,
+            (LastOp::Revolve(values), Field::Op) => values.sweep.op_index(),
+            (LastOp::Revolve(_), _) => 0.0,
         }
     }
 
@@ -163,13 +181,13 @@ impl LastOp {
             },
             LastOp::Extrude(values) => match field {
                 Field::Distance => values.distance = value,
-                Field::Op => {
-                    let chosen = SweepOp::ALL[(value as usize).min(SweepOp::ALL.len() - 1)];
-                    if !values.sweep.set_op(chosen) {
-                        return Err(chosen.refusal());
-                    }
-                }
+                Field::Op => values.sweep.choose_op(value)?,
                 Field::Symmetric => values.symmetric = value != 0.0,
+                _ => {}
+            },
+            LastOp::Revolve(values) => match field {
+                Field::Angle => values.angle = value.clamp(-TAU, TAU),
+                Field::Op => values.sweep.choose_op(value)?,
                 _ => {}
             },
         }
@@ -193,6 +211,7 @@ impl LastOp {
                 Feature { id: *id, kind: FeatureKind::Hole { target: *target, hole: *hole } },
             )]),
             LastOp::Extrude(values) => values.command(),
+            LastOp::Revolve(values) => values.command(),
         }
     }
 }
@@ -236,7 +255,7 @@ pub fn solid_value(solid: &Solid, field: Field) -> f64 {
         Field::Rotation(i) => t.rotation.to_euler().to_array()[i],
         Field::Scale(i) => t.scale.to_array()[i],
         Field::Dimension(i) => solid.source.shape().map_or(0.0, |shape| shape.dimensions()[i]),
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric => 0.0,
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle => 0.0,
     }
 }
 
@@ -253,7 +272,7 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
                 *shape = shape.with_dimension(i, value);
             }
         }
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric => {}
+        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle => {}
     }
     solid
 }

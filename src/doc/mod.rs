@@ -221,7 +221,6 @@ impl Document {
     }
 
     /// The features that could not be evaluated, and why.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the feature list (M3 step 7) shows them"))]
     pub fn errors(&self) -> &[(FeatureId, FeatureError)] {
         &self.evaluation.errors
     }

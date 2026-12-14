@@ -26,7 +26,7 @@ use crate::{
 
 /// The toolbar's groups in the scene.
 const SCENE_TOOLBAR: &[&[Action]] = &[
-    &[Action::ToggleSketch, Action::Extrude],
+    &[Action::ToggleSketch, Action::Extrude, Action::Revolve],
     &[Action::AddMenu, Action::Hole],
     &[
         Action::Boolean(Op::Difference),
@@ -59,7 +59,7 @@ const SKETCH_TOOLBAR: &[&[Action]] = &[
         Action::ConstraintTool(ConstraintKind::Midpoint),
         Action::ConstraintTool(ConstraintKind::Symmetric),
     ],
-    &[Action::Extrude, Action::ToggleSketch],
+    &[Action::Extrude, Action::Revolve, Action::ToggleSketch],
     &[Action::Search],
 ];
 
@@ -213,6 +213,7 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
         Action::Dimension => "Dimension",
         Action::ConstrainMenu => "Constrain",
         Action::Extrude => "Extrude",
+        Action::Revolve => "Revolve",
         Action::SweepOp(op) => op.name(),
         Action::ToggleSymmetric => "Symmetric",
         Action::Search => "Search commands",
@@ -224,6 +225,7 @@ pub fn icon(action: Action, sketching: bool) -> Option<ToolIcon> {
     match action {
         Action::ConstraintTool(kind) => return Some(ToolIcon::Lines(constraint_kind_icon(kind))),
         Action::Extrude => return Some(ToolIcon::Lines(icons::EXTRUDE)),
+        Action::Revolve => return Some(ToolIcon::Lines(icons::REVOLVE)),
         _ => {}
     }
     Some(ToolIcon::Glyph(match action {
@@ -340,6 +342,7 @@ impl App {
             Action::ConstrainMenu => self.sketch_constrain_menu(),
 
             Action::Extrude => self.start_extrude(event_loop),
+            Action::Revolve => self.start_revolve(event_loop),
             Action::SweepOp(op) => self.sweep_op(op),
             Action::ToggleSymmetric => self.toggle_symmetric(),
         }
@@ -411,7 +414,7 @@ impl App {
                 !self.selection.is_empty()
             }
             Action::Export | Action::FrameAll => self.doc.tops().next().is_some(),
-            Action::Extrude => self.can_sweep(),
+            Action::Extrude | Action::Revolve => self.can_sweep(),
             Action::Undo => self.doc.can_undo(),
             Action::Redo => self.doc.can_redo(),
             _ => true,
