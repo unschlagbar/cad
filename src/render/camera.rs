@@ -146,6 +146,18 @@ impl OrbitCamera {
         depth * 2.0 * (self.fov_y / 2.0).tan() / viewport_height as f64
     }
 
+    /// How far off its surface a point read from the depth buffer at
+    /// `point`'s depth can lie: a few f32 steps of depth, which cover the
+    /// rasterizer's interpolation too.
+    pub fn depth_precision(&self, point: Vec3) -> f64 {
+        const STEPS: f64 = 16.0 * f32::EPSILON as f64;
+        match self.orthographic {
+            // Depth is near over the view depth: a relative step is one of the view depth.
+            false => STEPS * (point - self.eye()).dot(self.forward()),
+            true => STEPS * 2.0 * ORTHO_DEPTH * self.distance,
+        }
+    }
+
     /// Moves toward the target by `notches` wheel notches, away for negative
     /// ones. Each notch scales the distance by the same factor, so a zoom
     /// feels the same at every scale.

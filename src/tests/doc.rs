@@ -763,6 +763,28 @@ fn a_region_wins_over_the_origin_plane_it_lies_on() {
     assert_eq!(hit, Selected::Region(id, doc.regions(id)[0].name.clone()));
 }
 
+fn ray_hit(distance: f64, point: Vec3) -> crate::doc::RayHit {
+    crate::doc::RayHit { distance, point, precision: 1e-6 }
+}
+
+#[test]
+fn a_region_on_the_face_hit_is_in_front_of_it_however_far_the_hit_seems() {
+    let mut doc = Document::default();
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let plane = SketchPlane::Placed(Transform::at(Vec3::new(0.0, 0.0, 5.0)));
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+    let id = feature.id;
+    add(&mut doc, vec![feature]);
+    let (origin, down) = (Vec3::new(1.0, 1.0, 9.0), Vec3::new(0.0, 0.0, -1.0));
+    // The pick's point lies on the face, half a pixel beside the ray, so its
+    // distance along the ray is off by the face's slope.
+    let on_face = doc.sheet_at(origin, down, Some(ray_hit(3.5, Vec3::new(1.2, 1.0, 5.0))), |_| false);
+    assert_eq!(on_face, Some((4.0, Selected::Region(id, doc.regions(id)[0].name.clone()))));
+    let above = doc.sheet_at(origin, down, Some(ray_hit(3.5, Vec3::new(1.0, 1.0, 5.5))), |_| false);
+    assert!(above.is_none(), "a face above the region hides it");
+}
+
 #[test]
 fn an_origin_plane_in_front_of_something_counts_only_near_its_outline() {
     let mut doc = Document::default();
@@ -778,7 +800,7 @@ fn an_origin_plane_in_front_of_something_counts_only_near_its_outline() {
     assert_eq!(inside, region, "the floor in front of the region does not hide it");
     let (_, rim) = doc.sheet_at(origin, down, None, |_| true).unwrap();
     assert_eq!(rim, Selected::Plane(OriginPlane::Top), "near its outline the floor wins");
-    let before_body = doc.sheet_at(Vec3::new(-20.0, 9.0, 9.0), down, Some(12.0), |_| false);
+    let before_body = doc.sheet_at(Vec3::new(-20.0, 9.0, 9.0), down, Some(ray_hit(12.0, Vec3::new(-20.0, 9.0, -3.0))), |_| false);
     assert!(before_body.is_none(), "nor does it hide a body");
     let (_, alone) = doc.sheet_at(Vec3::new(-20.0, 9.0, 9.0), down, None, |_| false).unwrap();
     assert_eq!(alone, Selected::Plane(OriginPlane::Top), "with nothing behind, anywhere inside");

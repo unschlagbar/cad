@@ -7,7 +7,7 @@ use winit::dpi::PhysicalPosition;
 
 use super::{App, redraw::RedrawFlags, selecting::Click};
 use crate::{
-    doc::{PickMode, PlaneHit, Selected},
+    doc::{PickMode, PlaneHit, RayHit, Selected},
     render::{Hit, Lost, Renderer, VIEWPORT_CANVAS},
 };
 
@@ -131,7 +131,11 @@ impl App {
         }
         let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;
         let (near, along) = self.view.camera.ray(viewport, [self.cursor.x, self.cursor.y])?;
-        let hit = hit.map(|hit| (hit.point - near).dot(along) / along.dot(along));
+        let hit = hit.map(|hit| RayHit {
+            distance: (hit.point - near).dot(along) / along.dot(along),
+            point: hit.point,
+            precision: self.view.camera.depth_precision(hit.point),
+        });
         let (_, sheet) = self.doc.sheet_at(near, along, hit, |plane| self.near_outline(plane, viewport))?;
         Some(sheet)
     }

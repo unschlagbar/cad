@@ -252,24 +252,31 @@ impl Document {
     }
 
     /// The nearest sheet the ray from `origin` along `along` passes through
-    /// no farther than `hit` (in lengths of `along`), with how far along it:
-    /// a sketch region, or an origin plane. A region wins over the plane it
-    /// lies on. Where a region or `hit` is behind it, a plane counts only
-    /// where `near_outline` says the ray passes near its outline, so a plane
-    /// never hides what lies behind it.
+    /// in front of `hit`, with how far along it: a sketch region, or an
+    /// origin plane. A sheet whose plane holds the hit point is in front of
+    /// it, because the ray's distance to the hit can be off by a face's slope
+    /// across a pixel. A region wins over the plane it lies on. Where a region
+    /// or `hit` is behind it, a plane counts only where `near_outline` says
+    /// the ray passes near its outline, so a plane never hides what lies
+    /// behind it.
     pub fn sheet_at(
         &self,
         origin: Vec3,
         along: Vec3,
-        hit: Option<f64>,
+        hit: Option<RayHit>,
         near_outline: impl Fn(&PlaneHit) -> bool,
     ) -> Option<(f64, Selected)> {
         let slack = self.tolerance / along.length();
-        let in_front = |distance: f64| hit.is_none_or(|hit| distance <= hit + slack);
-        let region = self.region_at(origin, along).filter(|(distance, _)| in_front(*distance));
+        let in_front = |distance: f64, frame: Transform| {
+            hit.is_none_or(|hit| {
+                let off = (hit.point - frame.translation).dot(frame.rotation.rotate(Vec3::Z)).abs();
+                distance <= hit.distance + slack || off <= self.tolerance + hit.precision
+            })
+        };
+        let region = self.region_at(origin, along, in_front);
         let anywhere = region.is_none() && hit.is_none();
         let plane = (self.origin_planes_at(origin, along).into_iter())
-            .filter(|plane| in_front(plane.distance) && (anywhere || near_outline(plane)))
+            .filter(|plane| in_front(plane.distance, plane.plane.frame()) && (anywhere || near_outline(plane)))
             .min_by(|a, b| a.distance.total_cmp(&b.distance));
         match (region, plane) {
             (Some((distance, _)), Some(plane)) if plane.distance + slack < distance => {
@@ -281,11 +288,13 @@ impl Document {
     }
 
     /// The nearest sketch region the ray from `origin` along `along` passes
-    /// through, with how far along it.
-    fn region_at(&self, origin: Vec3, along: Vec3) -> Option<(f64, Selected)> {
+    /// through where `keep` takes its distance and its sketch's frame, with
+    /// how far along it.
+    fn region_at(&self, origin: Vec3, along: Vec3, keep: impl Fn(f64, Transform) -> bool) -> Option<(f64, Selected)> {
         let mut nearest: Option<(f64, Selected)> = None;
         for feature in self.features.iter().filter(|f| self.evaluation.regions.contains_key(&f.id)) {
-            let Some((distance, point)) = self.frame(feature.id).and_then(|frame| ray_meets(origin, along, frame)) else {
+            let Some(frame) = self.frame(feature.id) else { continue };
+            let Some((distance, point)) = ray_meets(origin, along, frame).filter(|&(d, _)| keep(d, frame)) else {
                 continue;
             };
             if nearest.as_ref().is_some_and(|(d, _)| *d <= distance) {
@@ -857,6 +866,17 @@ impl Default for Document {
     fn default() -> Self {
         Self::with_tolerance(DEFAULT_TOLERANCE)
     }
+}
+
+/// What a pick hit, as [`Document::sheet_at`] takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit {
+    /// How far along the ray, in lengths of its direction.
+    pub distance: f64,
+    /// The point hit, on its surface.
+    pub point: Vec3,
+    /// How far off its surface `point` can lie.
+    pub precision: f64,
 }
 
 /// Where a ray meets an origin plane's square.
