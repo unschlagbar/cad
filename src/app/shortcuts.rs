@@ -5,7 +5,7 @@
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use super::{sketching::SketchTool, transform::Tool};
+use super::{extrude::ExtrudeOp, sketching::SketchTool, transform::Tool};
 use crate::{
     doc::{Op, PickMode},
     render::ViewPreset,
@@ -25,6 +25,8 @@ pub enum Context {
     /// While `G`, `R` or `S` runs. Digits are typed into its value before
     /// any shortcut sees them.
     Transform,
+    /// While the extrude runs, which reads held modifiers as a transform does.
+    Extrude,
     /// While a sketch is edited and no modal runs; it replaces `Scene`.
     Sketch,
 }
@@ -94,6 +96,12 @@ pub enum Action {
     Dimension,
     /// Offers the constraints the selected sketch entities can take.
     ConstrainMenu,
+    /// Extrudes the regions selected (or a sketch's only one).
+    Extrude,
+    /// The running extrude's op.
+    ExtrudeOp(ExtrudeOp),
+    /// Extrudes the same length to both sides, or back to one.
+    ToggleSymmetric,
     /// Opens the search over the commands of the mode.
     Search,
 }
@@ -268,6 +276,21 @@ impl Default for Shortcuts {
             (KeyCode::KeyR, Tool::Rotate),
             (KeyCode::KeyS, Tool::Scale),
         ];
+        for context in [Context::Scene, Context::Sketch] {
+            shortcuts.bind(context, Chord::plain(KeyCode::KeyE), Action::Extrude);
+        }
+        let extrude = [
+            (KeyCode::KeyN, Action::ExtrudeOp(ExtrudeOp::New)),
+            (KeyCode::KeyJ, Action::ExtrudeOp(ExtrudeOp::Join)),
+            (KeyCode::KeyX, Action::ExtrudeOp(ExtrudeOp::Cut)),
+            (KeyCode::KeyI, Action::ExtrudeOp(ExtrudeOp::Intersect)),
+            (KeyCode::KeyS, Action::ToggleSymmetric),
+            (KeyCode::Enter, Action::ConfirmModal),
+            (KeyCode::NumpadEnter, Action::ConfirmModal),
+        ];
+        for (key, action) in extrude {
+            shortcuts.bind(Context::Extrude, Chord::plain(key), action);
+        }
         for (key, tool) in tools {
             for context in [Context::Scene, Context::Transform] {
                 shortcuts.bind(context, Chord::plain(key), Action::Transform(tool));
@@ -328,7 +351,7 @@ impl Default for Shortcuts {
             modifiers: ModifiersState::SHIFT,
         };
         shortcuts.bind(Context::Sketch, shift_c, Action::ConstrainMenu);
-        for context in [Context::Camera, Context::BoxSelect, Context::Transform] {
+        for context in [Context::Camera, Context::BoxSelect, Context::Transform, Context::Extrude] {
             shortcuts.bind(context, Chord::plain(KeyCode::Escape), Action::CancelModal);
         }
         shortcuts

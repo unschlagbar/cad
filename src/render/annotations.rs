@@ -1,6 +1,6 @@
 //! What the viewport draws over the model for its tools: the box of a box
-//! select and the guide of a running transform. Drawn through the UI's overlay, so a
-//! camera move never relayouts the UI tree.
+//! select and the guide of a running transform or extrude. Drawn through
+//! the UI's overlay, so a camera move never relayouts the UI tree.
 
 use iron_oxide::{
     graphics::formats::RGBA,
@@ -19,12 +19,13 @@ const CURSOR: f32 = 7.0;
 /// How far above the virtual cursor its value sits, in logical pixels.
 const VALUE_GAP: f32 = 20.0;
 
-/// What a running transform shows: its constraint axes through the pivot,
-/// the virtual cursor and the value.
+/// What a running tool shows: its axes through the pivot (a transform's
+/// constraint, an extrude's normal), the virtual cursor and the value.
 pub struct ToolGuide<'a> {
     pub pivot: Vec3,
-    /// Up to two axes: a direction in the model and its index (0 for X).
-    pub axes: [Option<(Vec3, usize)>; 2],
+    /// Up to two axes: a direction in the model, and the index of the world
+    /// axis (0 for X) whose colour it takes, else a neutral one.
+    pub axes: [Option<(Vec3, Option<usize>)>; 2],
     /// Physical pixels.
     pub cursor: Vec2<f32>,
     /// A line from the pivot to the cursor, which a turn or a scale is read
@@ -45,7 +46,7 @@ impl Annotations {
         Self { value }
     }
 
-    /// Draws a running transform's guide.
+    /// Draws a running tool's guide.
     pub fn tool_guide(
         &mut self,
         overlay: &mut Overlay,
@@ -72,7 +73,8 @@ impl Annotations {
                 continue;
             }
             let along = along * (reach / length);
-            overlay.line(a - along, a + along, Stroke::solid(axis_color(axis), 1.5));
+            let color = axis.map_or(LINE, axis_color);
+            overlay.line(a - along, a + along, Stroke::solid(color, 1.5));
         }
         if let Some(pivot) = pivot
             && guide.to_cursor

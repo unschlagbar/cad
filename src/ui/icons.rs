@@ -1,6 +1,20 @@
 //! Icons are characters of the UI font: Lucide glyphs at their code points
 //! (`codepoints.json` of Lucide's font release), merged in from the atlas's
-//! `Icons` variant. `font/icons.charset` must list each one.
+//! `Icons` variant. `font/icons.charset` must list each one. Where Lucide
+//! has no fitting glyph, an icon is strokes (`ToolIcon::Lines`).
+
+use iron_oxide::ui::IconStroke;
+
+/// A flat profile with an arrow up out of it.
+pub const EXTRUDE: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 0.6], [0.0, 1.0]),
+    IconStroke::Line([0.0, 1.0], [1.0, 0.6]),
+    IconStroke::Line([1.0, 0.6], [0.0, 0.2]),
+    IconStroke::Line([0.0, 0.2], [-1.0, 0.6]),
+    IconStroke::Line([0.0, 0.6], [0.0, -1.0]),
+    IconStroke::Line([0.0, -1.0], [-0.4, -0.6]),
+    IconStroke::Line([0.0, -1.0], [0.4, -0.6]),
+];
 
 pub const HOUSE: char = '\u{e0f5}';
 pub const AXES: char = '\u{e2fe}';

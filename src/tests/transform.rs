@@ -2,7 +2,8 @@ use std::f64::consts::FRAC_PI_2;
 
 use pyronyx::vk::{Extent2D, Offset2D, Rect2D};
 
-use crate::app::transform::{Keys, Tool, TransformTool};
+use crate::app::tool_input::Keys;
+use crate::app::transform::{Tool, TransformTool};
 use crate::doc::{Command, FeatureId, Space, TransformValue, transformed};
 use crate::math::{Quat, Transform, Vec3};
 use crate::render::{OrbitCamera, Unit, ViewPreset};
@@ -158,11 +159,11 @@ fn typed_values_are_in_the_display_unit() {
     let mut tool = tool(Tool::Move, ViewPreset::Front);
     tool.constrain(1, false);
     for c in "2,5".chars() {
-        tool.type_char(c);
+        tool.typed.type_char(c);
     }
     tool.update(Keys::default(), Unit::Cm, 1.0);
     assert_eq!(tool.value, TransformValue::Move(Vec3::new(0.0, 25.0, 0.0)));
-    tool.type_char('-');
+    tool.typed.type_char('-');
     tool.update(Keys::default(), Unit::Cm, 1.0);
     assert_eq!(tool.value, TransformValue::Move(Vec3::new(0.0, -25.0, 0.0)));
 }
@@ -171,7 +172,7 @@ fn typed_values_are_in_the_display_unit() {
 fn typed_scale_with_a_plane_keeps_its_axis() {
     let mut tool = tool(Tool::Scale, ViewPreset::Front);
     tool.constrain(2, true);
-    tool.type_char('2');
+    tool.typed.type_char('2');
     assert_eq!(
         update(&mut tool),
         TransformValue::Scale(Vec3::new(2.0, 2.0, 1.0))

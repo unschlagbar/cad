@@ -26,7 +26,7 @@ use crate::{
 
 /// The toolbar's groups in the scene.
 const SCENE_TOOLBAR: &[&[Action]] = &[
-    &[Action::ToggleSketch],
+    &[Action::ToggleSketch, Action::Extrude],
     &[Action::AddMenu, Action::Hole],
     &[
         Action::Boolean(Op::Difference),
@@ -59,7 +59,7 @@ const SKETCH_TOOLBAR: &[&[Action]] = &[
         Action::ConstraintTool(ConstraintKind::Midpoint),
         Action::ConstraintTool(ConstraintKind::Symmetric),
     ],
-    &[Action::ToggleSketch],
+    &[Action::Extrude, Action::ToggleSketch],
     &[Action::Search],
 ];
 
@@ -212,14 +212,19 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
         Action::SketchBack => "Back",
         Action::Dimension => "Dimension",
         Action::ConstrainMenu => "Constrain",
+        Action::Extrude => "Extrude",
+        Action::ExtrudeOp(op) => op.name(),
+        Action::ToggleSymmetric => "Symmetric",
         Action::Search => "Search commands",
     }
 }
 
 /// The icon of `action`, where it has one.
 pub fn icon(action: Action, sketching: bool) -> Option<ToolIcon> {
-    if let Action::ConstraintTool(kind) = action {
-        return Some(ToolIcon::Lines(constraint_kind_icon(kind)));
+    match action {
+        Action::ConstraintTool(kind) => return Some(ToolIcon::Lines(constraint_kind_icon(kind))),
+        Action::Extrude => return Some(ToolIcon::Lines(icons::EXTRUDE)),
+        _ => {}
     }
     Some(ToolIcon::Glyph(match action {
         Action::FrameAll => icons::HOUSE,
@@ -333,6 +338,10 @@ impl App {
             Action::SketchBack => self.sketch_back(),
             Action::Dimension => self.sketch_dimension(),
             Action::ConstrainMenu => self.sketch_constrain_menu(),
+
+            Action::Extrude => self.start_extrude(event_loop),
+            Action::ExtrudeOp(op) => self.extrude_op(op),
+            Action::ToggleSymmetric => self.toggle_symmetric(),
         }
     }
 
@@ -402,6 +411,7 @@ impl App {
                 !self.selection.is_empty()
             }
             Action::Export | Action::FrameAll => self.doc.tops().next().is_some(),
+            Action::Extrude => self.can_extrude(),
             Action::Undo => self.doc.can_undo(),
             Action::Redo => self.doc.can_redo(),
             _ => true,

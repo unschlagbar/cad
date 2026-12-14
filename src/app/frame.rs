@@ -36,8 +36,8 @@ impl App {
             Some(Modal::Transform { tool, .. }) => {
                 self.tool_value.clear();
                 tool.write_value(&mut self.tool_value, &self.display);
-                let mut axes = tool.guide_axes();
-                let [x, y] = tool.cursor_on_screen();
+                let mut axes = tool.guide_axes().map(|(direction, i)| (direction, Some(i)));
+                let [x, y] = tool.pointer.on_screen();
                 let guide = ToolGuide {
                     pivot: tool.pivot,
                     axes: [axes.next(), axes.next()],
@@ -45,7 +45,20 @@ impl App {
                     to_cursor: tool.tool != Tool::Move,
                     value: &self.tool_value,
                 };
-                // A transform hides the gizmo.
+                // A tool hides the gizmo.
+                (None, Some(guide))
+            }
+            Some(Modal::Extrude { tool, .. }) => {
+                self.tool_value.clear();
+                tool.write_value(&mut self.tool_value, &self.display);
+                let [x, y] = tool.pointer.on_screen();
+                let guide = ToolGuide {
+                    pivot: tool.pivot,
+                    axes: [Some((tool.normal, None)), None],
+                    cursor: Vec2::new(x as f32, y as f32),
+                    to_cursor: false,
+                    value: &self.tool_value,
+                };
                 (None, Some(guide))
             }
             _ => (self.gizmo_at.filter(|_| self.sketching.is_none()), None),

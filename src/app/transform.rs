@@ -5,19 +5,15 @@
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
 
-use iron_oxide::ui::parse_number;
 use pyronyx::vk::Rect2D;
 
-use winit::{
-    event::{ElementState, KeyEvent},
-    event_loop::ActiveEventLoop,
-    keyboard::{Key, NamedKey},
-};
+use winit::event_loop::ActiveEventLoop;
 
 use super::{
     App,
     modal::{Modal, PointerGrab},
     redraw::RedrawFlags,
+    tool_input::{FINE, Keys, Typed, VirtualCursor, length_step, snap},
 };
 use crate::{
     doc::{Command, FeatureId, Space, TransformValue, transformed},
@@ -25,13 +21,6 @@ use crate::{
     render::{Display, Handle, OrbitCamera, Renderer, Unit},
 };
 
-/// The characters a value is typed with.
-const TYPED: &str = "0123456789.,-";
-/// Motion with Shift counts this much.
-const FINE: f64 = 0.1;
-/// The move snap step is the smallest power of ten of the display unit at
-/// least this long on screen, in logical pixels.
-const SNAP_PIXELS: f64 = 12.0;
 const SNAP_ANGLE: f64 = 15.0;
 const SNAP_SCALE: f64 = 0.1;
 /// Below this distance from the pivot on screen, in physical pixels, a
@@ -71,15 +60,6 @@ impl Constraint {
     }
 }
 
-/// The modifier keys as a tool reads them.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Keys {
-    /// Ctrl: snap to steps.
-    pub snap: bool,
-    /// Shift: finer steps.
-    pub fine: bool,
-}
-
 pub struct TransformTool {
     pub tool: Tool,
     pub constraint: Option<Constraint>,
@@ -92,15 +72,12 @@ pub struct TransformTool {
     /// The view while the tool runs; nothing moves the camera meanwhile.
     camera: OrbitCamera,
     viewport: Rect2D,
-    /// The virtual cursor where the tool started and now, physical pixels,
-    /// unwrapped: it runs on past the viewport's edges.
-    start_cursor: [f64; 2],
-    cursor: [f64; 2],
+    pub pointer: VirtualCursor,
     pivot_screen: Option<[f64; 2]>,
     /// How far the cursor turned around the pivot on screen since the start,
     /// clockwise, turns included.
     turned: f64,
-    typed: String,
+    pub typed: Typed,
     /// The value of the last update.
     pub value: TransformValue,
     /// Started by dragging a gizmo handle: releasing the button confirms.
@@ -129,11 +106,10 @@ impl TransformTool {
             frame,
             camera,
             viewport,
-            start_cursor: cursor,
-            cursor,
+            pointer: VirtualCursor::new(viewport, cursor),
             pivot_screen,
             turned: 0.0,
-            typed: String::new(),
+            typed: Typed::default(),
             value: neutral(tool),
             drag: false,
         }
@@ -145,8 +121,8 @@ impl TransformTool {
         self.tool = tool;
         self.typed.clear();
         self.turned = match (
-            self.screen_angle(self.start_cursor),
-            self.screen_angle(self.cursor),
+            self.screen_angle(self.pointer.start),
+            self.screen_angle(self.pointer.now),
         ) {
             (Some(from), Some(to)) => wrap_angle(to - from),
             _ => 0.0,
@@ -173,43 +149,11 @@ impl TransformTool {
 
     /// Raw motion of `dx`, `dy` pixels.
     pub fn motion(&mut self, dx: f64, dy: f64, keys: Keys) {
-        let scale = if keys.fine { FINE } else { 1.0 };
-        let before = self.screen_angle(self.cursor);
-        self.cursor = [self.cursor[0] + dx * scale, self.cursor[1] + dy * scale];
-        if let (Some(before), Some(after)) = (before, self.screen_angle(self.cursor)) {
+        let before = self.screen_angle(self.pointer.now);
+        self.pointer.motion(dx, dy, keys);
+        if let (Some(before), Some(after)) = (before, self.screen_angle(self.pointer.now)) {
             self.turned += wrap_angle(after - before);
         }
-    }
-
-    /// Types `c`, one of [`TYPED`], into the value; a minus flips the sign.
-    pub fn type_char(&mut self, c: char) {
-        match c {
-            '-' => match self.typed.strip_prefix('-') {
-                Some(rest) => self.typed = rest.to_owned(),
-                None => self.typed.insert(0, '-'),
-            },
-            c => self.typed.push(c),
-        }
-    }
-
-    pub fn backspace(&mut self) {
-        self.typed.pop();
-    }
-
-    pub fn typing(&self) -> bool {
-        !self.typed.is_empty()
-    }
-
-    /// The virtual cursor as drawn: wrapped into the viewport.
-    pub fn cursor_on_screen(&self) -> [f64; 2] {
-        let v = self.viewport;
-        let wrap = |p: f64, start: i32, size: u32| {
-            start as f64 + (p - start as f64).rem_euclid(size.max(1) as f64)
-        };
-        [
-            wrap(self.cursor[0], v.offset.x, v.extent.width),
-            wrap(self.cursor[1], v.offset.y, v.extent.height),
-        ]
     }
 
     /// The constraint's axes in the world, each with its index.
@@ -223,7 +167,7 @@ impl TransformTool {
     /// Computes the value for the current input and stores it. `scale` is
     /// the UI scale factor.
     pub fn update(&mut self, keys: Keys, unit: Unit, scale: f32) {
-        let typed = parse_number(&self.typed, &[]);
+        let typed = self.typed.value();
         self.value = match self.tool {
             Tool::Move => self.move_value(typed, keys, unit, scale),
             Tool::Rotate => self.rotate_value(typed, keys),
@@ -266,8 +210,8 @@ impl TransformTool {
             }
         };
         let world = match (
-            self.on_plane(self.start_cursor, normal),
-            self.on_plane(self.cursor, normal),
+            self.on_plane(self.pointer.start, normal),
+            self.on_plane(self.pointer.now, normal),
         ) {
             (Some(from), Some(to)) => to - from,
             _ => Vec3::ZERO,
@@ -281,13 +225,7 @@ impl TransformTool {
             }
         }
         if keys.snap {
-            let length = self
-                .camera
-                .world_per_pixel(self.viewport.extent.height, self.pivot)
-                * SNAP_PIXELS
-                * scale as f64;
-            let step = unit.to_mm(10f64.powf(unit.length(length).log10().ceil()));
-            let step = if keys.fine { step * FINE } else { step };
+            let step = length_step(&self.camera, self.viewport, self.pivot, unit, scale, keys.fine);
             delta = delta.map(|d| snap(d, step));
         }
         TransformValue::Move(delta.into())
@@ -334,7 +272,7 @@ impl TransformTool {
                 let pivot = self.pivot_screen?;
                 Some((p[0] - pivot[0]).hypot(p[1] - pivot[1]))
             };
-            let factor = match (reach(self.start_cursor), reach(self.cursor)) {
+            let factor = match (reach(self.pointer.start), reach(self.pointer.now)) {
                 (Some(from), Some(to)) => to / from.max(MIN_SCALE_REACH),
                 _ => 1.0,
             };
@@ -378,13 +316,13 @@ impl TransformTool {
     /// Writes the value as typed or as it is, without the tool's name.
     pub fn write_value(&self, out: &mut String, display: &Display) {
         let decimals = display.decimals;
-        if self.typing() {
+        if self.typed.typing() {
             let suffix = match self.tool {
                 Tool::Move => display.unit.symbol(),
                 Tool::Rotate => "°",
                 Tool::Scale => "×",
             };
-            let _ = write!(out, "{}| {suffix}", self.typed);
+            let _ = write!(out, "{}| {suffix}", self.typed.text());
             return;
         }
         let _ = match self.value {
@@ -430,10 +368,6 @@ fn neutral(tool: Tool) -> TransformValue {
         },
         Tool::Scale => TransformValue::Scale(Vec3::ONE),
     }
-}
-
-fn snap(value: f64, step: f64) -> f64 {
-    (value / step).round() * step
 }
 
 /// `angle` into -π..π.
@@ -532,35 +466,5 @@ impl App {
             self.redraw.mark(RedrawFlags::GEOMETRY);
         }
         self.redraw.mark(RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
-    }
-
-    /// Types a key into a running transform's value: digits, a decimal
-    /// point or comma, a minus, and Backspace. Returns whether it was taken;
-    /// what is not goes to the shortcuts.
-    pub(super) fn type_into_tool(&mut self, key: &KeyEvent) -> bool {
-        let Some(Modal::Transform { tool, .. }) = &mut self.modal else {
-            return false;
-        };
-        let typed = match &key.logical_key {
-            Key::Named(NamedKey::Backspace) => None,
-            Key::Character(text) => match text.chars().collect::<Vec<_>>()[..] {
-                [c] if TYPED.contains(c) => Some(c),
-                _ => return false,
-            },
-            _ => return false,
-        };
-        if key.state == ElementState::Pressed {
-            match typed {
-                Some(c) => tool.type_char(c),
-                None => tool.backspace(),
-            }
-            self.update_transform();
-        }
-        true
-    }
-
-    /// The modifiers as a running transform reads them.
-    fn tool_keys(&self) -> Keys {
-        Keys { snap: self.modifiers.control_key(), fine: self.modifiers.shift_key() }
     }
 }

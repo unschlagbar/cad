@@ -3,12 +3,21 @@
 
 use winit::{
     dpi::PhysicalPosition,
-    event::{ElementState, MouseButton, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, DeviceEvents},
+    keyboard::{Key, NamedKey},
     window::{CursorGrabMode, Window},
 };
 
-use super::{App, properties::LastOp, redraw::RedrawFlags, shortcuts::Context, transform::TransformTool};
+use super::{
+    App,
+    extrude::ExtrudeTool,
+    properties::LastOp,
+    redraw::RedrawFlags,
+    shortcuts::Context,
+    tool_input::{Keys, TYPED, Typed},
+    transform::TransformTool,
+};
 use crate::{math::Vec3, render::OrbitCamera};
 
 pub enum Modal {
@@ -31,6 +40,12 @@ pub enum Modal {
         tool: Box<TransformTool>,
         grab: PointerGrab,
     },
+    /// `E` on regions of a sketch, previewed in the document until it is
+    /// confirmed or cancelled.
+    Extrude {
+        tool: Box<ExtrudeTool>,
+        grab: PointerGrab,
+    },
 }
 
 /// What a camera drag does: middle alone orbits, with Shift pans, with Ctrl
@@ -47,21 +62,31 @@ pub enum CameraDrag {
 
 impl Modal {
     /// The shortcut contexts while the modal runs, the most specific first.
-    /// A transform shadows every global key: undo or a view change would
-    /// pull the document or the view from under it.
+    /// A tool that previews in the document shadows every global key: undo
+    /// or a view change would pull the document or the view from under it.
     pub fn contexts(&self) -> &'static [Context] {
         match self {
             Self::Camera { .. } => &[Context::Camera, Context::Global],
             Self::BoxSelect { .. } => &[Context::BoxSelect, Context::Global],
             Self::Transform { .. } => &[Context::Transform],
+            Self::Extrude { .. } => &[Context::Extrude],
         }
     }
 
     /// The pointer grab of a modal that reads raw motion.
     pub fn grab(&self) -> Option<&PointerGrab> {
         match self {
-            Self::Camera { grab, .. } | Self::Transform { grab, .. } => Some(grab),
+            Self::Camera { grab, .. } | Self::Transform { grab, .. } | Self::Extrude { grab, .. } => Some(grab),
             Self::BoxSelect { .. } => None,
+        }
+    }
+
+    /// The value typed into a tool.
+    fn typed(&mut self) -> Option<&mut Typed> {
+        match self {
+            Self::Transform { tool, .. } => Some(&mut tool.typed),
+            Self::Extrude { tool, .. } => Some(&mut tool.typed),
+            Self::Camera { .. } | Self::BoxSelect { .. } => None,
         }
     }
 }
@@ -156,6 +181,13 @@ impl App {
                     self.end_modal(event_loop, true);
                 }
             }
+            Some(Modal::Extrude { .. }) => {
+                if pressed(MouseButton::Left, ElementState::Pressed) {
+                    self.end_modal(event_loop, false);
+                } else if pressed(MouseButton::Right, ElementState::Pressed) {
+                    self.end_modal(event_loop, true);
+                }
+            }
             None => {}
         }
     }
@@ -166,6 +198,7 @@ impl App {
         match self.modal {
             Some(Modal::Camera { drag, .. }) => self.drag_camera(drag, dx, dy),
             Some(Modal::Transform { .. }) => self.move_transform(dx, dy),
+            Some(Modal::Extrude { .. }) => self.move_extrude(dx, dy),
             _ if self.ui_grab.is_some() => {
                 self.ui.pointer_motion(dx, dy);
             }
@@ -215,8 +248,48 @@ impl App {
                     self.set_last_op(Some(op));
                 }
             }
+            Modal::Extrude { tool, .. } => self.end_extrude(&tool, cancel),
         }
         // No hover test ran meanwhile.
         self.pointer_moved();
+    }
+
+    /// Types a key into a running tool's value: digits, a decimal point or
+    /// comma, a minus, and Backspace. Returns whether it was taken; what is
+    /// not goes to the shortcuts.
+    pub(super) fn type_into_tool(&mut self, key: &KeyEvent) -> bool {
+        let Some(typed) = self.modal.as_mut().and_then(Modal::typed) else {
+            return false;
+        };
+        let c = match &key.logical_key {
+            Key::Named(NamedKey::Backspace) => None,
+            Key::Character(text) => match text.chars().collect::<Vec<_>>()[..] {
+                [c] if TYPED.contains(c) => Some(c),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if key.state == ElementState::Pressed {
+            match c {
+                Some(c) => typed.type_char(c),
+                None => typed.backspace(),
+            }
+            self.update_tool();
+        }
+        true
+    }
+
+    /// Previews the running tool for the current input.
+    pub(super) fn update_tool(&mut self) {
+        match self.modal {
+            Some(Modal::Transform { .. }) => self.update_transform(),
+            Some(Modal::Extrude { .. }) => self.update_extrude(),
+            _ => {}
+        }
+    }
+
+    /// The modifiers as a running tool reads them.
+    pub(super) fn tool_keys(&self) -> Keys {
+        Keys { snap: self.modifiers.control_key(), fine: self.modifiers.shift_key() }
     }
 }

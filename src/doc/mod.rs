@@ -343,9 +343,19 @@ impl Document {
     /// `near`, of its kind; `None` where it is not.
     pub fn place_reference(&self, model: &ModelRef, frame: Transform, near: Reference) -> Option<Reference> {
         reference::place(model, frame, near, |face| {
-            let (&leaf, _) = self.evaluation.solids.iter().find(|(_, made)| **made == (face.feature, face.solid))?;
-            reference::face_surface(self.solid(leaf)?, face.face, self.tolerance)
+            reference::face_surface(self.solid(self.face_solid(face)?)?, face.face, self.tolerance)
         })
+    }
+
+    /// The top body face `face` lies on, as evaluated.
+    pub fn face_body(&self, face: &FaceRef) -> Option<BodyId> {
+        self.face_solid(face).map(|solid| self.top(solid))
+    }
+
+    /// The solid face `face` comes from, as evaluated.
+    fn face_solid(&self, face: &FaceRef) -> Option<BodyId> {
+        let (&solid, _) = self.evaluation.solids.iter().find(|(_, made)| **made == (face.feature, face.solid))?;
+        Some(solid)
     }
 
     /// The bodies the features make: the top bodies and what they are made
@@ -454,8 +464,7 @@ impl Document {
     /// A feature with a fresh id, not yet in the document: add it with
     /// [`Document::adding`].
     pub fn new_feature(&mut self, kind: FeatureKind) -> Feature {
-        self.next_id += 1;
-        Feature { id: FeatureId(self.next_id - 1), kind }
+        Feature { id: self.new_feature_id(), kind }
     }
 
     /// The command that adds `features` in order where the rollback marker
@@ -574,7 +583,8 @@ impl Document {
         (copies, tops)
     }
 
-    fn new_feature_id(&mut self) -> FeatureId {
+    /// An id no feature had or will have: given out once.
+    pub fn new_feature_id(&mut self) -> FeatureId {
         self.next_id += 1;
         FeatureId(self.next_id - 1)
     }

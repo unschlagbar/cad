@@ -99,7 +99,7 @@ impl App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
                 // Ctrl snaps at once, without waiting for motion.
-                self.update_transform();
+                self.update_tool();
                 return false;
             }
             WindowEvent::Focused(false) => {
@@ -197,11 +197,11 @@ impl App {
             None if self.sketching.is_some() => &[Context::Sketch, Context::Global],
             None => &[Context::Scene, Context::Global],
         };
-        // A transform reads Ctrl and Shift as held keys, snap and fine
-        // steps; only an axis key takes Shift, for a plane.
-        if contexts == [Context::Transform] {
+        // A tool reads Ctrl and Shift as held keys, snap and fine steps;
+        // only a transform's axis key takes Shift, for a plane.
+        if let [context @ (Context::Transform | Context::Extrude)] = contexts {
             chord.modifiers.remove(ModifiersState::CONTROL);
-            if !shortcuts::AXIS_KEYS.contains(&code) {
+            if *context == Context::Extrude || !shortcuts::AXIS_KEYS.contains(&code) {
                 chord.modifiers.remove(ModifiersState::SHIFT);
             }
         }

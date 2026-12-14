@@ -9,6 +9,7 @@ use std::{
 use iron_oxide::ui::Ui;
 
 use super::{
+    extrude::ExtrudeTool,
     modal::{CameraDrag, Modal},
     sketching::SketchMode,
     transform::{TransformTool, axis_name},
@@ -83,6 +84,7 @@ impl StatusLine {
                 write!(t, "{name}{SEPARATOR}Esc cancel")
             }
             Some(Modal::Transform { tool, .. }) => transforming(t, tool, display),
+            Some(Modal::Extrude { tool, .. }) => extruding(t, tool, display),
             Some(Modal::BoxSelect { .. }) => write!(
                 t,
                 "Box select{SEPARATOR}Drag a box{SEPARATOR}Shift deselect{SEPARATOR}Esc cancel"
@@ -155,6 +157,18 @@ fn transforming(t: &mut String, tool: &TransformTool, display: &Display) -> std:
     write!(
         t,
         "{SEPARATOR}X Y Z axis{SEPARATOR}Shift+axis plane{SEPARATOR}Type a value{SEPARATOR}Ctrl snap{SEPARATOR}Shift fine{SEPARATOR}Enter confirm{SEPARATOR}Esc cancel"
+    )
+}
+
+fn extruding(t: &mut String, tool: &ExtrudeTool, display: &Display) -> std::fmt::Result {
+    write!(t, "Extrude{SEPARATOR}{}{SEPARATOR}", tool.op.name())?;
+    if tool.symmetric {
+        write!(t, "Symmetric{SEPARATOR}")?;
+    }
+    tool.write_value(t, display);
+    write!(
+        t,
+        "{SEPARATOR}N new{SEPARATOR}J join{SEPARATOR}X cut{SEPARATOR}I intersect{SEPARATOR}S symmetric{SEPARATOR}Type a value{SEPARATOR}Ctrl snap{SEPARATOR}Shift fine{SEPARATOR}Enter confirm{SEPARATOR}Esc cancel"
     )
 }
 
