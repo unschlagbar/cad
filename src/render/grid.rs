@@ -1,12 +1,13 @@
-//! The grid floor on Z = 0, drawn in the scene pass after the bodies: one
-//! triangle over the viewport, which `shaders/grid.slang` turns into the
-//! ground point under each pixel, its lines and its depth.
+//! The grid on a plane (the floor, a side, a sketch's), drawn in the scene
+//! pass after the bodies: one triangle over the viewport, which
+//! `shaders/grid.slang` turns into the plane's point under each pixel, its
+//! lines and its depth.
 
 use iron_oxide::graphics::{VkBase, as_bytes};
 use pyronyx::vk;
 
 use super::{OrbitCamera, gizmo, pipeline, pipeline::PipelineDesc, scene_pass};
-use crate::math::{Mat4, Vec3};
+use crate::math::{Mat4, Transform, Vec3};
 
 /// A line's width, in logical pixels.
 const LINE_WIDTH: f32 = 1.0;
@@ -48,20 +49,24 @@ impl Grid {
         Self { layout, pipeline }
     }
 
-    /// Draws the grid of `camera` in `area`, its spacing a power of ten of
-    /// `unit_mm` millimetres.
+    /// Draws the grid in the XY plane of `frame` (unscaled) as `camera`
+    /// sees it in `area`, its spacing a power of ten of `unit_mm`
+    /// millimetres.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         cmd: vk::CommandBuffer,
         camera: &OrbitCamera,
         projection: Mat4,
         area: vk::Rect2D,
+        frame: Transform,
         unit_mm: f64,
         scale_factor: f32,
     ) {
-        let view = Mat4::look_at(Vec3::ZERO, camera.forward(), Vec3::Z);
+        let turn = Transform { rotation: frame.rotation, ..Transform::IDENTITY };
+        let view = Mat4::look_at(Vec3::ZERO, camera.forward(), Vec3::Z) * turn.matrix();
         let Some(eye_from_clip) = (projection * view).inverse() else { return };
-        let [x, y, z] = camera.eye().to_f32();
+        let [x, y, z] = frame.rotation.inverse().rotate(camera.eye() - frame.translation).to_f32();
         let push = GridPush {
             eye_from_clip: eye_from_clip.to_f32(),
             eye: [x, y, z, unit_mm as f32],
@@ -73,8 +78,8 @@ impl Grid {
             ],
             fade: (camera.distance * FADE) as f32,
             half_width: LINE_WIDTH * scale_factor * 0.5,
-            x_color: gizmo::axis_color(0).as_u32(),
-            y_color: gizmo::axis_color(1).as_u32(),
+            x_color: axis_color(frame, Vec3::X),
+            y_color: axis_color(frame, Vec3::Y),
         };
         cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, self.pipeline);
         // `GridPush` is f32 and u32 data without padding.
@@ -86,5 +91,17 @@ impl Grid {
     pub fn destroy(&self, device: &vk::Device) {
         device.destroy_pipeline(self.pipeline, None);
         device.destroy_pipeline_layout(self.layout, None);
+    }
+}
+
+/// The colour the grid draws its axis along `axis` of `frame` in: the gizmo's
+/// where it is a world axis, else none (alpha 0).
+fn axis_color(frame: Transform, axis: Vec3) -> u32 {
+    let along = frame.rotation.rotate(axis);
+    let off_origin = frame.translation - along * frame.translation.dot(along);
+    let world = along.to_array().iter().position(|c| c.abs() > 1.0 - 1e-9);
+    match world {
+        Some(i) if off_origin.length() < 1e-9 => gizmo::axis_color(i).as_u32(),
+        _ => 0,
     }
 }

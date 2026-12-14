@@ -49,7 +49,7 @@ use winit::{dpi::PhysicalPosition, window::Window};
 use crate::{
     doc::{BodyId, Derived, Document, PickMode},
     kernel::Element,
-    math::{Frustum, Vec3},
+    math::{Frustum, Transform, Vec3},
 };
 
 use annotations::Annotations;
@@ -147,8 +147,8 @@ pub struct Scene<'a> {
     pub tool_guide: Option<ToolGuide<'a>>,
     /// The sketch being edited.
     pub sketch: Option<EditedSketch<'a>>,
-    /// Whether the grid floor shows.
-    pub grid: bool,
+    /// The frame in whose XY plane the grid lies.
+    pub grid: Transform,
     /// Half the side of the origin planes, which show while it is given.
     pub planes: Option<f64>,
 }
@@ -806,10 +806,8 @@ impl Renderer {
                 let projection = scene.camera.projection(aspect);
                 let push = ScenePush::new(scene.camera, projection, area.extent, scale_factor);
                 self.bodies.draw(cmd, &push, scene.highlights, scale_factor);
-                if scene.grid {
-                    let unit = scene.display.unit.to_mm(1.0);
-                    self.grid.draw(cmd, scene.camera, projection, area, unit, scale_factor);
-                }
+                let unit = scene.display.unit.to_mm(1.0);
+                self.grid.draw(cmd, scene.camera, projection, area, scene.grid, unit, scale_factor);
                 if let Some(half) = scene.planes {
                     self.planes.draw(cmd, scene.camera, projection, half, scene.highlights, scale_factor);
                 }

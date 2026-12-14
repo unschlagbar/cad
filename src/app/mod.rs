@@ -44,7 +44,7 @@ use winit::{
 
 use crate::{
     doc::{
-        Body, BodyId, Command, Derived, Document, FeatureId, FeatureKind, Hole, Mark, Op, PickMode, Recipe, Selected,
+        Body, BodyId, Command, Derived, Document, FeatureId, FeatureKind, Hole, Mark, Op, OriginPlane, PickMode, Recipe, Selected,
         Selection, Source, op_name, select_all,
     },
     io::{self, project},
@@ -312,6 +312,7 @@ impl App {
             }
             _ => (self.gizmo_at.filter(|_| self.sketching.is_none()), None),
         };
+        let grid = self.grid_frame();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -349,7 +350,7 @@ impl App {
             tool_guide,
             sketch: self.sketching.as_ref().map(sketching::SketchMode::edited),
             // While sketching, only on a plane parallel to the floor.
-            grid: (self.sketching.as_ref()).is_none_or(|mode| mode.frame.rotation.rotate(Vec3::Z).z.abs() > 1.0 - 1e-9),
+            grid,
             planes: self.sketching.is_none().then(|| self.doc.origin_plane_half()),
         };
         let timing = match renderer.draw_frame(&mut self.ui, &scene) {
@@ -1606,6 +1607,17 @@ impl App {
     }
 
     /// The viewport's aspect ratio as last drawn; 1 before the first frame.
+    /// Where the grid lies: in the sketch's plane while sketching, else in
+    /// the origin plane a straight view of a side faces, else on the floor.
+    fn grid_frame(&self) -> Transform {
+        if let Some(mode) = &self.sketching {
+            return mode.frame;
+        }
+        let forward = self.camera.forward();
+        let faced = (OriginPlane::ALL.into_iter()).find(|plane| plane.frame().rotation.rotate(Vec3::Z).dot(forward).abs() > 1.0 - 1e-9);
+        faced.unwrap_or(OriginPlane::Top).frame()
+    }
+
     fn viewport_aspect(&self) -> f64 {
         let viewport = self.renderer.as_ref().and_then(Renderer::viewport);
         viewport.map_or(1.0, |v| v.extent.width as f64 / v.extent.height as f64)
