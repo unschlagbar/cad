@@ -129,8 +129,11 @@ fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
     doc.commit(command);
     mode.refresh(&doc);
     let (constraint, typed) = mode.editing().unwrap();
-    assert_eq!((constraint.clone(), typed), (Constraint::Length { line, value: 3.0 }, ""));
+    assert_eq!((constraint.clone(), typed), (Constraint::Length { line, value: 3.0 }, None), "the value shows selected");
+    mode.type_text("4");
+    mode.backspace();
     mode.type_text("5");
+    assert_eq!(mode.editing().unwrap().1, Some("5"), "the first key replaced it");
     let sketch = mode.finish_editing(Some(5.0)).unwrap().unwrap();
     let command = mode.command(&mut doc, sketch);
     doc.commit(command);

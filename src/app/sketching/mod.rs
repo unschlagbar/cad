@@ -300,7 +300,7 @@ impl App {
     /// key it does not take.
     pub(super) fn type_into_sketch(&mut self, key: &KeyEvent) -> bool {
         let Some(mode) = &mut self.sketching else { return false };
-        let Some((constraint, typed)) = mode.editing().map(|(c, t)| (c.clone(), t.to_owned())) else { return false };
+        let Some((constraint, typed)) = mode.editing().map(|(c, t)| (c.clone(), t.map(str::to_owned))) else { return false };
         if key.state != ElementState::Pressed {
             return !matches!(key.logical_key, Key::Named(NamedKey::Tab));
         }
@@ -308,6 +308,7 @@ impl App {
             Key::Named(NamedKey::Enter) => {
                 let angle = matches!(constraint, Constraint::Angle { .. });
                 let units = if angle { ui::angle_units() } else { ui::length_units(&self.display) };
+                let typed = typed.unwrap_or_default();
                 let value = match (typed.is_empty(), parse_number(&typed, &units)) {
                     (true, _) => None,
                     (false, Some(shown)) if angle => Some(shown.to_radians()),

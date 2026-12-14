@@ -43,6 +43,8 @@ const VALUE: RGBA = RGBA::grey(0xf0);
 /// Under labels and icons.
 const PANEL: RGBA = RGBA::rgba(0x1c, 0x1f, 0x24, 0xc0);
 const PANEL_BORDER: RGBA = RGBA::grey(0x48);
+/// Behind a dimension's value that the first key typed replaces.
+const SELECTED_TEXT: RGBA = RGBA::rgb(0x2a, 0x5a, 0x9a);
 /// Space around a label's text inside its panel, in logical pixels.
 const PANEL_PADDING: f32 = 8.0;
 /// A point's radius, in logical pixels.
@@ -79,8 +81,9 @@ pub struct EditedSketch<'a> {
     pub regions: &'a [SketchRegion],
     /// Where a click would put a point, and whether it snapped there.
     pub cursor: Option<([f64; 2], bool)>,
-    /// A dimension whose value is being typed, and the text so far.
-    pub editing: Option<(ConstraintId, &'a str)>,
+    /// A dimension whose value is being typed, and the text so far; none
+    /// before the first key, while its value shows selected.
+    pub editing: Option<(ConstraintId, Option<&'a str>)>,
     /// The constraints that do not hold, drawn with their entities in red.
     pub conflicts: &'a [ConstraintId],
     /// Points the cursor lines up with, each with a guide line to it.
@@ -338,7 +341,7 @@ impl SketchOverlay {
             let (text, string) = &mut self.labels[sizes.len()];
             string.clear();
             match edited.editing {
-                Some((id, typed)) if id == mark.constraint => {
+                Some((id, Some(typed))) if id == mark.constraint => {
                     let _ = write!(string, "{typed}|");
                 }
                 _ => value_text(string, constraint, display),
@@ -393,7 +396,11 @@ impl SketchOverlay {
                     overlay.panel(mark.at, Vec2::new(side, side), 3.0, PANEL, border);
                 }
                 MarkShape::Label { .. } => {
-                    overlay.panel(mark.at, sizes[label] + padding, 4.0, PANEL, border);
+                    let fill = match edited.editing {
+                        Some((id, None)) if id == mark.constraint => SELECTED_TEXT,
+                        _ => PANEL,
+                    };
+                    overlay.panel(mark.at, sizes[label] + padding, 4.0, fill, border);
                     label += 1;
                 }
             }

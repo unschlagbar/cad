@@ -105,8 +105,9 @@ pub struct SketchMode {
     pub selected: Vec<Item>,
     /// The document's regions of the sketch.
     regions: Vec<SketchRegion>,
-    /// A dimension whose value is being typed, and the text so far.
-    editing: Option<(ConstraintId, String)>,
+    /// A dimension whose value is being typed, and the text so far; none
+    /// before the first key, while its value shows selected.
+    editing: Option<(ConstraintId, Option<String>)>,
     /// The last click without a tool, for double clicks.
     last_click: Option<(Item, Instant)>,
     /// Where the hovered dimension's label stands.
@@ -402,7 +403,7 @@ impl SketchMode {
             if let (true, Some(Item::Constraint(id))) = (double, &self.hovered)
                 && self.base.constraint(*id).is_some_and(|c| c.value().is_some())
             {
-                self.editing = Some((*id, String::new()));
+                self.editing = Some((*id, None));
                 return Clicked::Nothing;
             }
             match (self.hovered.clone(), toggle) {
@@ -567,26 +568,29 @@ impl SketchMode {
         let mut sketch = self.base.clone();
         Some(sketch.constrain(dimension).map(|id| {
             self.selected.clear();
-            self.editing = Some((id, String::new()));
+            self.editing = Some((id, None));
             sketch
         }))
     }
 
-    /// The dimension being typed, its constraint and the text so far.
-    pub fn editing(&self) -> Option<(&Constraint, &str)> {
+    /// The dimension being typed, its constraint and the text so far (none
+    /// before the first key).
+    pub fn editing(&self) -> Option<(&Constraint, Option<&str>)> {
         let (id, text) = self.editing.as_ref()?;
-        Some((self.base.constraint(*id)?, text))
+        Some((self.base.constraint(*id)?, text.as_deref()))
     }
 
+    /// Types `text`; the first key replaces the value shown.
     pub fn type_text(&mut self, text: &str) {
         if let Some((_, typed)) = &mut self.editing {
-            typed.push_str(text);
+            typed.get_or_insert_default().push_str(text);
         }
     }
 
+    /// Takes the last character back; the first key clears the value shown.
     pub fn backspace(&mut self) {
         if let Some((_, typed)) = &mut self.editing {
-            typed.pop();
+            typed.get_or_insert_default().pop();
         }
     }
 
@@ -626,7 +630,7 @@ impl SketchMode {
             selected: &self.selected,
             regions: &self.regions,
             cursor: self.cursor.filter(|_| self.drawing().is_some()),
-            editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_str())),
+            editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_deref())),
             conflicts: &self.conflicts,
             guides: if self.drawing().is_some() { &self.guides } else { &[] },
         }
