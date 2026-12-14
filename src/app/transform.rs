@@ -8,14 +8,25 @@ use std::fmt::Write;
 use iron_oxide::ui::parse_number;
 use pyronyx::vk::Rect2D;
 
+use winit::{
+    event::{ElementState, KeyEvent},
+    event_loop::ActiveEventLoop,
+    keyboard::{Key, NamedKey},
+};
+
+use super::{
+    App,
+    modal::{Modal, PointerGrab},
+    redraw::RedrawFlags,
+};
 use crate::{
     doc::{Command, FeatureId, Space, TransformValue, transformed},
     math::{Quat, Transform, Vec3, ray_plane},
-    render::{Display, OrbitCamera, Unit},
+    render::{Display, Handle, OrbitCamera, Renderer, Unit},
 };
 
 /// The characters a value is typed with.
-pub const TYPED: &str = "0123456789.,-";
+const TYPED: &str = "0123456789.,-";
 /// Motion with Shift counts this much.
 const FINE: f64 = 0.1;
 /// The move snap step is the smallest power of ten of the display unit at
@@ -433,4 +444,123 @@ fn wrap_angle(angle: f64) -> f64 {
 /// The name of axis `i` (0 to 2).
 pub fn axis_name(i: usize) -> char {
     ['X', 'Y', 'Z'][i]
+}
+
+impl App {
+    /// Starts `tool` on the selected bodies at the cursor. A drag on a gizmo
+    /// `handle` starts it constrained to the handle's axis, and its release
+    /// confirms.
+    pub(super) fn start_transform(&mut self, event_loop: &ActiveEventLoop, tool: Tool, handle: Option<Handle>) {
+        let mut start: Vec<(FeatureId, Transform)> =
+            self.selected_solids().into_iter().filter_map(|id| self.doc.placement(id)).collect();
+        start.sort_unstable_by_key(|&(id, _)| id);
+        start.dedup_by_key(|&mut (id, _)| id);
+        let (Some((pivot, _)), Some(viewport)) = (
+            self.selection.bounds(&self.doc, &self.derived),
+            self.renderer.as_ref().and_then(Renderer::viewport),
+        ) else {
+            return;
+        };
+        if start.is_empty() {
+            return;
+        }
+        let frame = (self.active_solid().and_then(|id| self.doc.placement(id)))
+            .map_or(Quat::IDENTITY, |(_, placement)| placement.rotation);
+        if self.view.finish() {
+            self.redraw.mark(RedrawFlags::CAMERA);
+        }
+        self.ui.clear_hover();
+        self.hover_viewport(None);
+        let cursor = [self.cursor.x, self.cursor.y];
+        let mut transform = TransformTool::new(tool, start, pivot, frame, self.view.camera, viewport, cursor);
+        if let Some(handle) = handle {
+            transform.drag = true;
+            match handle {
+                Handle::X => transform.constrain(0, false),
+                Handle::Y => transform.constrain(1, false),
+                Handle::Z => transform.constrain(2, false),
+                Handle::Center => {}
+            }
+        }
+        let Some(window) = &self.window else {
+            return;
+        };
+        self.modal = Some(Modal::Transform {
+            tool: Box::new(transform),
+            grab: PointerGrab::start(window, event_loop, self.cursor),
+        });
+        self.update_transform();
+    }
+
+    /// `G`, `R` or `S`: switches a running transform to `tool`, else starts it.
+    pub(super) fn transform_key(&mut self, event_loop: &ActiveEventLoop, tool: Tool) {
+        match &mut self.modal {
+            Some(Modal::Transform { tool: running, .. }) => {
+                running.set_tool(tool);
+                self.update_transform();
+            }
+            _ => self.start_transform(event_loop, tool, None),
+        }
+    }
+
+    /// An axis key during a transform.
+    pub(super) fn constrain_transform(&mut self, axis: usize, plane: bool) {
+        if let Some(Modal::Transform { tool, .. }) = &mut self.modal {
+            tool.constrain(axis, plane);
+            self.update_transform();
+        }
+    }
+
+    /// Raw motion during a transform.
+    pub(super) fn move_transform(&mut self, dx: f64, dy: f64) {
+        let keys = self.tool_keys();
+        if let Some(Modal::Transform { tool, .. }) = &mut self.modal {
+            tool.motion(dx, dy, keys);
+        }
+        self.update_transform();
+    }
+
+    /// Previews the running transform for the current input.
+    pub(super) fn update_transform(&mut self) {
+        let keys = self.tool_keys();
+        let Some(Modal::Transform { tool, .. }) = &mut self.modal else {
+            return;
+        };
+        tool.update(keys, self.display.unit, self.ui.scale_factor);
+        self.doc.preview(tool.command());
+        if self.update_derived(self.doc.mark()) {
+            self.redraw.mark(RedrawFlags::GEOMETRY);
+        }
+        self.redraw.mark(RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+    }
+
+    /// Types a key into a running transform's value: digits, a decimal
+    /// point or comma, a minus, and Backspace. Returns whether it was taken;
+    /// what is not goes to the shortcuts.
+    pub(super) fn type_into_tool(&mut self, key: &KeyEvent) -> bool {
+        let Some(Modal::Transform { tool, .. }) = &mut self.modal else {
+            return false;
+        };
+        let typed = match &key.logical_key {
+            Key::Named(NamedKey::Backspace) => None,
+            Key::Character(text) => match text.chars().collect::<Vec<_>>()[..] {
+                [c] if TYPED.contains(c) => Some(c),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if key.state == ElementState::Pressed {
+            match typed {
+                Some(c) => tool.type_char(c),
+                None => tool.backspace(),
+            }
+            self.update_transform();
+        }
+        true
+    }
+
+    /// The modifiers as a running transform reads them.
+    fn tool_keys(&self) -> Keys {
+        Keys { snap: self.modifiers.control_key(), fine: self.modifiers.shift_key() }
+    }
 }

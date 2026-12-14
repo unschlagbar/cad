@@ -1,13 +1,35 @@
-//! What the field panels show and what an edit in them does: the active
-//! body's properties, changed by new commands, and the last operation,
-//! changed in place (`Document::amend`).
+//! The two field panels: the side panel's "Body" section shows the active
+//! solid's properties, and an edit there is a new command; the adjust panel
+//! shows the last operation, and an edit there changes that step in place
+//! (`Document::amend`).
 
+use iron_oxide::ui::ValueChange;
+
+use super::App;
 use crate::{
-    doc::{BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Solid, Source, Space, TransformValue, transformed},
+    doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Solid, Source, Space, TransformValue, op_name, transformed},
     kernel::Shape,
     math::{Quat, Transform, Vec3},
-    ui::{Field, Row},
+    ui::{self, Field, FieldPanel, Row},
 };
+
+/// The field panels and what they show.
+pub(super) struct Panels {
+    /// The active body's fields.
+    pub properties: FieldPanel,
+    /// The body and kind of shape `properties` were built for (none for an
+    /// import or a boolean); `None` before they were built.
+    properties_for: Option<Option<(BodyId, Option<u8>)>>,
+    /// The last operation's fields, while it can still be changed.
+    pub adjust: FieldPanel,
+    pub last_op: Option<LastOp>,
+}
+
+impl Panels {
+    pub fn new() -> Self {
+        Self { properties: ui::properties(), properties_for: None, adjust: ui::adjust(), last_op: None }
+    }
+}
 
 /// The last undo step, while its panel can still change it.
 #[derive(Clone, Debug)]
@@ -139,7 +161,7 @@ impl LastOp {
 }
 
 /// The rows of a solid's properties.
-pub fn solid_rows(solid: &Solid) -> Vec<Row<'static>> {
+fn solid_rows(solid: &Solid) -> Vec<Row<'static>> {
     let mut rows = vec![
         Row {
             caption: "Location",
@@ -212,4 +234,108 @@ fn set(v: Vec3, i: usize, value: f64) -> Vec3 {
     let mut a = v.to_array();
     a[i] = value;
     a.into()
+}
+
+impl App {
+    /// Makes `op` the operation the adjust panel changes, or with `None`
+    /// hides the panel.
+    pub(super) fn set_last_op(&mut self, op: Option<LastOp>) {
+        if let Some(op) = &op {
+            self.panels.adjust.build(&mut self.ui, op.title(), &op.rows(), &self.display);
+            self.panels.adjust.show_values(&mut self.ui, &self.display, |field| op.value(field));
+        }
+        ui::show_adjust(&mut self.ui, op.is_some());
+        self.panels.last_op = op;
+    }
+
+    /// Builds both panels again, for a new unit or number of decimals.
+    pub(super) fn rebuild_panels(&mut self) {
+        self.panels.properties_for = None;
+        self.show_properties();
+        let op = self.panels.last_op.take();
+        self.set_last_op(op);
+    }
+
+    /// A field's `UiEvent::Value`, from either panel.
+    pub(super) fn field_changed(&mut self, message: u16, change: ValueChange) {
+        if let Some(field) = self.panels.properties.field(message) {
+            self.edit_property(field, change);
+        } else if let Some(field) = self.panels.adjust.field(message) {
+            self.adjust_last_op(field, change);
+        }
+    }
+
+    /// An edit in the last operation's panel: previews and the commit
+    /// change the step in place, a cancel restores it.
+    pub(super) fn adjust_last_op(&mut self, field: Field, change: ValueChange) {
+        let Some(op) = &self.panels.last_op else {
+            return;
+        };
+        let changed = match change {
+            ValueChange::Begin(_) => return,
+            ValueChange::Preview(shown) | ValueChange::Commit(shown) => op.with(field, field.model(shown, &self.display)),
+            ValueChange::Cancel(_) => op.clone(),
+        };
+        self.doc.amend(changed.command());
+        if let ValueChange::Commit(_) = change {
+            self.panels.last_op = Some(changed);
+        }
+        self.document_previewed(self.doc.mark_before_last());
+    }
+
+    /// An edit in the active solid's properties: previews, then one undo step.
+    fn edit_property(&mut self, field: Field, change: ValueChange) {
+        let active = self.active_solid().and_then(|id| Some((self.doc.placement(id)?.0, self.doc.solid(id)?.clone())));
+        let Some((id, solid)) = active else {
+            return;
+        };
+        match change {
+            ValueChange::Begin(_) => {}
+            ValueChange::Preview(shown) | ValueChange::Commit(shown) => {
+                let edited = solid_with(&solid, field, field.model(shown, &self.display));
+                let command = solid_command(id, &solid, &edited);
+                match change {
+                    ValueChange::Commit(_) => {
+                        self.commit(command);
+                    }
+                    _ => {
+                        self.doc.preview(command);
+                        self.document_previewed(self.doc.mark());
+                    }
+                }
+            }
+            ValueChange::Cancel(_) => {
+                if self.doc.cancel() {
+                    self.document_previewed(self.doc.mark());
+                }
+            }
+        }
+    }
+
+    /// Shows the active solid's properties, rebuilt when the solid or its
+    /// kind of shape changed; for a boolean as a whole, its name.
+    pub(super) fn show_properties(&mut self) {
+        let solid = self.active_solid().and_then(|id| Some((id, self.doc.solid(id)?.clone())));
+        let boolean = match self.active_body().and_then(|id| self.doc.body(id)) {
+            Some(Body { id, recipe: Recipe::Boolean { op, .. } }) if solid.is_none() => Some((*id, *op)),
+            _ => None,
+        };
+        let built_for = match (&solid, boolean) {
+            (Some((id, solid)), _) => Some((*id, solid.source.shape().map(|shape| shape.key().0))),
+            (None, Some((id, _))) => Some((id, None)),
+            (None, None) => None,
+        };
+        let panel = &mut self.panels.properties;
+        if self.panels.properties_for != Some(built_for) {
+            self.panels.properties_for = Some(built_for);
+            match (&solid, boolean) {
+                (Some((_, solid)), _) => panel.build(&mut self.ui, solid.source.name(), &solid_rows(solid), &self.display),
+                (None, Some((_, op))) => panel.note(&mut self.ui, op_name(op)),
+                (None, None) => panel.note(&mut self.ui, "Nothing selected"),
+            }
+        }
+        if let Some((_, solid)) = solid {
+            panel.show_values(&mut self.ui, &self.display, |field| solid_value(&solid, field));
+        }
+    }
 }

@@ -251,37 +251,75 @@ impl Document {
         })
     }
 
-    /// The nearest sheet the ray from `origin` along `along` passes through,
-    /// a sketch region or an origin plane, with how far along it (in lengths
-    /// of `along`). A region wins over the plane it lies on.
-    pub fn sheet_at(&self, origin: Vec3, along: Vec3) -> Option<(f64, Selected)> {
-        // Where the ray meets the plane of `frame`: how far along, and the
-        // point in the frame.
-        let meet = |frame: Transform| {
-            let world = math::ray_plane(origin, along, frame.translation, frame.rotation.rotate(Vec3::Z))?;
-            let distance = (world - origin).dot(along) / along.dot(along);
-            let local = frame.matrix().inverse()?.transform_point(world);
-            (distance >= 0.0).then_some((distance, [local.x, local.y]))
-        };
+    /// The nearest sheet the ray from `origin` along `along` passes through
+    /// no farther than `hit` (in lengths of `along`), with how far along it:
+    /// a sketch region, or an origin plane. A region wins over the plane it
+    /// lies on. Where a region or `hit` is behind it, a plane counts only
+    /// where `near_outline` says the ray passes near its outline, so a plane
+    /// never hides what lies behind it.
+    pub fn sheet_at(
+        &self,
+        origin: Vec3,
+        along: Vec3,
+        hit: Option<f64>,
+        near_outline: impl Fn(&PlaneHit) -> bool,
+    ) -> Option<(f64, Selected)> {
+        let slack = self.tolerance / along.length();
+        let in_front = |distance: f64| hit.is_none_or(|hit| distance <= hit + slack);
+        let region = self.region_at(origin, along).filter(|(distance, _)| in_front(*distance));
+        let anywhere = region.is_none() && hit.is_none();
+        let plane = (self.origin_planes_at(origin, along).into_iter())
+            .filter(|plane| in_front(plane.distance) && (anywhere || near_outline(plane)))
+            .min_by(|a, b| a.distance.total_cmp(&b.distance));
+        match (region, plane) {
+            (Some((distance, _)), Some(plane)) if plane.distance + slack < distance => {
+                Some((plane.distance, Selected::Plane(plane.plane)))
+            }
+            (Some(region), _) => Some(region),
+            (None, plane) => plane.map(|plane| (plane.distance, Selected::Plane(plane.plane))),
+        }
+    }
+
+    /// The nearest sketch region the ray from `origin` along `along` passes
+    /// through, with how far along it.
+    fn region_at(&self, origin: Vec3, along: Vec3) -> Option<(f64, Selected)> {
         let mut nearest: Option<(f64, Selected)> = None;
         for feature in self.features.iter().filter(|f| self.evaluation.regions.contains_key(&f.id)) {
-            let Some((distance, point)) = self.frame(feature.id).and_then(meet) else { continue };
+            let Some((distance, point)) = self.frame(feature.id).and_then(|frame| ray_meets(origin, along, frame)) else {
+                continue;
+            };
             if nearest.as_ref().is_some_and(|(d, _)| *d <= distance) {
                 continue;
             }
+            let point = [point.x, point.y];
             if let Some(region) = self.regions(feature.id).iter().find(|r| r.filled.contains(point)) {
                 nearest = Some((distance, Selected::Region(feature.id, region.name.clone())));
             }
         }
-        let half = self.origin_plane_half();
-        let slack = self.tolerance / along.length();
-        for plane in OriginPlane::ALL {
-            let Some((distance, [x, y])) = meet(plane.frame()) else { continue };
-            if x.abs() <= half && y.abs() <= half && nearest.as_ref().is_none_or(|(d, _)| distance + slack < *d) {
-                nearest = Some((distance, Selected::Plane(plane)));
-            }
-        }
         nearest
+    }
+
+    /// The origin planes whose squares the ray from `origin` along `along`
+    /// passes through.
+    pub fn origin_planes_at(&self, origin: Vec3, along: Vec3) -> Vec<PlaneHit> {
+        let half = self.origin_plane_half();
+        (OriginPlane::ALL.into_iter())
+            .filter_map(|plane| {
+                let frame = plane.frame();
+                let (distance, local) = ray_meets(origin, along, frame)?;
+                let [x, y] = [local.x, local.y];
+                if x.abs() > half || y.abs() > half {
+                    return None;
+                }
+                let outline = [Vec3::new(half.copysign(x), y, 0.0), Vec3::new(x, half.copysign(y), 0.0)];
+                Some(PlaneHit {
+                    plane,
+                    distance,
+                    point: origin + along * distance,
+                    outline: outline.map(|p| frame.matrix().transform_point(p)),
+                })
+            })
+            .collect()
     }
 
     /// What the whole view frames: every body, else the origin planes.
@@ -809,4 +847,26 @@ impl Default for Document {
     fn default() -> Self {
         Self::with_tolerance(DEFAULT_TOLERANCE)
     }
+}
+
+/// Where a ray meets an origin plane's square.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaneHit {
+    pub plane: OriginPlane,
+    /// How far along the ray, in lengths of its direction.
+    pub distance: f64,
+    pub point: Vec3,
+    /// The points of the square's outline straight across from `point`
+    /// along each of its sides' directions.
+    pub outline: [Vec3; 2],
+}
+
+/// Where the ray from `origin` along `along` meets the XY plane of `frame`:
+/// how far along (in lengths of `along`, not behind it), and the point in
+/// the frame.
+fn ray_meets(origin: Vec3, along: Vec3, frame: Transform) -> Option<(f64, Vec3)> {
+    let world = math::ray_plane(origin, along, frame.translation, frame.rotation.rotate(Vec3::Z))?;
+    let distance = (world - origin).dot(along) / along.dot(along);
+    let local = frame.matrix().inverse()?.transform_point(world);
+    (distance >= 0.0).then_some((distance, local))
 }

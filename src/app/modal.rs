@@ -3,11 +3,12 @@
 
 use winit::{
     dpi::PhysicalPosition,
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, DeviceEvents},
     window::{CursorGrabMode, Window},
 };
 
-use super::{shortcuts::Context, transform::TransformTool};
+use super::{App, properties::LastOp, redraw::RedrawFlags, shortcuts::Context, transform::TransformTool};
 use crate::{math::Vec3, render::OrbitCamera};
 
 pub enum Modal {
@@ -107,5 +108,115 @@ impl PointerGrab {
         let _ = window.set_cursor_position(self.origin);
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);
+    }
+}
+
+impl App {
+    /// Input while a modal runs. The UI gets none of it.
+    pub(super) fn modal_event(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent) {
+        if let WindowEvent::KeyboardInput { event, .. } = event {
+            if !self.type_into_tool(event) {
+                self.shortcut(event_loop, event);
+            }
+            return;
+        }
+        let pressed = |button, state| {
+            matches!(event, WindowEvent::MouseInput { state: s, button: b, .. } if *b == button && *s == state)
+        };
+        match &mut self.modal {
+            Some(Modal::Camera { .. }) => {
+                if pressed(MouseButton::Middle, ElementState::Released) {
+                    self.end_modal(event_loop, false);
+                }
+            }
+            Some(Modal::BoxSelect { start }) => {
+                if let WindowEvent::CursorMoved { position, .. } = event {
+                    self.cursor = *position;
+                    if start.is_some() {
+                        self.redraw.mark(RedrawFlags::OVERLAY);
+                    }
+                } else if pressed(MouseButton::Left, ElementState::Pressed) {
+                    *start = Some(self.cursor);
+                    self.redraw.mark(RedrawFlags::OVERLAY);
+                } else if pressed(MouseButton::Left, ElementState::Released) && start.is_some() {
+                    self.finish_box_select(event_loop);
+                } else if pressed(MouseButton::Right, ElementState::Pressed) {
+                    self.end_modal(event_loop, true);
+                }
+            }
+            Some(Modal::Transform { tool, .. }) => {
+                // A drag from a gizmo handle ends with its release.
+                let confirm = match tool.drag {
+                    true => ElementState::Released,
+                    false => ElementState::Pressed,
+                };
+                if pressed(MouseButton::Left, confirm) {
+                    self.end_modal(event_loop, false);
+                } else if pressed(MouseButton::Right, ElementState::Pressed) {
+                    self.end_modal(event_loop, true);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Raw pointer motion, real or from the budget run: it comes only
+    /// during a pointer grab, of a modal or a UI drag.
+    pub(super) fn mouse_motion(&mut self, dx: f64, dy: f64) {
+        match self.modal {
+            Some(Modal::Camera { drag, .. }) => self.drag_camera(drag, dx, dy),
+            Some(Modal::Transform { .. }) => self.move_transform(dx, dy),
+            _ if self.ui_grab.is_some() => {
+                self.ui.pointer_motion(dx, dy);
+            }
+            _ => {}
+        }
+    }
+
+    /// `B`: starts a box select.
+    pub(super) fn start_box_select(&mut self) {
+        self.ui.clear_hover();
+        self.hover_viewport(None);
+        self.modal = Some(Modal::BoxSelect { start: None });
+    }
+
+    /// Ends the running modal; `cancel` undoes what it did.
+    pub(super) fn end_modal(&mut self, event_loop: &ActiveEventLoop, cancel: bool) {
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        if let (Some(window), Some(grab)) = (&self.window, modal.grab()) {
+            grab.end(window, event_loop);
+            self.cursor = grab.origin;
+        }
+        match modal {
+            Modal::Camera { camera, .. } if cancel => {
+                self.view.camera = camera;
+                self.redraw.mark(RedrawFlags::CAMERA);
+            }
+            Modal::Camera { .. } => {}
+            Modal::BoxSelect { start } => {
+                if start.is_some() {
+                    self.redraw.mark(RedrawFlags::OVERLAY);
+                }
+            }
+            Modal::Transform { .. } if cancel => {
+                self.doc.cancel();
+                self.redraw.mark(RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
+            }
+            Modal::Transform { tool, .. } => {
+                let op = LastOp::Transform {
+                    start: tool.start().to_vec(),
+                    pivot: tool.pivot,
+                    space: tool.space(),
+                    value: tool.value,
+                };
+                if self.commit(tool.command()) {
+                    self.set_last_op(Some(op));
+                }
+            }
+        }
+        // No hover test ran meanwhile.
+        self.pointer_moved();
     }
 }

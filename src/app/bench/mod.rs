@@ -672,7 +672,7 @@ impl Bench {
             Phase::Hole { mesh, state, next } if flags.contains(RedrawFlags::GEOMETRY) => {
                 let now = Instant::now();
                 let state = match state {
-                    HoleState::Clicked => match app.last_op {
+                    HoleState::Clicked => match app.panels.last_op {
                         Some(LastOp::Hole { target: hole, .. }) => app.derived.shown(hole).map(|shown| {
                             let state = HoleState::Dragging {
                                 hole,
@@ -1242,7 +1242,7 @@ fn add_scene(app: &mut App) {
         .collect();
     app.commit(app.doc.adding(bodies));
     let start = OrbitCamera::default();
-    app.camera = OrbitCamera { target: start.target * SCENE_SCALE, distance: start.distance * SCENE_SCALE, ..start };
+    app.view.camera = OrbitCamera { target: start.target * SCENE_SCALE, distance: start.distance * SCENE_SCALE, ..start };
     app.redraw.mark(RedrawFlags::CAMERA);
 }
 

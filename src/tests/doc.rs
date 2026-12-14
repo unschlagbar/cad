@@ -724,30 +724,30 @@ fn a_sketchs_regions_are_found_along_a_ray() {
     add(&mut doc, vec![feature]);
     assert_eq!(doc.regions(id).len(), 1);
     let down = Vec3::new(0.0, 0.0, -2.0);
-    let (distance, hit) = doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), down).unwrap();
+    let (distance, hit) = doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), down, None, |_| false).unwrap();
     assert!((distance - 2.0).abs() < 1e-12, "in lengths of the ray's direction");
     assert_eq!(hit, Selected::Region(id, doc.regions(id)[0].name.clone()));
-    let beside = doc.sheet_at(Vec3::new(5.0, 1.0, 9.0), down);
+    let beside = doc.sheet_at(Vec3::new(5.0, 1.0, 9.0), down, None, |_| false);
     assert_eq!(beside, Some((4.5, Selected::Plane(OriginPlane::Top))), "beside it, the floor");
-    assert!(doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), -down).is_none(), "behind the ray");
+    assert!(doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), -down, None, |_| false).is_none(), "behind the ray");
 }
 
 #[test]
 fn origin_planes_are_found_along_a_ray_within_their_squares() {
     let mut doc = Document::default();
     let half = doc.origin_plane_half();
-    let front = doc.sheet_at(Vec3::new(10.0, -80.0, 20.0), Vec3::Y);
+    let front = doc.sheet_at(Vec3::new(10.0, -80.0, 20.0), Vec3::Y, None, |_| false);
     assert_eq!(front, Some((80.0, Selected::Plane(OriginPlane::Front))));
-    let right = doc.sheet_at(Vec3::new(90.0, 20.0, 30.0), -Vec3::X);
+    let right = doc.sheet_at(Vec3::new(90.0, 20.0, 30.0), -Vec3::X, None, |_| false);
     assert_eq!(right, Some((90.0, Selected::Plane(OriginPlane::Right))));
     let past = Vec3::new(half + 1.0, 0.0, 9.0);
-    assert!(doc.sheet_at(past, Vec3::new(0.0, 0.0, -1.0)).is_none(), "past the square's side");
+    assert!(doc.sheet_at(past, Vec3::new(0.0, 0.0, -1.0), None, |_| false).is_none(), "past the square's side");
     // A body reaching farther grows them.
     let shape = Shape::Box { size: Vec3::new(10.0, 10.0, 10.0) };
     let feature = doc.new_solid(shape, Transform::at(Vec3::new(200.0, 0.0, 0.0)));
     add(&mut doc, vec![feature]);
     assert!(doc.origin_plane_half() > 200.0);
-    assert!(doc.sheet_at(past, Vec3::new(0.0, 0.0, -1.0)).is_some());
+    assert!(doc.sheet_at(past, Vec3::new(0.0, 0.0, -1.0), None, |_| false).is_some());
 }
 
 #[test]
@@ -759,6 +759,30 @@ fn a_region_wins_over_the_origin_plane_it_lies_on() {
     let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
     let id = feature.id;
     add(&mut doc, vec![feature]);
-    let (_, hit) = doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), Vec3::new(0.0, 0.0, -1.0)).unwrap();
+    let (_, hit) = doc.sheet_at(Vec3::new(1.0, 1.0, 9.0), Vec3::new(0.0, 0.0, -1.0), None, |_| true).unwrap();
     assert_eq!(hit, Selected::Region(id, doc.regions(id)[0].name.clone()));
+}
+
+#[test]
+fn an_origin_plane_in_front_of_something_counts_only_near_its_outline() {
+    let mut doc = Document::default();
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let plane = SketchPlane::Placed(Transform::at(Vec3::new(0.0, 0.0, -5.0)));
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+    let id = feature.id;
+    add(&mut doc, vec![feature]);
+    let (origin, down) = (Vec3::new(1.0, 1.0, 9.0), Vec3::new(0.0, 0.0, -1.0));
+    let region = Selected::Region(id, doc.regions(id)[0].name.clone());
+    let (_, inside) = doc.sheet_at(origin, down, None, |_| false).unwrap();
+    assert_eq!(inside, region, "the floor in front of the region does not hide it");
+    let (_, rim) = doc.sheet_at(origin, down, None, |_| true).unwrap();
+    assert_eq!(rim, Selected::Plane(OriginPlane::Top), "near its outline the floor wins");
+    let before_body = doc.sheet_at(Vec3::new(-20.0, 9.0, 9.0), down, Some(12.0), |_| false);
+    assert!(before_body.is_none(), "nor does it hide a body");
+    let (_, alone) = doc.sheet_at(Vec3::new(-20.0, 9.0, 9.0), down, None, |_| false).unwrap();
+    assert_eq!(alone, Selected::Plane(OriginPlane::Top), "with nothing behind, anywhere inside");
+    let hit = doc.origin_planes_at(Vec3::new(-20.0, 9.0, 9.0), down);
+    let half = doc.origin_plane_half();
+    assert!(hit.iter().any(|h| h.plane == OriginPlane::Top && h.outline == [Vec3::new(-half, 9.0, 0.0), Vec3::new(-20.0, half, 0.0)]));
 }

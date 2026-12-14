@@ -1,17 +1,24 @@
-//! What the UI says about each `Action`: its name and icon, and the toolbar's
-//! buttons for each mode. Keys come from the bindings (`Shortcuts::key`), so
-//! every place that names a command reads it from here.
+//! The commands: what each `Action` does (`App::run`, the one place keys,
+//! toolbar buttons, menus and the search run them), what the UI says about
+//! it (its name and icon), the toolbar's buttons for each mode and the
+//! command search. Keys come from the bindings (`Shortcuts::key`), so every
+//! place that names a command reads it from here.
+
+use std::time::Instant;
 
 use iron_oxide::ui::{ListRow, ToolIcon};
+use winit::{event_loop::ActiveEventLoop, window::Fullscreen};
 
 use super::{
     App,
+    project::Proceed,
+    redraw::RedrawFlags,
     shortcuts::{Action, Context},
     sketching::{self, SketchTool},
     transform::Tool,
 };
 use crate::{
-    doc::{Op, PickMode},
+    doc::{Op, PickMode, select_all},
     render::{ViewPreset, constraint_kind_icon},
     sketch::ConstraintKind,
     ui::{self, ToolbarButton, icons},
@@ -239,16 +246,109 @@ pub fn icon(action: Action, sketching: bool) -> Option<ToolIcon> {
     }))
 }
 
+/// The toolbar and the search, as last built.
+#[derive(Default)]
+pub(super) struct CommandBar {
+    pub toolbar: ui::Toolbar,
+    /// Whether the toolbar holds sketch mode's buttons; `None` before it was built.
+    built_for: Option<bool>,
+    /// The commands the open search lists, by row.
+    searched: Vec<Action>,
+}
+
 impl App {
+    /// Runs `action`, whichever key, button, menu item or search row asked for it.
+    pub(super) fn run(&mut self, event_loop: &ActiveEventLoop, action: Action) {
+        match action {
+            Action::FrameAll => self.frame_view(self.doc.framed()),
+            Action::FrameSelected => {
+                if let Some(sphere) = self.selection.bounds(&self.doc, &self.derived) {
+                    self.frame_view(sphere);
+                }
+            }
+            Action::View(view) => {
+                let mut to = self.view.heading();
+                to.look(view);
+                self.set_view(to);
+            }
+            Action::ToggleOrthographic => {
+                self.view.stop();
+                self.view.camera.orthographic = !self.view.camera.orthographic;
+                self.redraw.mark(RedrawFlags::CAMERA);
+            }
+            Action::ToggleFullscreen => {
+                if let Some(window) = &self.window {
+                    let fullscreen = match window.fullscreen() {
+                        Some(_) => None,
+                        None => Some(Fullscreen::Borderless(None)),
+                    };
+                    window.set_fullscreen(fullscreen);
+                }
+            }
+            Action::TogglePanel => ui::toggle_panel(&mut self.ui),
+            Action::Search => self.open_search(),
+            Action::AddMenu => self.open_menu(ui::add_menu()),
+
+            Action::Undo => self.step_history(true),
+            Action::Redo => self.step_history(false),
+            Action::CancelWork if self.placing_hole => self.stop_hole(),
+            Action::CancelWork => self.cancel_work(Instant::now()),
+
+            Action::Import => self.ask_import(),
+            Action::Export => self.ask_export(),
+            Action::Open => self.ask_unsaved(event_loop, Proceed::Open),
+            Action::Save => self.save_project(),
+            Action::SaveAs => self.ask_save_as(),
+
+            Action::PickMode(mode) => {
+                let mode = if self.selection.mode() == mode { PickMode::Mixed } else { mode };
+                self.selection.set_mode(mode);
+                // The highlight and the pick both follow the mode.
+                self.redraw.mark(RedrawFlags::SELECTION);
+                self.refresh_hover();
+            }
+            Action::SelectAll => {
+                if self.selection.replace(select_all(&self.doc, &self.derived, self.selection.mode())) {
+                    self.redraw.mark(RedrawFlags::SELECTION);
+                }
+            }
+            Action::SelectNone => {
+                if self.selection.clear() {
+                    self.redraw.mark(RedrawFlags::SELECTION);
+                }
+            }
+            Action::BoxSelect => self.start_box_select(),
+
+            Action::DeleteSelected if self.sketching.is_some() => self.sketch_delete(),
+            Action::DeleteSelected => self.delete_selected(),
+            Action::Duplicate => self.duplicate(event_loop),
+            Action::Boolean(op) => self.combine(op),
+            Action::Hole => self.toggle_hole(),
+
+            Action::Transform(tool) => self.transform_key(event_loop, tool),
+            Action::Constrain { axis, plane } => self.constrain_transform(axis, plane),
+            Action::ConfirmModal => self.end_modal(event_loop, false),
+            Action::CancelModal => self.end_modal(event_loop, true),
+
+            Action::ToggleSketch => self.toggle_sketch(),
+            Action::SketchTool(tool) => self.sketch_tool(Some(tool)),
+            Action::SelectTool => self.sketch_tool(None),
+            Action::ConstraintTool(kind) => self.sketch_constraint_tool(kind),
+            Action::SketchBack => self.sketch_back(),
+            Action::Dimension => self.sketch_dimension(),
+            Action::ConstrainMenu => self.sketch_constrain_menu(),
+        }
+    }
+
     /// Builds the toolbar for the mode when the mode changed, and shows
     /// which tool runs and which buttons can act.
     pub(super) fn refresh_toolbar(&mut self) {
         let sketching = self.sketching.is_some();
         let (groups, contexts) = toolbar(sketching);
-        if self.toolbar_for != Some(sketching) {
+        if self.commands.built_for != Some(sketching) {
             let buttons = toolbar_buttons(groups, sketching, |action| self.shortcuts.key(contexts, action));
-            self.toolbar.build(&mut self.ui, &buttons);
-            self.toolbar_for = Some(sketching);
+            self.commands.toolbar.build(&mut self.ui, &buttons);
+            self.commands.built_for = Some(sketching);
         }
         let running = self.sketching.as_ref().map(|mode| mode.tool);
         let tool_running = |tool| running == Some(tool);
@@ -261,7 +361,7 @@ impl App {
                 _ => false,
             };
             let enabled = self.can_run(action);
-            self.toolbar.show_state(&mut self.ui, i, active, enabled);
+            self.commands.toolbar.show_state(&mut self.ui, i, active, enabled);
         }
     }
 
@@ -278,19 +378,19 @@ impl App {
                 detail: self.shortcuts.key(contexts, action),
             })
             .collect();
-        self.search_actions = actions;
+        self.commands.searched = actions;
         self.ui.open_search("Commands", rows, ui::SEARCH);
     }
 
     /// The command the search chose, by its row.
     pub(super) fn searched(&mut self, row: usize) -> Option<Action> {
-        self.search_actions.get(row).copied()
+        self.commands.searched.get(row).copied()
     }
 
     /// The action of the toolbar button an event's `message` names.
     pub(super) fn toolbar_action(&self, message: u16) -> Option<Action> {
-        let i = self.toolbar.button(message)?;
-        let (groups, _) = toolbar(self.toolbar_for?);
+        let i = self.commands.toolbar.button(message)?;
+        let (groups, _) = toolbar(self.commands.built_for?);
         groups.iter().flat_map(|group| group.iter()).nth(i).copied()
     }
 
