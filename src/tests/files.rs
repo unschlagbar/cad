@@ -15,7 +15,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 
 #[test]
 fn an_export_reads_back_as_the_same_solid() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let body = doc.new_solid(Shape::Box { size: Vec3::new(1.0, 2.0, 3.0) }, Transform::at(Vec3::new(5.0, 0.0, 0.0)));
     let id = body.id.body();
     doc.commit(doc.adding(vec![body]));
@@ -33,7 +33,7 @@ fn an_export_reads_back_as_the_same_solid() {
 
 #[test]
 fn a_body_that_is_not_a_solid_is_not_written() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     // Without its top cap: a hole of more sides than an import closes.
     let cylinder = Shape::Cylinder { radius: 5.0, height: 2.0 }.mesh(0.01);
     let top = |p: u32| cylinder.points[p as usize].z > 0.5;
@@ -52,7 +52,7 @@ fn a_body_that_is_not_a_solid_is_not_written() {
 
 #[test]
 fn a_boolean_waits_for_its_result() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let a = doc.new_solid(Shape::Box { size: Vec3::ONE }, Transform::IDENTITY);
     let b = doc.new_solid(Shape::Sphere { radius: 0.6 }, Transform::at(Vec3::ONE * 0.5));
     let ids = [a.id.body(), b.id.body()];
@@ -91,7 +91,7 @@ fn a_hole_through_an_imported_mesh_exports_as_a_solid() {
     let face = mesh.triangles[0].face;
     let normal = mesh.face_normal(face, at).unwrap();
     let whole = volume(&mesh);
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let target = doc.new_import("finger.stl".into(), mesh, report);
     let target_id = target.id.body();
     doc.commit(doc.adding(vec![target]));

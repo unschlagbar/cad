@@ -180,11 +180,6 @@ fn mark_of(steps: &[Step]) -> Mark {
 }
 
 impl Document {
-    /// A document without features.
-    pub fn empty() -> Self {
-        Self::with_tolerance(DEFAULT_TOLERANCE)
-    }
-
     /// A document without features whose curved surfaces are meshed at
     /// `tolerance`.
     pub fn with_tolerance(tolerance: f64) -> Self {
@@ -777,12 +772,9 @@ fn unchanged(command: &Command, inverse: &Command) -> bool {
 }
 
 /// A document with one box of edge 2 on the origin, not an undo step.
+/// A document without features.
 impl Default for Document {
     fn default() -> Self {
-        let mut doc = Self::empty();
-        let size = Vec3::ONE * 2.0;
-        let feature = doc.new_solid(Shape::Box { size }, Transform::IDENTITY);
-        doc.apply(Command::AddFeatures(vec![(0, feature)]));
-        doc
+        Self::with_tolerance(DEFAULT_TOLERANCE)
     }
 }

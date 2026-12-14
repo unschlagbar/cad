@@ -66,7 +66,7 @@ fn switching_mode_keeps_what_the_mode_holds() {
 
 #[test]
 fn removed_bodies_drop_out() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let derived = Derived::new(|| {});
     let a = cube_at(&mut doc, 0.0);
     let b = cube_at(&mut doc, 5.0);
@@ -84,7 +84,7 @@ fn removed_bodies_drop_out() {
 
 #[test]
 fn select_all_takes_every_element_of_the_kind() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let derived = Derived::new(|| {});
     let a = cube_at(&mut doc, 0.0);
     let b = cube_at(&mut doc, 5.0);
@@ -98,7 +98,7 @@ fn select_all_takes_every_element_of_the_kind() {
 
 #[test]
 fn bounds_hold_the_selected_elements() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let derived = Derived::new(|| {});
     let body = cube_at(&mut doc, 10.0);
     let mut selection = Selection::default();
@@ -113,7 +113,7 @@ fn bounds_hold_the_selected_elements() {
 /// Two overlapping cubes and their union, as a boolean of the document:
 /// the first cube's body becomes the union.
 fn united() -> (Document, [BodyId; 3]) {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let a = cube_at(&mut doc, 0.0);
     let b = cube_at(&mut doc, 1.0);
     let union = doc.combine(Op::Union, [a, b]).unwrap();
@@ -179,7 +179,7 @@ fn the_selection_keeps_only_top_bodies() {
 
 #[test]
 fn an_import_takes_part_in_a_boolean() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let mesh = Shape::Box { size: Vec3::ONE * 2.0 }.mesh(crate::kernel::DEFAULT_TOLERANCE);
     let triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
     let (mesh, report) = crate::kernel::import::import(&mesh.points, &triangles, 0.5);
@@ -198,7 +198,7 @@ fn an_import_takes_part_in_a_boolean() {
 
 #[test]
 fn regions_count_as_faces_and_go_with_their_sketch() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let mut sketch = Sketch::new();
     sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
     let plane = SketchPlane::Placed(Transform::IDENTITY);

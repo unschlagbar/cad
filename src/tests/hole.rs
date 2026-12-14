@@ -1,7 +1,15 @@
 use crate::doc::{BodyId, Command, Derived, Document, Feature, FeatureId, FeatureKind, Hole};
 use crate::kernel::Shape;
-use crate::math::Vec3;
+use crate::math::{Transform, Vec3};
 use crate::tests::boolean::volume;
+
+/// A document with a box of edge 2 on the origin.
+fn with_box() -> Document {
+    let mut doc = Document::default();
+    let feature = doc.new_solid(Shape::Box { size: Vec3::ONE * 2.0 }, Transform::IDENTITY);
+    doc.commit(doc.adding(vec![feature]));
+    doc
+}
 
 /// The step that adds feature `id`, a hole in `target`, first.
 fn hole_step(id: FeatureId, target: BodyId, hole: Hole) -> Command {
@@ -10,7 +18,7 @@ fn hole_step(id: FeatureId, target: BodyId, hole: Hole) -> Command {
 
 #[test]
 fn a_hole_goes_through_the_box_and_follows_its_diameter() {
-    let mut doc = Document::default();
+    let mut doc = with_box();
     let target = doc.bodies()[0].id;
     let bounds = doc.bounding_sphere(target).unwrap();
     let hole = Hole::through(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, bounds);
@@ -75,7 +83,7 @@ fn a_hole_runs_along_its_normal() {
 /// computing still show, and the last one follows.
 #[test]
 fn a_drag_shows_results_while_it_runs() {
-    let mut doc = Document::default();
+    let mut doc = with_box();
     let target = doc.bodies()[0].id;
     let hole = Hole::through(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, doc.bounding_sphere(target).unwrap());
     let feature = doc.new_hole(target, hole).unwrap();

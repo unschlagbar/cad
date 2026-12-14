@@ -546,17 +546,19 @@ impl Bench {
         Phase::Import { dropped }
     }
 
-    /// Replaces the document with the box or the mesh, framed, starts the
+    /// Replaces the document with a box of edge 2 or the mesh, framed, starts the
     /// Hole tool and moves the cursor to the viewport's centre.
     fn start_hole(&mut self, app: &mut App, now: Instant, mesh: bool) {
         let mut doc = Document::default();
         if mesh {
-            doc = Document::empty();
             let sphere = Shape::Sphere { radius: IMPORT_RADIUS }.mesh(HOLE_MESH_TOLERANCE);
             let triangles: Vec<[u32; 3]> = sphere.triangles.iter().map(|t| t.points).collect();
             let (mesh, report) = import(&sphere.points, &triangles, FACE_ANGLE);
             self.hole_mesh_triangles = Some(mesh.triangles.len());
             let feature = doc.new_import("sphere".into(), mesh, report);
+            doc.commit(doc.adding(vec![feature]));
+        } else {
+            let feature = doc.new_solid(Shape::Box { size: Vec3::ONE * 2.0 }, Transform::IDENTITY);
             doc.commit(doc.adding(vec![feature]));
         }
         app.replace_document(doc);

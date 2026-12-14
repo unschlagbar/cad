@@ -38,12 +38,12 @@ fn a_new_sketch_becomes_a_feature_with_its_first_curve() {
     let mut mode = new_sketch(&doc);
     mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
     assert!(!click(&mut doc, &mut mode, [1.0, 1.0]));
-    assert_eq!(doc.features().len(), 1);
+    assert!(doc.features().is_empty());
     // The line to the cursor shows before the second click.
     mode.hover(Some([5.0, 1.05]), REACH, None);
     assert_eq!(lines(mode.shown()), 1);
     assert!(click(&mut doc, &mut mode, [5.0, 1.05]));
-    assert_eq!(doc.features().len(), 2);
+    assert_eq!(doc.features().len(), 1);
     assert_eq!(doc.history().last().map(|(c, _)| c.to_string()).as_deref(), Some("Sketch"));
     // Chained: the next line starts at the last end and comes out upright.
     assert!(click(&mut doc, &mut mode, [5.02, 4.0]));

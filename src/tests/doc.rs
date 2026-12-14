@@ -21,7 +21,7 @@ fn add(doc: &mut Document, features: Vec<Feature>) -> Vec<BodyId> {
 
 /// A document with one sphere, added as an undo step.
 fn with_sphere() -> (Document, Feature) {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let feature = doc.new_solid(sphere(1.0), Transform::IDENTITY);
     add(&mut doc, vec![feature.clone()]);
     (doc, feature)
@@ -47,11 +47,10 @@ fn tops(doc: &Document) -> Vec<BodyId> {
 }
 
 #[test]
-fn default_document_has_one_box_and_no_history() {
+fn a_new_document_is_empty_and_has_no_history() {
     let doc = Document::default();
-    assert_eq!(doc.features().len(), 1);
-    assert_eq!(doc.bodies().len(), 1);
-    assert!(matches!(doc.bodies()[0].solid().unwrap().source, Source::Shape(Shape::Box { .. })));
+    assert!(doc.features().is_empty());
+    assert!(doc.bodies().is_empty());
     assert!(!doc.can_undo());
 }
 
@@ -82,7 +81,7 @@ fn ids_are_never_reused() {
 
 #[test]
 fn features_keep_their_order_through_a_removal_undone() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let features: Vec<_> = (0..3).map(|i| doc.new_solid(sphere(1.0 + i as f64), Transform::IDENTITY)).collect();
     add(&mut doc, features.clone());
     doc.commit(Command::RemoveFeatures(vec![features[2].id, features[0].id]));
@@ -171,7 +170,7 @@ fn a_new_step_clears_redo() {
 
 #[test]
 fn can_undo_and_redo_follow_the_history() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     assert!(!doc.can_undo() && !doc.can_redo());
     let feature = doc.new_solid(sphere(1.0), Transform::IDENTITY);
     add(&mut doc, vec![feature]);
@@ -182,7 +181,7 @@ fn can_undo_and_redo_follow_the_history() {
 
 #[test]
 fn bounds_hold_every_body() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     assert!(doc.bounds().is_none());
     let a = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(-4.0, 0.0, 0.0)));
     let b = doc.new_solid(sphere(2.0), Transform::at(Vec3::new(3.0, 1.0, 0.0)));
@@ -209,7 +208,7 @@ fn amend_changes_the_last_step_in_place() {
 
 #[test]
 fn an_amended_add_undoes_as_a_removal() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let feature = doc.new_solid(sphere(1.0), Transform::IDENTITY);
     add(&mut doc, vec![feature.clone()]);
     let bigger = Solid { source: Source::Shape(sphere(3.0)), ..solid_of(&feature) };
@@ -228,7 +227,7 @@ fn a_commit_that_changes_nothing_says_so() {
 
 /// Two spheres and their difference, the boolean added as its own step.
 fn with_difference() -> (Document, [FeatureId; 3]) {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let a = doc.new_solid(sphere(2.0), Transform::IDENTITY);
     let b = doc.new_solid(sphere(1.0), Transform::at(Vec3::new(2.0, 0.0, 0.0)));
     add(&mut doc, vec![a.clone(), b.clone()]);
@@ -350,7 +349,7 @@ fn imported_cube(doc: &mut Document, closed: bool) -> Feature {
 
 #[test]
 fn an_import_is_a_solid_with_numbered_faces() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let feature = imported_cube(&mut doc, true);
     let body = add(&mut doc, vec![feature])[0];
     assert_eq!(doc.history().last().unwrap().0.to_string(), "Import cube.stl");
@@ -366,7 +365,7 @@ fn an_import_is_a_solid_with_numbered_faces() {
 
 #[test]
 fn booleans_refuse_an_open_import() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let open = imported_cube(&mut doc, false);
     let closed = imported_cube(&mut doc, true);
     let sphere = doc.new_solid(sphere(1.0), Transform::IDENTITY);
@@ -426,7 +425,7 @@ fn imports_of_two_documents_never_share_an_id() {
     let mesh = || Shape::Box { size: Vec3::ONE }.mesh(0.01);
     let ids: Vec<u64> = (0..2)
         .map(|_| {
-            let mut doc = Document::empty();
+            let mut doc = Document::default();
             solid_of(&doc.new_import("a.stl".into(), mesh(), Report::default())).source.mesh_id().unwrap()
         })
         .collect();
@@ -452,12 +451,12 @@ fn modified_follows_the_history_from_the_save() {
 #[test]
 fn a_new_document_is_not_modified() {
     assert!(!Document::default().modified());
-    assert!(!Document::empty().modified());
+    assert!(!Document::default().modified());
 }
 
 /// A box of edge 10 on the origin and a hole down through its top.
 fn box_with_hole() -> (Document, Feature, Feature) {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     add(&mut doc, vec![block.clone()]);
     let hole = Hole { at: Vec3::new(0.0, 0.0, 5.0), normal: Vec3::Z, diameter: 2.0, depth: 20.0 };
@@ -531,7 +530,7 @@ fn sketch_on_top(doc: &mut Document, block: BodyId) -> (Feature, RegionName) {
 
 #[test]
 fn a_sketch_on_a_face_follows_it_and_keeps_its_plane_when_it_is_gone() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     add(&mut doc, vec![block.clone()]);
     let (sketch, region) = sketch_on_top(&mut doc, block.id.body());
@@ -563,7 +562,7 @@ fn a_sketch_on_a_face_follows_it_and_keeps_its_plane_when_it_is_gone() {
 
 #[test]
 fn a_sweep_is_kept_while_its_inputs_stay_and_follows_a_moved_sketch() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let mut sketch = Sketch::new();
     let circle = sketch.add_circle(Sketch::ORIGIN, 2.0).unwrap();
     let plane = SketchPlane::Placed(Transform::IDENTITY);
@@ -588,7 +587,7 @@ fn a_sweep_is_kept_while_its_inputs_stay_and_follows_a_moved_sketch() {
 
 #[test]
 fn a_revolve_turns_a_region_round_a_line_of_its_sketch() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let mut sketch = Sketch::new();
     let center = sketch.add_point([4.0, 0.0]);
     let circle = sketch.add_circle(center, 1.0).unwrap();
@@ -620,7 +619,7 @@ fn a_sketch_on_the_model_follows_its_edges_and_corners() {
     use crate::doc::ModelRef;
     use crate::sketch::{Constraint, Reference};
 
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     add(&mut doc, vec![block.clone()]);
     let body = block.id.body();
@@ -669,7 +668,7 @@ fn a_sketch_that_cannot_follow_the_model_keeps_its_points_and_shows_what_breaks(
     use crate::doc::ModelRef;
     use crate::sketch::{Constraint, Reference};
 
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     add(&mut doc, vec![block.clone()]);
     let body = block.id.body();
@@ -716,7 +715,7 @@ fn the_origin_planes_face_up_front_and_right_with_their_y_up() {
 
 #[test]
 fn a_sketchs_regions_are_found_along_a_ray() {
-    let mut doc = Document::empty();
+    let mut doc = Document::default();
     let mut sketch = Sketch::new();
     sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
     let plane = SketchPlane::Placed(Transform::at(Vec3::new(0.0, 0.0, 5.0)));
