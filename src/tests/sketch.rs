@@ -73,6 +73,27 @@ fn a_contradicting_dimension_is_refused_and_names_what_it_contradicts() {
 }
 
 #[test]
+fn a_constraint_replaces_the_weaker_ones_it_implies() {
+    let mut sketch = Sketch::new();
+    let (top, _, _) = line(&mut sketch, [-2.0, 5.0], [5.0, 5.0]);
+    sketch.constrain(Constraint::Horizontal(top)).unwrap();
+    let on = sketch.add_point([0.0, 5.0]);
+    let weaker = sketch.constrain(Constraint::PointOnLine(on, top)).unwrap();
+    let midpoint = sketch.constrain(Constraint::Midpoint(on, top)).unwrap();
+    assert!(sketch.constraint(weaker).is_none());
+    assert!(sketch.constraint(midpoint).is_some());
+    let Some(&Entity::Line { start, end }) = sketch.entity(top) else { panic!() };
+    let (a, b) = (sketch.point(start).unwrap(), sketch.point(end).unwrap());
+    assert!(close(sketch.point(on).unwrap(), [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]));
+    // The weaker one follows from the stronger one and is refused.
+    let refused = sketch.constrain(Constraint::PointOnLine(on, top));
+    assert!(matches!(refused, Err(Refused::Redundant(ref by)) if by.contains(&midpoint)), "{refused:?}");
+    // An equal one replaces nothing.
+    let refused = sketch.constrain(Constraint::Horizontal(top));
+    assert!(matches!(refused, Err(Refused::Redundant(_))), "{refused:?}");
+}
+
+#[test]
 fn constraints_on_lines_hold() {
     let mut sketch = Sketch::new();
     let (a, a0, _) = line(&mut sketch, [0.0, 0.0], [10.0, 1.0]);

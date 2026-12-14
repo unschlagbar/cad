@@ -377,21 +377,31 @@ impl Sketch {
     }
 
     /// Adds a constraint and solves the sketch, or refuses it and leaves
-    /// the sketch as it was.
+    /// the sketch as it was. It replaces the constraints it implies and
+    /// that do not imply it.
     pub fn constrain(&mut self, constraint: Constraint) -> Result<ConstraintId, Refused> {
         if !constraint.fits(self) {
             return Err(Refused::Invalid);
         }
         let id = ConstraintId(self.next_constraint);
-        let before = self.entities.clone();
+        let (before, kept) = (self.entities.clone(), self.constraints.clone());
         self.constraints.insert(id, constraint);
-        match self.settle(id, &before) {
+        let mut settled = self.settle(id, &before);
+        if let Err(Refused::Redundant(_)) = settled {
+            let implied = solver::implied(self, id);
+            if !implied.is_empty() {
+                self.constraints.retain(|c, _| !implied.contains(c));
+                settled = self.settle(id, &before);
+            }
+        }
+        match settled {
             Ok(()) => {
                 self.next_constraint += 1;
+                self.labels.retain(|c, _| self.constraints.contains_key(c));
                 Ok(id)
             }
             Err(refused) => {
-                self.constraints.remove(&id);
+                self.constraints = kept;
                 self.entities = before;
                 Err(refused)
             }

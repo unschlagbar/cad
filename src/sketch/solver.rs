@@ -372,6 +372,27 @@ pub fn dependence(sketch: &Sketch, id: ConstraintId) -> Option<Vec<ConstraintId>
     dependent.then_some(on)
 }
 
+/// The constraints that constraint `id` implies and that do not imply it,
+/// such as a point on a line that a midpoint on it makes so.
+pub fn implied(sketch: &Sketch, id: ConstraintId) -> Vec<ConstraintId> {
+    let layout = Layout::new(sketch, None);
+    let (_, j, owners) = evaluate(sketch, &layout, &layout.read(sketch));
+    let owners = &owners;
+    let rows = |owner: Owner| (0..owners.len()).filter(move |&k| owners[k] == owner);
+    let follows = |of: Owner, from: Owner| {
+        let mut basis = RowBasis::new(DEPENDENT);
+        for k in rows(Owner::Arc).chain(rows(from)) {
+            basis.add(&j.dense_row(k));
+        }
+        rows(of).all(|k| matches!(basis.add(&j.dense_row(k)), Added::Dependent(_)))
+    };
+    let new = Owner::Constraint(id);
+    (sketch.constraints.keys().copied())
+        .filter(|&other| other != id)
+        .filter(|&other| follows(Owner::Constraint(other), new) && !follows(new, Owner::Constraint(other)))
+        .collect()
+}
+
 /// The constraints that do not hold where the sketch is (a sketch that
 /// could not follow its references).
 pub fn unsatisfied(sketch: &Sketch) -> Vec<ConstraintId> {
