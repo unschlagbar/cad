@@ -19,15 +19,30 @@ use super::{
     tool_input::{Keys, TYPED, Typed},
     transform::TransformTool,
 };
-use crate::{math::Vec3, render::OrbitCamera};
+use crate::{
+    math::Vec3,
+    render::{OrbitCamera, ViewPreset},
+};
+
+/// How far a press on the view widget may move and still be a click, in
+/// raw motion.
+const CLICK_SLOP: f64 = 3.0;
 
 pub enum Modal {
-    /// A middle-button drag over the viewport that moves the camera.
+    /// A middle drag over the viewport, or a left drag on the view widget,
+    /// that moves the camera.
     Camera {
         drag: CameraDrag,
         /// Restored on cancel.
         camera: OrbitCamera,
         grab: PointerGrab,
+        /// The button whose release ends it.
+        button: MouseButton,
+        /// A press on a ball of the view widget: released within
+        /// `CLICK_SLOP`, it is a click, which looks along the ball's axis.
+        click: Option<ViewPreset>,
+        /// How far the pointer moved, the raw motion summed per axis.
+        moved: f64,
     },
     /// `B`: a left drag draws a box, and what is visible in it is selected
     /// on release, or deselected with Shift.
@@ -162,8 +177,8 @@ impl App {
             matches!(event, WindowEvent::MouseInput { state: s, button: b, .. } if *b == button && *s == state)
         };
         match &mut self.modal {
-            Some(Modal::Camera { .. }) => {
-                if pressed(MouseButton::Middle, ElementState::Released) {
+            Some(Modal::Camera { button, .. }) => {
+                if pressed(*button, ElementState::Released) {
                     self.end_modal(event_loop, false);
                 }
             }
@@ -218,7 +233,13 @@ impl App {
     /// during a pointer grab, of a modal or a UI drag.
     pub(super) fn mouse_motion(&mut self, dx: f64, dy: f64) {
         match self.modal {
-            Some(Modal::Camera { drag, .. }) => self.drag_camera(drag, dx, dy),
+            Some(Modal::Camera { drag, click, ref mut moved, .. }) => {
+                *moved += dx.abs() + dy.abs();
+                // A press on a ball moves nothing until it is a drag.
+                if click.is_none() || *moved > CLICK_SLOP {
+                    self.drag_camera(drag, dx, dy);
+                }
+            }
             Some(Modal::Transform { .. }) => self.move_transform(dx, dy),
             Some(Modal::Extrude { .. }) => self.move_extrude(dx, dy),
             Some(Modal::Revolve { .. }) => self.move_revolve(dx, dy),
@@ -250,6 +271,7 @@ impl App {
                 self.view.camera = camera;
                 self.redraw.mark(RedrawFlags::CAMERA);
             }
+            Modal::Camera { click: Some(preset), moved, .. } if moved <= CLICK_SLOP => self.look_along(preset),
             Modal::Camera { .. } => {}
             Modal::BoxSelect { start } => {
                 if start.is_some() {

@@ -58,7 +58,7 @@ pub fn weld(points: &[Vec3], triangles: &[[u32; 3]]) -> (Vec<Vec3>, Vec<[u32; 3]
     let mut out = Vec::with_capacity(triangles.len());
     let mut dropped = 0;
     for t in triangles {
-        let corner = |p: u32| points.get(p as usize).filter(|p| p.to_array().iter().all(|x| x.is_finite()));
+        let corner = |p: u32| points.get(p as usize).filter(|p| p.iter().all(f64::is_finite));
         if t.iter().any(|&p| corner(p).is_none()) {
             dropped += 1;
             continue;
@@ -146,10 +146,9 @@ pub fn separate(points: &mut [Vec3], triangles: &[[u32; 3]], steps: impl Fn(f64)
             'points: for &p in ta.iter().chain(&tb).filter(own) {
                 let old = points[p as usize];
                 for axis in 0..3 {
-                    for value in steps(old.to_array()[axis]) {
-                        let mut moved = old.to_array();
+                    for value in steps(old[axis]) {
+                        let mut moved = old;
                         moved[axis] = value;
-                        let moved = Vec3::from(moved);
                         if taken.contains(&key(moved)) {
                             continue;
                         }
@@ -307,7 +306,7 @@ pub fn untip(points: &[Vec3], triangles: &mut [Triangle], unit: f64) -> usize {
 /// The rounding unit of points whose coordinates are numbers with `epsilon`
 /// (`f64::EPSILON`, `f32::EPSILON`): its size at the largest coordinate.
 pub fn rounding_unit(points: &[Vec3], epsilon: f64) -> f64 {
-    let largest = points.iter().flat_map(|p| p.to_array()).fold(0.0, |m: f64, x| m.max(x.abs()));
+    let largest = points.iter().flat_map(|p| p.iter()).fold(0.0, |m: f64, x| m.max(x.abs()));
     largest * epsilon
 }
 

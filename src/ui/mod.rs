@@ -421,10 +421,11 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
         ),
         Layer::Base,
     );
-    // Over the viewport's top right corner.
+    // Over the viewport's bottom left corner, as in Blender; the view widget
+    // takes the top right one.
     let adjust = node!(
         Absolute {
-            align: Align::TopRight,
+            align: Align::BottomLeft,
             offset: Vec2::new(ADJUST_MARGIN, ADJUST_MARGIN),
             width: UiUnit::Px(ADJUST_WIDTH),
             height: UiUnit::Fit,

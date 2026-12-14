@@ -515,7 +515,7 @@ impl<'a> Arrangement<'a> {
             .collect();
         boxes.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.2.cmp(&b.2)));
         let widest = boxes.iter().map(|b| b.1).fold(0.0, f64::max);
-        let near = |(a, r): (Vec3, f64), b: Vec3| (a - b).to_array().iter().all(|d| d.abs() <= r);
+        let near = |(a, r): (Vec3, f64), b: Vec3| (a - b).iter().all(|d| d.abs() <= r);
         for i in 0..boxes.len() {
             let (ci, ri, a) = boxes[i];
             for &(cj, rj, b) in &boxes[i + 1..] {

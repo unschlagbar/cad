@@ -467,6 +467,6 @@ fn third(t: [u32; 3], i: u32, j: u32) -> u32 {
 /// that keeps the triangle largest.
 fn largest_axis(points: [&Point; 3]) -> usize {
     let [a, b, c] = points.map(Point::to_vec3);
-    let n = (b - a).cross(c - a).to_array();
+    let n = (b - a).cross(c - a);
     (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap()
 }

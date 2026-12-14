@@ -263,3 +263,19 @@ fn a_constraint_between_two_curves_shows_beside_each_and_one_with_a_point_once()
     assert_eq!(on.len(), 1, "once, beside the line");
     assert!(near(on[0], 0.8));
 }
+
+#[test]
+fn a_view_widget_ball_looks_from_its_axis_end() {
+    for axis in 0..3 {
+        for positive in [true, false] {
+            let preset = ViewPreset::looking_at(axis, positive);
+            let mut camera = OrbitCamera::default();
+            camera.look(preset);
+            let end = [Vec3::X, Vec3::Y, Vec3::Z][axis] * if positive { 1.0 } else { -1.0 };
+            // The view looks from the ball's end straight toward the centre.
+            assert!(camera.forward().dot(end) < -1.0 + 1e-12, "{preset:?}");
+            assert!(camera.faces(end), "{preset:?}");
+            assert_eq!(ViewPreset::looking_at(axis, !positive), preset.opposite());
+        }
+    }
+}

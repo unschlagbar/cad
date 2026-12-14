@@ -192,7 +192,7 @@ fn preferred(a: End, side_a: &[Sign; 3], b: End, side_b: &[Sign; 3]) -> (usize, 
 /// Two triangles in one plane: the second clipped by the first's edges
 /// (Sutherland-Hodgman), projected along an axis the plane is not parallel to.
 fn coplanar(a: &[Vec3; 3], b: &[Vec3; 3]) -> Option<Contact> {
-    let normal = (a[1] - a[0]).cross(a[2] - a[0]).to_array();
+    let normal = (a[1] - a[0]).cross(a[2] - a[0]);
     let mut axes = [0, 1, 2];
     axes.sort_by(|&i, &j| normal[j].abs().total_cmp(&normal[i].abs()));
     let points_a = a.map(Point::Explicit);
@@ -286,9 +286,9 @@ impl Line {
     /// plane, which `axis` is not parallel to, in exactly this line.
     pub fn plane(self, tris: [&[Vec3; 3]; 2], axis: usize) -> [Vec3; 3] {
         let [p, q] = edge_points(tris[self.tri], self.edge);
-        let mut above = p.to_array();
+        let mut above = p;
         above[axis] += if above[axis] == 0.0 { 1.0 } else { above[axis].abs() };
-        [p, q, Vec3::from(above)]
+        [p, q, above]
     }
 
     /// Where this line meets `clip`, an edge line of the first triangle.

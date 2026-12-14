@@ -18,7 +18,7 @@ fn random_boxes(random: &mut Random, n: usize, spread: f64, size: f64) -> Vec<Aa
 fn boxes_round_outward() {
     let p = Vec3::new(0.1, -1.0 / 3.0, 1e10 + 0.5);
     let b = Aabb::around([p]);
-    for (k, x) in p.to_array().into_iter().enumerate() {
+    for (k, x) in p.iter().enumerate() {
         assert!((b.min[k] as f64) <= x && x <= b.max[k] as f64);
     }
     let exact = Aabb::around([Vec3::new(0.5, 2.0, -4.0)]);

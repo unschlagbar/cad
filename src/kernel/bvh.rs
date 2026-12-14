@@ -26,7 +26,7 @@ impl Aabb {
     pub fn around(points: impl IntoIterator<Item = Vec3>) -> Self {
         let mut bounds = Self::EMPTY;
         for p in points {
-            for (k, x) in p.to_array().into_iter().enumerate() {
+            for (k, x) in p.iter().enumerate() {
                 bounds.min[k] = bounds.min[k].min(down(x));
                 bounds.max[k] = bounds.max[k].max(up(x));
             }

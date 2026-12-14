@@ -58,7 +58,9 @@ impl Files {
     pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Self {
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
         Self {
-            folder: std::env::current_dir().unwrap_or_default(),
+            folder: std::env::home_dir()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default(),
             imports: Jobs::new(notify.clone()),
             exports: Jobs::new(notify.clone()),
             saves: Jobs::new(notify.clone()),

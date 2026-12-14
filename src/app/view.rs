@@ -1,9 +1,10 @@
 //! The camera and how it moves: view changes blend over a short animation,
-//! and a middle drag over the viewport orbits, pans or zooms.
+//! a middle drag over the viewport orbits, pans or zooms, and the view
+//! widget looks along an axis or orbits.
 
 use std::time::{Duration, Instant};
 
-use winit::event_loop::ActiveEventLoop;
+use winit::{dpi::PhysicalPosition, event::MouseButton, event_loop::ActiveEventLoop};
 
 use super::{
     App,
@@ -13,7 +14,7 @@ use super::{
 use crate::{
     doc::OriginPlane,
     math::{Transform, Vec3},
-    render::{OrbitCamera, Renderer, ViewPreset},
+    render::{NavHit, OrbitCamera, Renderer, ViewPreset},
 };
 
 /// How long a view change animates.
@@ -27,8 +28,8 @@ pub(super) struct View {
     pub camera: OrbitCamera,
     /// From, to, and when it started.
     animation: Option<(OrbitCamera, OrbitCamera, Instant)>,
-    /// The projection chosen outside sketch mode, while a sketch shows its
-    /// plane in orthographic.
+    /// The projection chosen before the view looked straight at a plane or
+    /// along an axis, in orthographic (`App::look_straight`).
     pub chosen_orthographic: Option<bool>,
 }
 
@@ -70,11 +71,49 @@ impl App {
         self.redraw.mark(RedrawFlags::CAMERA);
     }
 
-    /// Turns the view to a preset direction around the same centre.
+    /// Turns the view to a preset direction around the same centre: along
+    /// an axis in orthographic, the isometric view in the projection chosen.
     pub(super) fn look(&mut self, preset: ViewPreset) {
         let mut to = self.view.heading();
         to.look(preset);
+        match preset {
+            ViewPreset::Iso => {
+                if let Some(orthographic) = self.view.chosen_orthographic.take() {
+                    to.orthographic = orthographic;
+                }
+                self.set_view(to);
+            }
+            _ => self.look_straight(to),
+        }
+    }
+
+    /// Turns the view to `to` in orthographic, as it looks straight at a
+    /// plane or along an axis, so what lies across it stays a line; the
+    /// projection chosen before comes back with `restore_projection`.
+    pub(super) fn look_straight(&mut self, mut to: OrbitCamera) {
+        self.view.chosen_orthographic.get_or_insert(to.orthographic);
+        to.orthographic = true;
         self.set_view(to);
+    }
+
+    /// Brings back the projection chosen before `look_straight`.
+    pub(super) fn restore_projection(&mut self) {
+        if let Some(orthographic) = self.view.chosen_orthographic.take() {
+            let mut to = self.view.heading();
+            to.orthographic = orthographic;
+            self.set_view(to);
+        }
+    }
+
+    /// Turns the view to look from `preset`'s side, or from the other side
+    /// where the view already looks from it, as a click on the view
+    /// widget's ball does.
+    pub(super) fn look_along(&mut self, preset: ViewPreset) {
+        let heading = self.view.heading();
+        let mut to = heading;
+        to.look(preset);
+        let there = to.forward().dot(heading.forward()) > 1.0 - 1e-6;
+        self.look(if there { preset.opposite() } else { preset });
     }
 
     /// Turns the view toward a sphere and fits it in, from where the view
@@ -120,11 +159,36 @@ impl App {
         } else if self.modifiers.control_key() {
             CameraDrag::Zoom
         } else {
-            let selected = self.selection.bounds(&self.doc, &self.derived);
-            CameraDrag::Orbit {
-                pivot: selected.map_or(self.view.camera.target, |(center, _)| center),
-            }
+            self.orbit()
         };
+        self.start_camera_modal(event_loop, drag, MouseButton::Middle, None);
+    }
+
+    /// A left press on the view widget: a drag orbits, and a click on a
+    /// ball (`click`) looks along it.
+    pub(super) fn start_navigator_drag(&mut self, event_loop: &ActiveEventLoop, click: Option<ViewPreset>) {
+        let drag = self.orbit();
+        self.start_camera_modal(event_loop, drag, MouseButton::Left, click);
+    }
+
+    /// What of the view widget lies under `cursor`.
+    pub(super) fn navigator_at(&self, cursor: PhysicalPosition<f64>) -> Option<NavHit> {
+        self.renderer.as_ref()?.navigator_hit(cursor)
+    }
+
+    /// An orbit around the selection's centre, else the view centre.
+    fn orbit(&self) -> CameraDrag {
+        let selected = self.selection.bounds(&self.doc, &self.derived);
+        CameraDrag::Orbit { pivot: selected.map_or(self.view.camera.target, |(center, _)| center) }
+    }
+
+    fn start_camera_modal(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        drag: CameraDrag,
+        button: MouseButton,
+        click: Option<ViewPreset>,
+    ) {
         self.view.stop();
         self.ui.clear_hover();
         self.hover_viewport(None);
@@ -135,13 +199,25 @@ impl App {
             drag,
             camera: self.view.camera,
             grab: PointerGrab::start(window, event_loop, self.cursor),
+            button,
+            click,
+            moved: 0.0,
         });
     }
 
     /// Raw motion during a camera drag.
     pub(super) fn drag_camera(&mut self, drag: CameraDrag, dx: f64, dy: f64) {
         match drag {
-            CameraDrag::Orbit { pivot } => self.view.camera.orbit_around(dx, dy, pivot),
+            CameraDrag::Orbit { pivot } => {
+                // Orbiting out of a straight view brings its projection back,
+                // except in a sketch, whose plane keeps it.
+                if self.sketching.is_none()
+                    && let Some(orthographic) = self.view.chosen_orthographic.take()
+                {
+                    self.view.camera.orthographic = orthographic;
+                }
+                self.view.camera.orbit_around(dx, dy, pivot);
+            }
             CameraDrag::Pan => {
                 let viewport = self.renderer.as_ref().and_then(Renderer::viewport);
                 let height = viewport.map_or(1, |v| v.extent.height);

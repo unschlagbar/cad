@@ -80,9 +80,7 @@ impl App {
         let mut to = self.view.heading();
         to.face(normal, frame.rotation.rotate(Vec3::X));
         to.target = to.target - normal * (to.target - frame.translation).dot(normal);
-        self.view.chosen_orthographic = Some(to.orthographic);
-        to.orthographic = true;
-        self.set_view(to);
+        self.look_straight(to);
         self.redraw.mark(RedrawFlags::SELECTION | RedrawFlags::OVERLAY);
         self.refresh_hover();
     }
@@ -93,11 +91,7 @@ impl App {
     pub(super) fn leave_sketch(&mut self) {
         self.cancel_sketch_drag();
         let Some(mode) = self.sketching.take() else { return };
-        if let Some(orthographic) = self.view.chosen_orthographic.take() {
-            let mut to = self.view.heading();
-            to.orthographic = orthographic;
-            self.set_view(to);
-        }
+        self.restore_projection();
         if let Some(feature) = mode.feature
             && self.selection.mode().picks_sheets()
         {

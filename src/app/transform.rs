@@ -203,11 +203,11 @@ impl TransformTool {
             (Some(from), Some(to)) => to - from,
             _ => Vec3::ZERO,
         };
-        let mut delta = frame.inverse().rotate(world).to_array();
+        let mut delta = frame.inverse().rotate(world);
         if let Some(c) = self.constraint {
-            for (i, d) in delta.iter_mut().enumerate() {
+            for i in 0..3 {
                 if (i == c.axis) == c.plane {
-                    *d = 0.0;
+                    delta[i] = 0.0;
                 }
             }
         }
@@ -302,7 +302,7 @@ impl TransformTool {
                 let symbol = display.unit.symbol();
                 match self.constraint {
                     Some(c) if !c.plane => {
-                        let d = delta.to_array()[c.axis];
+                        let d = delta[c.axis];
                         write!(out, "{:.decimals$} {symbol}", length(d))
                     }
                     _ => write!(
@@ -319,8 +319,7 @@ impl TransformTool {
             }
             TransformValue::Scale(factors) => {
                 let factor = factors
-                    .to_array()
-                    .into_iter()
+                    .iter()
                     .find(|f| *f != 1.0)
                     .unwrap_or(1.0);
                 write!(out, "×{:.decimals$}", factor)

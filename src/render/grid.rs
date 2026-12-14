@@ -25,6 +25,7 @@ struct GridPush {
     x_color: u32,
     y_color: u32,
     no_axes: [f32; 4],
+    target_per_pixel: f32,
 }
 
 pub struct Grid {
@@ -67,7 +68,7 @@ impl Grid {
         no_axes: Option<[[f64; 2]; 2]>,
     ) {
         let turn = Transform { rotation: frame.rotation, ..Transform::IDENTITY };
-        let view = Mat4::look_at(Vec3::ZERO, camera.forward(), Vec3::Z) * turn.matrix();
+        let view = Mat4::look_at(Vec3::ZERO, camera.forward(), camera.right_up().1) * turn.matrix();
         let Some(eye_from_clip) = (projection * view).inverse() else { return };
         let [x, y, z] = frame.rotation.inverse().rotate(camera.eye() - frame.translation).to_f32();
         let push = GridPush {
@@ -85,8 +86,9 @@ impl Grid {
             y_color: axis_color(frame, Vec3::Y),
             no_axes: match no_axes {
                 Some([lo, hi]) => [lo[0], lo[1], hi[0], hi[1]].map(|c| c as f32),
-                None => [1.0, 1.0, -1.0, -1.0],
+                None => [f32::MAX, f32::MAX, -f32::MAX, -f32::MAX],
             },
+            target_per_pixel: camera.world_per_pixel(area.extent.height, camera.target) as f32,
         };
         cmd.bind_pipeline(vk::PipelineBindPoint::Graphics, self.pipeline);
         // `GridPush` is f32 and u32 data without padding.
@@ -106,7 +108,7 @@ impl Grid {
 fn axis_color(frame: Transform, axis: Vec3) -> u32 {
     let along = frame.rotation.rotate(axis);
     let off_origin = frame.translation - along * frame.translation.dot(along);
-    let world = along.to_array().iter().position(|c| c.abs() > 1.0 - 1e-9);
+    let world = along.iter().position(|c| c.abs() > 1.0 - 1e-9);
     match world {
         Some(i) if off_origin.length() < 1e-9 => gizmo::axis_color(i).as_u32(),
         _ => 0,

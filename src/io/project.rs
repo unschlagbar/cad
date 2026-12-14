@@ -666,7 +666,7 @@ fn get_transform(r: &mut Cursor<&[u8]>) -> Result<Transform, Error> {
     }
     let rotation = Quat { w, x, y, z };
     let scale = get_vec3(r)?;
-    if scale.to_array().iter().any(|&s| s < 0.001) {
+    if scale.iter().any(|s| s < 0.001) {
         return Err(broken("a scale"));
     }
     Ok(Transform { translation, rotation, scale })

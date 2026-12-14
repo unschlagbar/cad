@@ -10,6 +10,7 @@ mod gizmo;
 mod gpu_time;
 mod grid;
 mod memory;
+mod navigator;
 mod planes;
 pub(crate) mod pacing;
 pub(crate) mod pick;
@@ -59,6 +60,8 @@ use gizmo::Gizmo;
 pub use sketch::{EditedSketch, constraint_kind_icon, marks as sketch_marks};
 use sketch::SketchOverlay;
 pub use gizmo::Handle;
+pub use navigator::NavHit;
+use navigator::Navigator;
 use gpu_time::GpuTimer;
 use pick::Picker;
 use present::Presenter;
@@ -113,6 +116,7 @@ pub struct Renderer {
     pick_answer: Option<Option<Hit>>,
     annotations: Annotations,
     gizmo: Gizmo,
+    navigator: Navigator,
     sketches: SketchOverlay,
 }
 
@@ -334,6 +338,7 @@ impl Renderer {
             pick_answer: None,
             annotations: Annotations::new(),
             gizmo: Gizmo::default(),
+            navigator: Navigator::default(),
             sketches: SketchOverlay::default(),
         };
         this.rebuild().expect("the GPU was lost while starting");
@@ -421,6 +426,11 @@ impl Renderer {
 
     pub fn gizmo_hovered(&self) -> Option<Handle> {
         self.gizmo.hovered()
+    }
+
+    /// What of the view widget lies at `cursor`, as the last frame drew it.
+    pub fn navigator_hit(&self, cursor: PhysicalPosition<f64>) -> Option<NavHit> {
+        self.navigator.hit(Vec2::new(cursor.x as f32, cursor.y as f32))
     }
 
     /// The device's name, as the driver gives it.
@@ -522,6 +532,7 @@ impl Renderer {
                         ui.scale_factor,
                     );
                 }
+                self.navigator.draw(&mut overlay, camera, viewport, ui.scale_factor);
                 overlay.finish(&self.base);
             }
             None => self.resources.overlay.clear(),

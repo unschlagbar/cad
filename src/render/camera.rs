@@ -10,8 +10,11 @@ use crate::math::{Mat4, Vec3, ray_plane};
 
 /// Radians of orbit per pixel of mouse movement.
 const ORBIT_PER_PIXEL: f64 = 0.008;
-/// Keeps the view direction off the up axis, where `look_at` has no defined side.
-const MAX_PITCH: f64 = FRAC_PI_2 - 0.01;
+/// Straight down or up: Z stays up as far as it can, and the view's sides come
+/// from the yaw, so they stay defined there.
+const MAX_PITCH: f64 = FRAC_PI_2;
+/// How near a direction must come to Z to count as straight up or down.
+const VERTICAL: f64 = 1.0 - 1e-9;
 /// How much one wheel notch shortens the distance to the target.
 const ZOOM_PER_NOTCH: f64 = 0.85;
 /// Distance to the target, in model units: beyond the near plane, and short
@@ -50,15 +53,16 @@ impl OrbitCamera {
         -Vec3::new(cp * cy, cp * sy, sp)
     }
 
-    /// The view's right and up directions.
-    fn right_up(&self) -> (Vec3, Vec3) {
-        let forward = self.forward();
-        let right = forward.cross(Vec3::Z).normalize();
-        (right, right.cross(forward))
+    /// The view's right and up directions. Right is level, from the yaw
+    /// alone, so it holds when the view looks straight down or up.
+    pub fn right_up(&self) -> (Vec3, Vec3) {
+        let (sy, cy) = self.yaw.sin_cos();
+        let right = Vec3::new(-sy, cy, 0.0);
+        (right, right.cross(self.forward()))
     }
 
     pub fn view(&self) -> Mat4 {
-        Mat4::look_at(self.eye(), self.target, Vec3::Z)
+        Mat4::look_at(self.eye(), self.target, self.right_up().1)
     }
 
     /// Half the height the view shows at the target's depth.
@@ -197,20 +201,18 @@ impl OrbitCamera {
     }
 
     /// Whether the view looks straight at a plane facing along `normal`
-    /// (either way), as straight as the pitch allows: a view from above
-    /// stops `MAX_PITCH` short of vertical.
+    /// (either way).
     pub fn faces(&self, normal: Vec3) -> bool {
-        self.forward().dot(normal).abs() >= MAX_PITCH.sin() - 1e-9
+        self.forward().dot(normal).abs() >= VERTICAL
     }
 
     /// Looks at a plane from its front, along `-normal`, its direction
     /// `right` running to the right; Z stays up, so only a plane facing up
     /// or down turns to `right`, and one facing sideways shows it level.
     pub fn face(&mut self, normal: Vec3, right: Vec3) {
-        self.pitch = normal.z.clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH);
-        self.yaw = match normal.z.abs() >= MAX_PITCH.sin() {
-            true => (-right.x).atan2(right.y),
-            false => normal.y.atan2(normal.x),
+        (self.pitch, self.yaw) = match normal.z.abs() >= VERTICAL {
+            true => (MAX_PITCH.copysign(normal.z), (-right.x).atan2(right.y)),
+            false => (normal.z.asin(), normal.y.atan2(normal.x)),
         };
     }
 
@@ -276,6 +278,32 @@ pub enum ViewPreset {
     /// From -X.
     Left,
     Iso,
+}
+
+impl ViewPreset {
+    /// The view from the end of axis `axis` (0 for X, 1 for Y, 2 for Z) on
+    /// its positive or negative side.
+    pub fn looking_at(axis: usize, positive: bool) -> Self {
+        const SIDES: [[ViewPreset; 2]; 3] = [
+            [ViewPreset::Right, ViewPreset::Left],
+            [ViewPreset::Back, ViewPreset::Front],
+            [ViewPreset::Top, ViewPreset::Bottom],
+        ];
+        SIDES[axis][usize::from(!positive)]
+    }
+
+    /// The view from the other side; the isometric view has none.
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Front => Self::Back,
+            Self::Back => Self::Front,
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+            Self::Iso => Self::Iso,
+        }
+    }
 }
 
 impl Default for OrbitCamera {

@@ -280,6 +280,8 @@ impl App {
             Action::ToggleOrthographic => {
                 self.view.stop();
                 self.view.camera.orthographic = !self.view.camera.orthographic;
+                // A projection chosen now is the one to come back to.
+                self.view.chosen_orthographic = None;
                 self.redraw.mark(RedrawFlags::CAMERA);
             }
             Action::ToggleFullscreen => {

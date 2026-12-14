@@ -62,7 +62,7 @@ pub fn transformed(
                 }
             }
             TransformValue::Scale(factors) => {
-                let factors = Vec3::from(factors.to_array().map(|f| f.max(MIN_SCALE)));
+                let factors = factors.map(|f| f.max(MIN_SCALE));
                 let offset = frame.inverse().rotate(t.translation - pivot);
                 Transform {
                     translation: pivot + frame.rotate(offset.scale_by(factors)),
@@ -81,10 +81,9 @@ pub fn transformed(
 /// is exact while the body's axes line up with the frame's; a body turned
 /// against them would need a shear, which a transform cannot hold.
 fn body_factors(rotation: Quat, frame: Quat, factors: Vec3) -> Vec3 {
-    let factors = factors.to_array();
     let to_frame = frame.inverse() * rotation;
     Vec3::from(to_frame.axes().map(|axis| {
-        let along = axis.to_array().map(f64::abs);
+        let along = axis.map(f64::abs);
         let nearest = (0..3)
             .max_by(|&a, &b| along[a].total_cmp(&along[b]))
             .unwrap();

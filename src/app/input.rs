@@ -28,7 +28,7 @@ use super::{
     view::PIXELS_PER_NOTCH,
 };
 use crate::{
-    render::{Renderer, VIEWPORT_CANVAS},
+    render::{NavHit, Renderer, VIEWPORT_CANVAS},
     ui,
 };
 
@@ -118,16 +118,25 @@ impl App {
     fn viewport_input(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent, used: bool) {
         let on_viewport = self.ui.hovered_canvas() == Some(VIEWPORT_CANVAS);
         match *event {
-            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
                 self.sketch_release();
             }
             _ if !on_viewport => {}
-            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => match button {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } => match button {
                 MouseButton::Left => self.viewport_press(event_loop),
                 MouseButton::Middle => self.start_camera_drag(event_loop),
                 MouseButton::Right => {
                     let panel = ui::panel_shown(&mut self.ui);
-                    let entries = ui::context_menu(&self.doc, &self.selection, &self.view.camera, panel);
+                    let entries =
+                        ui::context_menu(&self.doc, &self.selection, &self.view.camera, panel);
                     self.open_menu(entries);
                 }
                 _ => {}
@@ -140,13 +149,23 @@ impl App {
         }
     }
 
-    /// A left press on the viewport: sketch mode's, a gizmo handle's
-    /// drag, or a click that selects.
+    /// A left press on the viewport: the view widget's, sketch mode's, a
+    /// gizmo handle's drag, or a click that selects.
     fn viewport_press(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(hit) = self.navigator_at(self.cursor) {
+            let click = match hit {
+                NavHit::Ball(preset) => Some(preset),
+                NavHit::Disc => None,
+            };
+            return self.start_navigator_drag(event_loop, click);
+        }
         match self.renderer.as_ref().and_then(Renderer::gizmo_hovered) {
             _ if self.sketching.is_some() => self.sketch_press(self.modifiers.shift_key()),
             Some(handle) => self.start_transform(event_loop, Tool::Move, Some(handle)),
-            None => self.click(Click { toggle: self.modifiers.shift_key(), chain: self.modifiers.alt_key() }),
+            None => self.click(Click {
+                toggle: self.modifiers.shift_key(),
+                chain: self.modifiers.alt_key(),
+            }),
         }
     }
 
@@ -191,7 +210,10 @@ impl App {
         let Some(code) = shortcut_key(key) else {
             return false;
         };
-        let mut chord = Chord { key: code, modifiers: self.modifiers };
+        let mut chord = Chord {
+            key: code,
+            modifiers: self.modifiers,
+        };
         let contexts = match &self.modal {
             Some(modal) => modal.contexts(),
             None if self.sketching.is_some() => &[Context::Sketch, Context::Global],

@@ -8,15 +8,14 @@ use std::f64::consts::TAU;
 use iron_oxide::ui::ValueChange;
 
 use super::{
-    App,
-    redraw::RedrawFlags,
-    extrude::Extrusion,
-    revolve::Revolution,
-    sweep::Sweep,
+    App, extrude::Extrusion, redraw::RedrawFlags, revolve::Revolution, sweep::Sweep,
     waiting::Waiting,
 };
 use crate::{
-    doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Selected, Solid, Source, Space, TransformValue, op_name, transformed},
+    doc::{
+        Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Selected, Solid,
+        Source, Space, TransformValue, op_name, transformed,
+    },
     kernel::Shape,
     math::{Quat, Transform, Vec3},
     ui::{self, Field, FieldPanel, Row},
@@ -36,7 +35,12 @@ pub(super) struct Panels {
 
 impl Panels {
     pub fn new() -> Self {
-        Self { properties: ui::properties(), properties_for: None, adjust: ui::adjust(), last_op: None }
+        Self {
+            properties: ui::properties(),
+            properties_for: None,
+            adjust: ui::adjust(),
+            last_op: None,
+        }
     }
 }
 
@@ -51,7 +55,11 @@ pub enum LastOp {
         value: TransformValue,
     },
     /// A body from the add menu: feature `id`, added at index `at`.
-    Add { at: usize, id: FeatureId, solid: Solid },
+    Add {
+        at: usize,
+        id: FeatureId,
+        solid: Solid,
+    },
     /// A hole in `target`: feature `id`, added at index `at`.
     Hole {
         at: usize,
@@ -174,9 +182,9 @@ impl LastOp {
     pub fn value(&self, field: Field) -> f64 {
         match (self, field) {
             (LastOp::Transform { value, .. }, field) => match (*value, field) {
-                (TransformValue::Move(delta), Field::Move(i)) => delta.to_array()[i],
+                (TransformValue::Move(delta), Field::Move(i)) => delta[i],
                 (TransformValue::Rotate { angle, .. }, Field::Turn) => angle,
-                (TransformValue::Scale(factors), Field::Factor(i)) => factors.to_array()[i],
+                (TransformValue::Scale(factors), Field::Factor(i)) => factors[i],
                 _ => 0.0,
             },
             (LastOp::Add { solid, .. }, field) => solid_value(solid, field),
@@ -235,12 +243,27 @@ impl LastOp {
                 space,
                 value,
             } => transformed(start, *pivot, *value, *space),
-            LastOp::Add { at, id, solid } => {
-                Command::AddFeatures(vec![(*at, Feature { id: *id, kind: FeatureKind::Solid(solid.clone()) })])
-            }
-            LastOp::Hole { at, id, target, hole } => Command::AddFeatures(vec![(
+            LastOp::Add { at, id, solid } => Command::AddFeatures(vec![(
                 *at,
-                Feature { id: *id, kind: FeatureKind::Hole { target: *target, hole: *hole } },
+                Feature {
+                    id: *id,
+                    kind: FeatureKind::Solid(solid.clone()),
+                },
+            )]),
+            LastOp::Hole {
+                at,
+                id,
+                target,
+                hole,
+            } => Command::AddFeatures(vec![(
+                *at,
+                Feature {
+                    id: *id,
+                    kind: FeatureKind::Hole {
+                        target: *target,
+                        hole: *hole,
+                    },
+                },
             )]),
             LastOp::Extrude(values) => values.command(),
             LastOp::Revolve(values) => values.command(),
@@ -283,11 +306,24 @@ fn dimension_rows(solid: &Solid) -> impl Iterator<Item = Row<'static>> {
 pub fn solid_value(solid: &Solid, field: Field) -> f64 {
     let t = &solid.transform;
     match field {
-        Field::Location(i) => t.translation.to_array()[i],
-        Field::Rotation(i) => t.rotation.to_euler().to_array()[i],
-        Field::Scale(i) => t.scale.to_array()[i],
-        Field::Dimension(i) => solid.source.shape().map_or(0.0, |shape| shape.dimensions()[i]),
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle | Field::Regions | Field::Axis => 0.0,
+        Field::Location(i) => t.translation[i],
+        Field::Rotation(i) => t.rotation.to_euler()[i],
+        Field::Scale(i) => t.scale[i],
+        Field::Dimension(i) => solid
+            .source
+            .shape()
+            .map_or(0.0, |shape| shape.dimensions()[i]),
+        Field::Move(_)
+        | Field::Turn
+        | Field::Factor(_)
+        | Field::Diameter
+        | Field::Depth
+        | Field::Distance
+        | Field::Op
+        | Field::Symmetric
+        | Field::Angle
+        | Field::Regions
+        | Field::Axis => 0.0,
     }
 }
 
@@ -304,7 +340,17 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
                 *shape = shape.with_dimension(i, value);
             }
         }
-        Field::Move(_) | Field::Turn | Field::Factor(_) | Field::Diameter | Field::Depth | Field::Distance | Field::Op | Field::Symmetric | Field::Angle | Field::Regions | Field::Axis => {}
+        Field::Move(_)
+        | Field::Turn
+        | Field::Factor(_)
+        | Field::Diameter
+        | Field::Depth
+        | Field::Distance
+        | Field::Op
+        | Field::Symmetric
+        | Field::Angle
+        | Field::Regions
+        | Field::Axis => {}
     }
     solid
 }
@@ -313,15 +359,17 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
 /// edited `edited`: its feature's shape, or its placement.
 pub fn solid_command(id: FeatureId, solid: &Solid, edited: &Solid) -> Command {
     match edited.source != solid.source {
-        true => Command::SetFeatures(vec![Feature { id, kind: FeatureKind::Solid(edited.clone()) }]),
+        true => Command::SetFeatures(vec![Feature {
+            id,
+            kind: FeatureKind::Solid(edited.clone()),
+        }]),
         false => Command::SetTransforms(vec![(id, edited.transform)]),
     }
 }
 
-fn set(v: Vec3, i: usize, value: f64) -> Vec3 {
-    let mut a = v.to_array();
-    a[i] = value;
-    a.into()
+fn set(mut v: Vec3, i: usize, value: f64) -> Vec3 {
+    v[i] = value;
+    v
 }
 
 impl App {
@@ -332,8 +380,12 @@ impl App {
             self.stop_waiting();
         }
         if let Some(op) = &op {
-            self.panels.adjust.build(&mut self.ui, op.title(), &op.rows(), &self.display);
-            self.panels.adjust.show_values(&mut self.ui, &self.display, |field| op.value(field));
+            self.panels
+                .adjust
+                .build(&mut self.ui, op.title(), &op.rows(), &self.display);
+            self.panels
+                .adjust
+                .show_values(&mut self.ui, &self.display, |field| op.value(field));
         }
         ui::show_adjust(&mut self.ui, op.is_some());
         self.panels.last_op = op;
@@ -352,7 +404,9 @@ impl App {
     /// picking lit: a region by its place among its sketch's, the axis by
     /// its entity.
     pub(super) fn show_picks(&mut self) {
-        let Some(op) = &self.panels.last_op else { return };
+        let Some(op) = &self.panels.last_op else {
+            return;
+        };
         let Some(sweep) = op.sweep() else { return };
         let picking = self.waiting.as_ref().and_then(Waiting::field);
         let all = self.doc.regions(sweep.sketch);
@@ -363,17 +417,38 @@ impl App {
             })
             .collect();
         let panel = &mut self.panels.adjust;
-        panel.show_pick(&mut self.ui, Field::Regions, &regions, regions.len() > 1, picking == Some(Field::Regions));
+        panel.show_pick(
+            &mut self.ui,
+            Field::Regions,
+            &regions,
+            regions.len() > 1,
+            picking == Some(Field::Regions),
+        );
         if let LastOp::Revolve(values) = op {
-            let reference = self.doc.sketch(sweep.sketch).is_some_and(|s| s.is_reference(values.axis));
-            let axis = format!("{} {}", if reference { "Edge" } else { "Line" }, values.axis.0);
-            panel.show_pick(&mut self.ui, Field::Axis, &[axis], false, picking == Some(Field::Axis));
+            let reference = self
+                .doc
+                .sketch(sweep.sketch)
+                .is_some_and(|s| s.is_reference(values.axis));
+            let axis = format!(
+                "{} {}",
+                if reference { "Edge" } else { "Line" },
+                values.axis.0
+            );
+            panel.show_pick(
+                &mut self.ui,
+                Field::Axis,
+                &[axis],
+                false,
+                picking == Some(Field::Axis),
+            );
         }
     }
 
     /// The × of item `i` of a selection field: takes the region out.
     pub(super) fn remove_pick_item(&mut self, field: Field, i: usize) {
-        let Some(mut op) = self.panels.last_op.clone() else { return };
+        let Some(mut op) = self.panels.last_op.clone() else {
+            return;
+        };
         let Some(sweep) = op.sweep_mut() else { return };
         if field != Field::Regions || i >= sweep.regions.len() || sweep.regions.len() == 1 {
             return;
@@ -388,7 +463,9 @@ impl App {
 
     /// Shows new values of the operation the panel was built for.
     pub(super) fn show_last_op(&mut self, op: LastOp) {
-        self.panels.adjust.show_values(&mut self.ui, &self.display, |field| op.value(field));
+        self.panels
+            .adjust
+            .show_values(&mut self.ui, &self.display, |field| op.value(field));
         self.panels.last_op = Some(op);
     }
 
@@ -417,7 +494,9 @@ impl App {
         };
         let changed = match change {
             ValueChange::Begin(_) => return,
-            ValueChange::Preview(shown) | ValueChange::Commit(shown) => op.with(field, field.model(shown, &self.display)),
+            ValueChange::Preview(shown) | ValueChange::Commit(shown) => {
+                op.with(field, field.model(shown, &self.display))
+            }
             ValueChange::Cancel(_) => Ok(op.clone()),
         };
         let changed = match changed {
@@ -438,7 +517,9 @@ impl App {
 
     /// An edit in the active solid's properties: previews, then one undo step.
     fn edit_property(&mut self, field: Field, change: ValueChange) {
-        let active = self.active_solid().and_then(|id| Some((self.doc.placement(id)?.0, self.doc.solid(id)?.clone())));
+        let active = self
+            .active_solid()
+            .and_then(|id| Some((self.doc.placement(id)?.0, self.doc.solid(id)?.clone())));
         let Some((id, solid)) = active else {
             return;
         };
@@ -468,9 +549,14 @@ impl App {
     /// Shows the active solid's properties, rebuilt when the solid or its
     /// kind of shape changed; for a boolean as a whole, its name.
     pub(super) fn show_properties(&mut self) {
-        let solid = self.active_solid().and_then(|id| Some((id, self.doc.solid(id)?.clone())));
+        let solid = self
+            .active_solid()
+            .and_then(|id| Some((id, self.doc.solid(id)?.clone())));
         let boolean = match self.active_body().and_then(|id| self.doc.body(id)) {
-            Some(Body { id, recipe: Recipe::Boolean { op, .. } }) if solid.is_none() => Some((*id, *op)),
+            Some(Body {
+                id,
+                recipe: Recipe::Boolean { op, .. },
+            }) if solid.is_none() => Some((*id, *op)),
             _ => None,
         };
         let built_for = match (&solid, boolean) {
@@ -482,13 +568,20 @@ impl App {
         if self.panels.properties_for != Some(built_for) {
             self.panels.properties_for = Some(built_for);
             match (&solid, boolean) {
-                (Some((_, solid)), _) => panel.build(&mut self.ui, solid.source.name(), &solid_rows(solid), &self.display),
+                (Some((_, solid)), _) => panel.build(
+                    &mut self.ui,
+                    solid.source.name(),
+                    &solid_rows(solid),
+                    &self.display,
+                ),
                 (None, Some((_, op))) => panel.note(&mut self.ui, op_name(op)),
                 (None, None) => panel.note(&mut self.ui, "Nothing selected"),
             }
         }
         if let Some((_, solid)) = solid {
-            panel.show_values(&mut self.ui, &self.display, |field| solid_value(&solid, field));
+            panel.show_values(&mut self.ui, &self.display, |field| {
+                solid_value(&solid, field)
+            });
         }
     }
 }

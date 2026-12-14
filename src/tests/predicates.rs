@@ -255,7 +255,7 @@ fn compare_on_matches_rounded_positions() {
         let (_, _, a) = random_lpi(&mut random);
         let b = explicit(random.point(100.0));
         for axis in 0..3 {
-            let (x, y) = (a.to_vec3().to_array()[axis], b.to_vec3().to_array()[axis]);
+            let (x, y) = (a.to_vec3()[axis], b.to_vec3()[axis]);
             if (x - y).abs() > 1e-6 * (1.0 + x.abs()) {
                 assert_eq!(compare_on(axis, &a, &b), x.total_cmp(&y));
                 assert_eq!(compare_on(axis, &b, &a), y.total_cmp(&x));

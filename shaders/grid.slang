@@ -18,20 +18,32 @@ struct Push
     // The axes' colours; alpha 0 draws no axis.
     uint xColor;
     uint yColor;
-    // Where no axis is drawn: lower and upper corner (an empty box: lower
-    // past upper), grown by AXIS_GAP line widths.
+    // Where no axis is drawn: lower and upper corner, grown by AXIS_GAP line
+    // widths (an empty box: lower past upper by more than any growth).
     float4 noAxes;
+    // Millimetres per pixel at the camera's target: the spacing is chosen
+    // there, once for the whole grid.
+    float targetPerPixel;
 };
 
 [[vk::push_constant]]
 ConstantBuffer<Push> push;
 
-// The smallest cell a level of lines is drawn at, in pixels; ten times it,
-// it is drawn in full.
+// The smallest cell the finest level of lines has at the target, in pixels;
+// ten times it, that level is drawn in full.
 static const float MIN_CELL = 8.0;
+// Where cells shrink below this many pixels (far away, or seen flat), every
+// level fades out together.
+static const float DENSE_CELL = 6.0;
 static const float3 LINE = float3(0.62, 0.61, 0.59);
 static const float LINE_ALPHA = 0.32;
-static const float AXIS_ALPHA = 0.9;
+// The lines of every tenth cell.
+static const float BOLD_ALPHA = 0.55;
+// An axis's colour as Blender's grid makes it from the theme's: 85 % the
+// axis's, 15 % the grid's (0x545454, half opaque), 20 levels darker.
+static const float4 AXIS_TONE = float4(float3(0x54 / 255.0), 0.5);
+static const float AXIS_MIX = 0.85;
+static const float AXIS_SHADE = -20.0 / 255.0;
 static const float AXIS_GAP = 12.0;
 // How much nearer than the plane the grid's depth is, relative, so it wins
 // over a face in the same plane.
@@ -62,6 +74,12 @@ float4 unpack(uint c)
     return float4((c >> uint4(0, 8, 16, 24)) & 0xff) / 255.0;
 }
 
+float4 axisColor(uint packed)
+{
+    float4 c = lerp(AXIS_TONE, unpack(packed), AXIS_MIX);
+    return float4(saturate(c.rgb + AXIS_SHADE), c.a);
+}
+
 // How much of the pixel the lines every `spacing` cover, from the plane
 // point `p` and its millimetres per pixel `perPixel` on each axis.
 float lines(float2 p, float2 perPixel, float spacing)
@@ -88,21 +106,44 @@ FSOutput fsmain(VSOutput input)
 
     float2 perPixel = max(fwidth(p), 1e-12);
     float unit = push.eye.w;
-    float lod = log10(MIN_CELL * max(perPixel.x, perPixel.y) / unit);
+    // Three levels: the finest fades in as the view zooms in, the next turns
+    // bold meanwhile, and the coarsest is bold; so a zoom past a decade is
+    // seamless.
+    float lod = log10(MIN_CELL * push.targetPerPixel / unit);
     float level = ceil(lod);
+    float t = level - lod;
     float minor = unit * pow(10.0, level);
-    float grid = max(lines(p, perPixel, minor) * (level - lod), lines(p, perPixel, minor * 10.0));
+    float grid = max(max(
+        lines(p, perPixel, minor) * LINE_ALPHA * t,
+        lines(p, perPixel, minor * 10.0) * lerp(LINE_ALPHA, BOLD_ALPHA, t)),
+        lines(p, perPixel, minor * 100.0) * BOLD_ALPHA);
+    // The cell of the level that shows, between the finest and the next.
+    float cell = minor * pow(10.0, 1.0 - t) / max(perPixel.x, perPixel.y);
+    grid *= smoothstep(DENSE_CELL * 0.5, DENSE_CELL * 2.0, cell);
 
-    float fade = 1.0 - smoothstep(push.fade * 0.25, push.fade, length(fromEye));
-    float4 color = float4(LINE, grid * LINE_ALPHA * fade);
+    // Fades toward the horizon by the angle the ray meets the plane at, as
+    // the cells shrink to lines there, and out with the distance.
+    float3 ray = normalize(perDepth.xyz * far.w - far.xyz * perDepth.w);
+    float grazing = 1.0 - abs(ray.z);
+    float fade = (1.0 - grazing * grazing * grazing)
+        * (1.0 - smoothstep(push.fade * 0.05, push.fade, length(fromEye)));
+    // The axes fade a little after the lines.
+    float axisFade = fade * smoothstep(DENSE_CELL * 0.25, DENSE_CELL, cell);
+    float4 color = float4(LINE, grid * fade);
     float2 axis = saturate(push.halfWidth + 0.5 - abs(p.yx) / perPixel.yx);
     float2 gap = AXIS_GAP * 2.0 * push.halfWidth * perPixel;
     if (all(p >= push.noAxes.xy - gap) && all(p <= push.noAxes.zw + gap))
         axis = 0.0;
     float4 x = unpack(push.xColor);
     float4 y = unpack(push.yColor);
-    color = lerp(color, float4(x.rgb, AXIS_ALPHA * fade), axis.x * x.a);
-    color = lerp(color, float4(y.rgb, AXIS_ALPHA * fade), axis.y * y.a);
+    // Blender blends in linear light, which keeps a thin line's partly
+    // covered pixels near its colour; the target blends in sRGB, so the
+    // coverage is raised to match.
+    axis = pow(axis, 1.0 / 2.2);
+    float4 xAxis = axisColor(push.xColor);
+    float4 yAxis = axisColor(push.yColor);
+    color = lerp(color, float4(xAxis.rgb, xAxis.a * axisFade), axis.x * x.a);
+    color = lerp(color, float4(yAxis.rgb, yAxis.a * axisFade), axis.y * y.a);
 
     // Behind the near plane, or beyond infinity: above the horizon. Tested
     // last, so the derivatives above see every pixel of a quad.

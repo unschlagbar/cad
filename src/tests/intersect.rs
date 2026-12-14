@@ -28,7 +28,7 @@ fn on_triangle(t: &[Vec3; 3], p: &Point) -> bool {
     if orient3d_points([&corners[0], &corners[1], &corners[2], p]) != Sign::Zero {
         return false;
     }
-    let normal = (t[1] - t[0]).cross(t[2] - t[0]).to_array();
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
     let axis = (0..3).max_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs())).unwrap();
     let front = orient2d_points(axis, [&corners[0], &corners[1], &corners[2]]);
     (0..3).all(|e| orient2d_points(axis, [&corners[e], &corners[(e + 1) % 3], p]) * front != Sign::Negative)
@@ -168,7 +168,7 @@ fn coplanar_touching_is_a_segment_or_a_point() {
 
 /// Every turn of the polygon is counter-clockwise seen from `a`'s front.
 fn assert_convex_like(a: &[Vec3; 3], b: &[Vec3; 3], polygon: &[Feature]) {
-    let normal = (a[1] - a[0]).cross(a[2] - a[0]).to_array();
+    let normal = (a[1] - a[0]).cross(a[2] - a[0]);
     let axis = (0..3).max_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs())).unwrap();
     let front = Sign::of(normal[axis]);
     let p: Vec<Point> = polygon.iter().map(|f| f.point([a, b])).collect();

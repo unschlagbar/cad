@@ -110,7 +110,7 @@ fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Sign {
 /// Callers that test the same points many times keep their boxes.
 pub fn orient2d_approx(drop: usize, boxes: [(Vec3, f64); 3]) -> Option<Sign> {
     let axes = [(drop + 1) % 3, (drop + 2) % 3];
-    let [(a, ra), (b, rb), (c, rc)] = boxes.map(|(p, r)| (axes.map(|k| p.to_array()[k]), r));
+    let [(a, ra), (b, rb), (c, rc)] = boxes.map(|(p, r)| (axes.map(|k| p[k]), r));
     let u = [b[0] - a[0], b[1] - a[1]];
     let v = [c[0] - a[0], c[1] - a[1]];
     let (left, right) = (u[0] * v[1], u[1] * v[0]);
@@ -214,7 +214,7 @@ impl Point {
             return (p, 1e-12 * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs())));
         }
         let (wl, wh) = w.bounds();
-        let mut center = [0.0; 3];
+        let mut center = Vec3::ZERO;
         let mut radius: f64 = 0.0;
         for k in 0..3 {
             let (xl, xh) = x[k].bounds();
@@ -222,12 +222,12 @@ impl Point {
             let lo = quotients.into_iter().fold(f64::INFINITY, f64::min).next_down();
             let hi = quotients.into_iter().fold(f64::NEG_INFINITY, f64::max).next_up();
             let mid = (lo + hi) / 2.0;
-            let c = origin.to_array()[k] + mid;
+            let c = origin[k] + mid;
             center[k] = c;
             // Half the width, and the roundings of the centre.
             radius = radius.max((hi - lo) / 2.0 + 4.0 * EPS * (c.abs() + mid.abs() + (hi - lo)));
         }
-        (Vec3::from(center), radius)
+        (center, radius)
     }
 
     fn explicit(&self) -> Option<Vec3> {
@@ -335,7 +335,7 @@ pub fn orient3d_points(points: [&Point; 4]) -> Sign {
 pub fn orient2d_points(drop: usize, points: [&Point; 3]) -> Sign {
     let axes = [(drop + 1) % 3, (drop + 2) % 3];
     if let [Some(a), Some(b), Some(c)] = points.map(Point::explicit) {
-        let [a, b, c] = [a, b, c].map(|p| axes.map(|k| p.to_array()[k]));
+        let [a, b, c] = [a, b, c].map(|p| axes.map(|k| p[k]));
         return orient2d(a, b, c);
     }
     if collinear_by_construction(&points) || on_two_planes_by_construction(&points) {
@@ -366,7 +366,7 @@ pub fn orient2d_points(drop: usize, points: [&Point; 3]) -> Sign {
 /// Orders two points by their coordinate along `axis`.
 pub fn compare_on(axis: usize, a: &Point, b: &Point) -> Ordering {
     if let (Some(a), Some(b)) = (a.explicit(), b.explicit()) {
-        return a.to_array()[axis].total_cmp(&b.to_array()[axis]);
+        return a[axis].total_cmp(&b[axis]);
     }
     let origin = b.explicit().unwrap_or_else(|| a.anchor());
     let sign = filtered(difference::<Interval>(axis, a, b, origin), || {

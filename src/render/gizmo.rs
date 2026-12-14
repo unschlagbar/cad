@@ -1,4 +1,4 @@
-//! The axis gizmo: three axis handles and a centre handle at a point in the
+﻿//! The axis gizmo: three axis handles and a centre handle at a point in the
 //! model (the selection's pivot), the same size on screen at every zoom,
 //! highlighted under the cursor. Drawn through the UI's overlay, on top of
 //! the model.
@@ -34,17 +34,17 @@ const AXES: [(Handle, Vec3, RGBA); 3] = [
     (
         Handle::X,
         Vec3::new(1.0, 0.0, 0.0),
-        RGBA::rgb(0xe0, 0x45, 0x3f),
+        RGBA::rgb(0xff, 0x33, 0x52),
     ),
     (
         Handle::Y,
         Vec3::new(0.0, 1.0, 0.0),
-        RGBA::rgb(0x6a, 0xc4, 0x8c),
+        RGBA::rgb(0x8b, 0xdc, 0x00),
     ),
     (
         Handle::Z,
         Vec3::new(0.0, 0.0, 1.0),
-        RGBA::rgb(0x3f, 0xb0, 0xf7),
+        RGBA::rgb(0x28, 0x90, 0xff),
     ),
 ];
 const CENTER: RGBA = RGBA::rgb(0xee, 0xea, 0xe5);

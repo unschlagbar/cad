@@ -41,8 +41,14 @@ pub fn extrude(region: &Region, from: f64, to: f64, tolerance: f64) -> Swept {
     assert!(from < to, "an extrude needs a length");
     let profile = region.tessellate(tolerance);
     let mut faces = Faces::new(&[
-        Surface::Plane { origin: Vec3::new(0.0, 0.0, from), normal: -Vec3::Z },
-        Surface::Plane { origin: Vec3::new(0.0, 0.0, to), normal: Vec3::Z },
+        Surface::Plane {
+            origin: Vec3::new(0.0, 0.0, from),
+            normal: -Vec3::Z,
+        },
+        Surface::Plane {
+            origin: Vec3::new(0.0, 0.0, to),
+            normal: Vec3::Z,
+        },
     ]);
     let n = profile.points.len() as u32;
     let points: Vec<Vec3> = (profile.points.iter().map(|p| Vec3::new(p[0], p[1], from)))
@@ -53,20 +59,38 @@ pub fn extrude(region: &Region, from: f64, to: f64, tolerance: f64) -> Swept {
         let face = faces.side(piece, || match piece.shape {
             PieceShape::Line => {
                 let at = Vec3::new(piece.from[0], piece.from[1], 0.0);
-                Face::new(Surface::Plane { origin: at, normal: lift(right_of(piece)) })
+                Face::new(Surface::Plane {
+                    origin: at,
+                    normal: lift(right_of(piece)),
+                })
             }
             PieceShape::Arc { center, sweep, .. } => Face {
-                surface: Surface::Cylinder { origin: lift(center), normals: Surface::UNPLACED },
+                surface: Surface::Cylinder {
+                    origin: lift(center),
+                    normals: Surface::UNPLACED,
+                },
                 reversed: sweep < 0.0,
             },
         });
         // The region lies left of each loop, so a side faces right of it.
-        triangles.push(Triangle { points: [p, q, q + n], face });
-        triangles.push(Triangle { points: [p, q + n, p + n], face });
+        triangles.push(Triangle {
+            points: [p, q, q + n],
+            face,
+        });
+        triangles.push(Triangle {
+            points: [p, q + n, p + n],
+            face,
+        });
     }
     for [a, b, c] in fill(&profile.points, &profile.rings()) {
-        triangles.push(Triangle { points: [a, c, b], face: 0 });
-        triangles.push(Triangle { points: [a + n, b + n, c + n], face: 1 });
+        triangles.push(Triangle {
+            points: [a, c, b],
+            face: 0,
+        });
+        triangles.push(Triangle {
+            points: [a + n, b + n, c + n],
+            face: 1,
+        });
     }
     faces.finish(points, triangles)
 }
@@ -78,15 +102,33 @@ pub fn extrude(region: &Region, from: f64, to: f64, tolerance: f64) -> Swept {
 /// along it, a `Cone` from any other line, a `Sphere` from an arc centred on
 /// the axis, a `Torus` from any other. The region may touch the axis, not
 /// cross it.
-pub fn revolve(region: &Region, axis: ([f64; 2], [f64; 2]), angle: f64, tolerance: f64) -> Result<Swept, RevolveError> {
-    assert!(angle > 0.0 && angle <= TAU, "a revolve turns by up to a full turn");
+pub fn revolve(
+    region: &Region,
+    axis: ([f64; 2], [f64; 2]),
+    angle: f64,
+    tolerance: f64,
+) -> Result<Swept, RevolveError> {
+    assert!(
+        angle > 0.0 && angle <= TAU,
+        "a revolve turns by up to a full turn"
+    );
     // Half the tolerance each to the profile's chords and the turn's.
     let profile = region.tessellate(tolerance / 2.0);
     let (a, u) = (axis.0, normalize(axis.1));
-    let extent = profile.points.iter().fold(1.0, |m: f64, p| m.max(p[0].abs()).max(p[1].abs()));
+    let extent = profile
+        .points
+        .iter()
+        .fold(1.0, |m: f64, p| m.max(p[0].abs()).max(p[1].abs()));
     let eps = 1e-9 * extent;
-    let sides: Vec<f64> = profile.points.iter().map(|&p| cross(u, sub(p, a))).collect();
-    let side = match (sides.iter().any(|&s| s > eps), sides.iter().any(|&s| s < -eps)) {
+    let sides: Vec<f64> = profile
+        .points
+        .iter()
+        .map(|&p| cross(u, sub(p, a)))
+        .collect();
+    let side = match (
+        sides.iter().any(|&s| s > eps),
+        sides.iter().any(|&s| s < -eps),
+    ) {
         (true, true) => return Err(RevolveError::CrossesAxis),
         (false, true) => -1.0,
         _ => 1.0,
@@ -112,7 +154,11 @@ pub fn revolve(region: &Region, axis: ([f64; 2], [f64; 2]), angle: f64, toleranc
     let step = TAU / f64::from(n);
     let full = angle == TAU;
     let mut angles = vec![0.0];
-    angles.extend((1..n).map(|k| TAU * f64::from(k) / f64::from(n)).take_while(|&t| t < angle - step * 1e-3));
+    angles.extend(
+        (1..n)
+            .map(|k| TAU * f64::from(k) / f64::from(n))
+            .take_while(|&t| t < angle - step * 1e-3),
+    );
     if !full {
         angles.push(angle);
     }
@@ -137,12 +183,18 @@ pub fn revolve(region: &Region, axis: ([f64; 2], [f64; 2]), angle: f64, toleranc
         })
         .collect();
 
-    let caps: &[Surface] = match full {
-        true => &[],
-        false => &[
-            Surface::Plane { origin, normal: -w },
-            Surface::Plane { origin, normal: (w * angle.cos() - radial * angle.sin()) },
-        ],
+    let caps: &[Surface] = {
+        let (angle_sin, angle_cos) = angle.sin_cos();
+        match full {
+            true => &[],
+            false => &[
+                Surface::Plane { origin, normal: -w },
+                Surface::Plane {
+                    origin,
+                    normal: (w * angle_cos - radial * angle_sin),
+                },
+            ],
+        }
     };
     let mut faces = Faces::new(caps);
     let mut triangles = Vec::new();
@@ -166,22 +218,40 @@ pub fn revolve(region: &Region, axis: ([f64; 2], [f64; 2]), angle: f64, toleranc
         let face = faces.side(piece, || {
             let right = lift(right_of(piece));
             let surface = match piece.shape {
-                PieceShape::Line if (rq - rp).abs() <= 1e-9 * (aq - ap).abs() => Surface::Cylinder { origin, normals },
+                PieceShape::Line if (rq - rp).abs() <= 1e-9 * (aq - ap).abs() => {
+                    Surface::Cylinder { origin, normals }
+                }
                 PieceShape::Line if (aq - ap).abs() <= 1e-9 * (rq - rp).abs() => {
-                    return Face::new(Surface::Plane { origin: lift(piece.from), normal: right });
+                    return Face::new(Surface::Plane {
+                        origin: lift(piece.from),
+                        normal: right,
+                    });
                 }
                 PieceShape::Line => {
                     let slope = (rq - rp) / (aq - ap);
-                    Surface::Cone { apex: origin + along_axis * (ap - rp / slope), normals, slope: slope.abs() }
+                    Surface::Cone {
+                        apex: origin + along_axis * (ap - rp / slope),
+                        normals,
+                        slope: slope.abs(),
+                    }
                 }
                 // A centre across the axis gives a negative `major`: the
                 // tube's centre nearest a point lies across the axis from it.
                 PieceShape::Arc { center, .. } => match place(center) {
-                    (along, 0.0) => Surface::Sphere { center: origin + along_axis * along, normals },
-                    (along, major) => Surface::Torus { center: origin + along_axis * along, normals, major },
+                    (along, 0.0) => Surface::Sphere {
+                        center: origin + along_axis * along,
+                        normals,
+                    },
+                    (along, major) => Surface::Torus {
+                        center: origin + along_axis * along,
+                        normals,
+                        major,
+                    },
                 },
             };
-            let reversed = surface.normal_at(lift(middle(piece))).is_some_and(|n| n.dot(right) < 0.0);
+            let reversed = surface
+                .normal_at(lift(middle(piece)))
+                .is_some_and(|n| n.dot(right) < 0.0);
             Face { surface, reversed }
         });
         let (ip, iq) = (&index[p as usize], &index[q as usize]);
@@ -220,15 +290,21 @@ impl Faces {
     }
 
     fn side(&mut self, piece: &Piece, face: impl FnOnce() -> Face) -> u32 {
-        *self.sides.entry((piece.tag, piece.forward)).or_insert_with(|| {
-            self.faces.push(face());
-            self.origins.push(Origin::Side(piece.tag));
-            self.faces.len() as u32 - 1
-        })
+        *self
+            .sides
+            .entry((piece.tag, piece.forward))
+            .or_insert_with(|| {
+                self.faces.push(face());
+                self.origins.push(Origin::Side(piece.tag));
+                self.faces.len() as u32 - 1
+            })
     }
 
     fn finish(self, points: Vec<Vec3>, triangles: Vec<Triangle>) -> Swept {
-        Swept { mesh: Mesh::new(points, triangles, self.faces), origins: self.origins }
+        Swept {
+            mesh: Mesh::new(points, triangles, self.faces),
+            origins: self.origins,
+        }
     }
 }
 
@@ -246,8 +322,16 @@ fn right_of(piece: &Piece) -> [f64; 2] {
 
 fn middle(piece: &Piece) -> [f64; 2] {
     match piece.shape {
-        PieceShape::Line => [(piece.from[0] + piece.to[0]) / 2.0, (piece.from[1] + piece.to[1]) / 2.0],
-        PieceShape::Arc { center, radius, start, sweep } => {
+        PieceShape::Line => [
+            (piece.from[0] + piece.to[0]) / 2.0,
+            (piece.from[1] + piece.to[1]) / 2.0,
+        ],
+        PieceShape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => {
             let (sin, cos) = (start + sweep / 2.0).sin_cos();
             [center[0] + radius * cos, center[1] + radius * sin]
         }

@@ -33,8 +33,10 @@ pub(super) struct Hover {
 impl App {
     /// Hover tests the viewport at `cursor`, `None` when it is not over it:
     /// the gizmo first, then the model under it, whose answer comes later
-    /// (`apply_pick`). Sketch mode hovers its own items.
+    /// (`apply_pick`). Sketch mode hovers its own items. The view widget
+    /// takes the pointer from all of them.
     pub(super) fn hover_viewport(&mut self, cursor: Option<PhysicalPosition<f64>>) {
+        let cursor = cursor.filter(|&c| self.navigator_at(c).is_none());
         if self.sketching.is_some() {
             return self.sketch_hover(cursor);
         }

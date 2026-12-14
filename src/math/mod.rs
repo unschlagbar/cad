@@ -9,7 +9,7 @@ pub mod interval;
 pub mod linear;
 pub mod predicates;
 
-use std::ops::{Add, Mul, Neg, Sub};
+use std::ops::{Add, Index, IndexMut, Mul, Neg, Sub};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {
@@ -63,6 +63,16 @@ impl Vec3 {
         [self.x, self.y, self.z]
     }
 
+    /// The components in order X, Y, Z.
+    pub fn iter(self) -> impl Iterator<Item = f64> {
+        [self.x, self.y, self.z].into_iter()
+    }
+
+    /// `f` applied to each component.
+    pub fn map(self, f: impl Fn(f64) -> f64) -> Self {
+        Self::new(f(self.x), f(self.y), f(self.z))
+    }
+
     pub fn to_f32(self) -> [f32; 3] {
         [self.x as f32, self.y as f32, self.z as f32]
     }
@@ -71,6 +81,30 @@ impl Vec3 {
 impl From<[f64; 3]> for Vec3 {
     fn from([x, y, z]: [f64; 3]) -> Self {
         Self::new(x, y, z)
+    }
+}
+
+/// Component `i`: 0 for X, 1 for Y, 2 for Z.
+impl Index<usize> for Vec3 {
+    type Output = f64;
+    fn index(&self, i: usize) -> &f64 {
+        match i {
+            0 => &self.x,
+            1 => &self.y,
+            2 => &self.z,
+            _ => panic!("Vec3 index {i} out of range"),
+        }
+    }
+}
+
+impl IndexMut<usize> for Vec3 {
+    fn index_mut(&mut self, i: usize) -> &mut f64 {
+        match i {
+            0 => &mut self.x,
+            1 => &mut self.y,
+            2 => &mut self.z,
+            _ => panic!("Vec3 index {i} out of range"),
+        }
     }
 }
 
