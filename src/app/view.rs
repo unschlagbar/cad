@@ -27,11 +27,14 @@ pub(super) struct View {
     pub camera: OrbitCamera,
     /// From, to, and when it started.
     animation: Option<(OrbitCamera, OrbitCamera, Instant)>,
+    /// The projection chosen outside sketch mode, while a sketch shows its
+    /// plane in orthographic.
+    pub chosen_orthographic: Option<bool>,
 }
 
 impl View {
     pub fn new(camera: OrbitCamera) -> Self {
-        Self { camera, animation: None }
+        Self { camera, animation: None, chosen_orthographic: None }
     }
 
     /// Where the view is headed: the end of a running animation, else the camera.

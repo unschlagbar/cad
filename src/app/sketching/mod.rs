@@ -22,7 +22,7 @@ use crate::{
     doc::{FeatureKind, OriginPlane, Selected, SketchFeature, SketchPlane},
     kernel::Element,
     math::{Vec3, ray_plane},
-    render::{Renderer, ViewPreset, sketch_marks},
+    render::{Renderer, sketch_marks},
     sketch::{Constraint, ConstraintId, ConstraintKind, Item, Refused, Sketch},
     ui,
 };
@@ -74,22 +74,30 @@ impl App {
         self.refresh_sketch_snaps();
         self.selection.clear();
         self.clear_hover();
-        // Straight at the plane, around the point of it nearest the view centre.
+        // Straight at the plane, around the point of it nearest the view
+        // centre, without perspective.
         let normal = frame.rotation.rotate(Vec3::Z);
         let mut to = self.view.heading();
         to.face(normal, frame.rotation.rotate(Vec3::X));
         to.target = to.target - normal * (to.target - frame.translation).dot(normal);
+        self.view.chosen_orthographic = Some(to.orthographic);
+        to.orthographic = true;
         self.set_view(to);
         self.redraw.mark(RedrawFlags::SELECTION | RedrawFlags::OVERLAY);
         self.refresh_hover();
     }
 
-    /// Leaves sketch mode and turns the view to isometric; the regions
-    /// selected in it stay selected, for the tools that take them.
+    /// Leaves sketch mode and restores the projection chosen before it;
+    /// the regions selected in it stay selected, for the tools that take
+    /// them.
     pub(super) fn leave_sketch(&mut self) {
         self.cancel_sketch_drag();
         let Some(mode) = self.sketching.take() else { return };
-        self.look(ViewPreset::Iso);
+        if let Some(orthographic) = self.view.chosen_orthographic.take() {
+            let mut to = self.view.heading();
+            to.orthographic = orthographic;
+            self.set_view(to);
+        }
         if let Some(feature) = mode.feature
             && self.selection.mode().picks_sheets()
         {
