@@ -12,7 +12,7 @@ mod source;
 mod transform;
 
 pub use derived::Derived;
-pub use evaluate::FeatureError;
+pub use evaluate::{FeatureError, SketchRegion};
 pub use feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, Revolve, SketchFeature, SketchPlane, origin_planes};
 pub use hole::Hole;
 pub use reference::ModelRef;
@@ -28,7 +28,7 @@ use evaluate::{Cache, Evaluation};
 pub use crate::kernel::boolean::Op;
 use crate::kernel::import::Report;
 use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
-use crate::math::{Transform, Vec3, bounding_sphere};
+use crate::math::{self, Transform, Vec3, bounding_sphere};
 use crate::sketch::{Reference, Sketch};
 
 /// Names a body: a top body, or one a boolean used up, by the feature that
@@ -239,6 +239,39 @@ impl Document {
             FeatureKind::Sketch(feature) => Some(self.evaluation.sketches.get(&id).unwrap_or(&feature.sketch)),
             _ => None,
         }
+    }
+
+    /// A sketch's closed regions as evaluated; none for a feature that is
+    /// no sketch or was not evaluated.
+    pub fn regions(&self, id: FeatureId) -> &[SketchRegion] {
+        let Some(regions) = self.evaluation.regions.get(&id) else { return &[] };
+        regions.get_or_init(|| {
+            let Some(sketch) = self.sketch(id) else { return Vec::new() };
+            (sketch.profiles().iter())
+                .map(|region| SketchRegion { name: region.name(), filled: region.filled(self.tolerance) })
+                .collect()
+        })
+    }
+
+    /// The nearest sketch region the ray from `origin` along `along` passes
+    /// through, with how far along it (in lengths of `along`).
+    pub fn region_at(&self, origin: Vec3, along: Vec3) -> Option<(f64, Selected)> {
+        let mut nearest: Option<(f64, Selected)> = None;
+        for feature in self.features.iter().filter(|f| self.evaluation.regions.contains_key(&f.id)) {
+            let Some(frame) = self.frame(feature.id) else { continue };
+            let Some(world) = math::ray_plane(origin, along, frame.translation, frame.rotation.rotate(Vec3::Z)) else {
+                continue;
+            };
+            let distance = (world - origin).dot(along) / along.dot(along);
+            if distance < 0.0 || nearest.as_ref().is_some_and(|(d, _)| *d <= distance) {
+                continue;
+            }
+            let Some(local) = frame.matrix().inverse().map(|m| m.transform_point(world)) else { continue };
+            if let Some(region) = self.regions(feature.id).iter().find(|r| r.filled.contains([local.x, local.y])) {
+                nearest = Some((distance, Selected::Region(feature.id, region.name.clone())));
+            }
+        }
+        nearest
     }
 
     /// `model` placed in the sketch on `frame` as the model is now, nearest

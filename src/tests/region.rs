@@ -183,3 +183,23 @@ fn a_ray_through_joints_counts_once() {
     assert_eq!(a.len(), 2);
     assert!(close(a[0], PI) && close(a[1], 32.0 - PI));
 }
+
+#[test]
+fn a_filled_region_covers_it_and_holds_what_lies_inside() {
+    let mut curves = rectangle(1, 0.0, 0.0, 4.0, 4.0);
+    curves.push((5, Curve::Circle { center: [2.0, 2.0], radius: 1.0 }));
+    let found = regions(&curves);
+    let square = found.iter().find(|r| !r.holes.is_empty()).unwrap();
+    let filled = square.filled(0.01);
+    let covered: f64 = (filled.triangles.iter())
+        .map(|t| {
+            let [a, b, c] = t.map(|i| filled.points[i as usize]);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2.0
+        })
+        .sum();
+    // The hole's chords lie inside the circle, so a little more is covered.
+    assert!(covered > 16.0 - PI && covered < 16.0 - PI + 0.05, "{covered}");
+    assert!(filled.contains([0.5, 0.5]));
+    assert!(!filled.contains([2.0, 2.0]), "the hole");
+    assert!(!filled.contains([5.0, 1.0]));
+}

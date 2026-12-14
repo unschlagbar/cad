@@ -13,9 +13,9 @@ use iron_oxide::{
 };
 use pyronyx::vk::Rect2D;
 
-use super::{Display, OrbitCamera};
+use super::{Display, Highlights, OrbitCamera};
 use crate::{
-    doc::{Document, FeatureId, FeatureKind},
+    doc::{Document, FeatureId, FeatureKind, Selected, SketchRegion},
     math::{Mat4, Transform, Vec3},
     sketch::{Constraint, ConstraintId, ConstraintKind, Entity, EntityId, Item, Measured, Sketch},
 };
@@ -32,6 +32,9 @@ const REFERENCE: RGBA = RGBA::rgb(0xc4, 0x8c, 0xff);
 const CONFLICT: RGBA = RGBA::rgb(0xff, 0x4d, 0x4d);
 const HOVERED: RGBA = RGBA::rgb(0xff, 0xd0, 0x80);
 const SELECTED: RGBA = RGBA::rgb(0xff, 0x9a, 0x3c);
+/// Regions, under their curves.
+const HOVERED_REGION: RGBA = RGBA::rgba(0xff, 0xd0, 0x80, 0x38);
+const SELECTED_REGION: RGBA = RGBA::rgba(0xff, 0x9a, 0x3c, 0x50);
 /// Constraint icons and dimension lines: an accent of their own, of a
 /// lightness that reads over light faces and the dark background alike.
 const MARK: RGBA = RGBA::rgb(0x2e, 0xc4, 0xa6);
@@ -70,8 +73,10 @@ pub struct EditedSketch<'a> {
     pub feature: Option<FeatureId>,
     /// The entities that can still move.
     pub moving: &'a BTreeSet<EntityId>,
-    pub hovered: Option<Item>,
+    pub hovered: Option<&'a Item>,
     pub selected: &'a [Item],
+    /// Its closed regions, tinted where hovered or selected.
+    pub regions: &'a [SketchRegion],
     /// Where a click would put a point, and whether it snapped there.
     pub cursor: Option<([f64; 2], bool)>,
     /// A dimension whose value is being typed, and the text so far.
@@ -223,6 +228,16 @@ pub struct SketchOverlay {
 }
 
 impl SketchOverlay {
+    /// `region` filled in `tint`; nothing when a point of it cannot be projected.
+    fn region(&mut self, overlay: &mut Overlay, projection: &Projection, region: &SketchRegion, tint: RGBA) {
+        self.points.clear();
+        for &p in &region.filled.points {
+            let Some(p) = projection.point(p) else { return };
+            self.points.push(p);
+        }
+        overlay.fill(&self.points, &region.filled.triangles, tint);
+    }
+
     /// Draws in levels: the lines, then panels under the labels and icons,
     /// then their text and strokes, so they read over the model as well as
     /// over the background.
@@ -234,16 +249,26 @@ impl SketchOverlay {
         viewport: Rect2D,
         doc: &Document,
         display: &Display,
+        highlights: Highlights,
         edited: Option<&EditedSketch>,
         scale_factor: f32,
     ) {
         let skip = edited.and_then(|e| e.feature);
         let idle: Vec<_> = (doc.features().iter().take(doc.rollback()))
             .filter(|f| matches!(f.kind, FeatureKind::Sketch(_)) && Some(f.id) != skip)
-            .filter_map(|f| Some((doc.sketch(f.id)?, doc.frame(f.id)?)))
+            .filter_map(|f| Some((f.id, doc.sketch(f.id)?, doc.frame(f.id)?)))
             .collect();
-        for &(sketch, frame) in &idle {
+        for &(id, sketch, frame) in &idle {
             let projection = Projection::new(camera, viewport, frame);
+            for region in doc.regions(id) {
+                let item = Selected::Region(id, region.name.clone());
+                let tint = match () {
+                    _ if highlights.hover == Some(&item) => HOVERED_REGION,
+                    _ if highlights.selection.contains(&item) => SELECTED_REGION,
+                    _ => continue,
+                };
+                self.region(overlay, &projection, region, tint);
+            }
             for (id, entity) in sketch.entities() {
                 if !matches!(entity, Entity::Point { .. }) && !sketch.is_reference(id) {
                     self.curve(overlay, &projection, sketch, id, Stroke::solid(IDLE, 1.0));
@@ -253,7 +278,7 @@ impl SketchOverlay {
         let Some(edited) = edited else { return };
         let projection = Projection::new(camera, viewport, edited.frame);
         let highlight = |item: Item| {
-            if edited.hovered == Some(item) {
+            if edited.hovered == Some(&item) {
                 Some(HOVERED)
             } else if edited.selected.contains(&item) {
                 Some(SELECTED)
@@ -261,6 +286,15 @@ impl SketchOverlay {
                 None
             }
         };
+        for region in edited.regions {
+            let item = Item::Region(region.name.clone());
+            let tint = match () {
+                _ if edited.hovered == Some(&item) => HOVERED_REGION,
+                _ if edited.selected.contains(&item) => SELECTED_REGION,
+                _ => continue,
+            };
+            self.region(overlay, &projection, region, tint);
+        }
         let sketch = edited.sketch;
         // References nothing uses are the model's edges and corners on the
         // plane, shown only under the pointer.

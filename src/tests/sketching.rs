@@ -329,3 +329,24 @@ fn a_constraint_tool_applies_once_the_picks_make_it_and_stays() {
     assert!(mode.start_constraint(ConstraintKind::Parallel).is_none());
     assert!(mode.tool.is_none());
 }
+
+#[test]
+fn a_click_inside_a_region_selects_it_when_nothing_nearer_is_there() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(Tool::Draw(SketchTool::Rectangle)));
+    click(&mut doc, &mut mode, [10.0, 10.0]);
+    assert!(click(&mut doc, &mut mode, [14.0, 13.0]));
+    let name = doc.regions(mode.feature.unwrap())[0].name.clone();
+    // A drawing tool places points inside it.
+    mode.hover(Some([12.0, 11.5]), REACH, None);
+    assert_eq!(mode.hovered, None);
+    mode.set_tool(None);
+    mode.hover(Some([12.0, 11.5]), REACH, None);
+    assert_eq!(mode.hovered, Some(Item::Region(name.clone())));
+    mode.click(false, Instant::now());
+    assert_eq!(mode.selected, [Item::Region(name)]);
+    // Its side, within reach, comes first.
+    mode.hover(Some([12.0, 10.05]), REACH, None);
+    assert!(matches!(mode.hovered, Some(Item::Entity(_))));
+}

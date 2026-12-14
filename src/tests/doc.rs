@@ -1,12 +1,12 @@
 use crate::doc::{
     BodyId, Combine, Command, Document, Extrude, FeatureError, Feature, FeatureId, FeatureKind, Hole, Op, Recipe,
-    Revolve, SketchFeature, SketchPlane, Solid, Source,
+    Revolve, Selected, SketchFeature, SketchPlane, Solid, Source,
 };
 use crate::kernel::Shape;
 use crate::kernel::region::RegionName;
 use crate::kernel::sweep::Origin;
 use crate::math::{Transform, Vec3};
-use crate::sketch::{EntityId, Sketch};
+use crate::sketch::{Anchor, EntityId, Sketch};
 
 fn sphere(radius: f64) -> Shape {
     Shape::Sphere { radius }
@@ -712,4 +712,22 @@ fn the_origin_planes_face_up_front_and_right_with_their_y_up() {
     assert!(close(x, Vec3::X) && close(y, Vec3::Z) && close(z, -Vec3::Y), "{x:?} {y:?} {z:?}");
     let [x, y, z] = axes(right);
     assert!(close(x, Vec3::Y) && close(y, Vec3::Z) && close(z, Vec3::X), "{x:?} {y:?} {z:?}");
+}
+
+#[test]
+fn a_sketchs_regions_are_found_along_a_ray() {
+    let mut doc = Document::empty();
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let plane = SketchPlane::Placed(Transform::at(Vec3::new(0.0, 0.0, 5.0)));
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+    let id = feature.id;
+    add(&mut doc, vec![feature]);
+    assert_eq!(doc.regions(id).len(), 1);
+    let down = Vec3::new(0.0, 0.0, -2.0);
+    let (distance, hit) = doc.region_at(Vec3::new(1.0, 1.0, 9.0), down).unwrap();
+    assert!((distance - 2.0).abs() < 1e-12, "in lengths of the ray's direction");
+    assert_eq!(hit, Selected::Region(id, doc.regions(id)[0].name.clone()));
+    assert!(doc.region_at(Vec3::new(5.0, 1.0, 9.0), down).is_none(), "beside it");
+    assert!(doc.region_at(Vec3::new(1.0, 1.0, 9.0), -down).is_none(), "behind the ray");
 }

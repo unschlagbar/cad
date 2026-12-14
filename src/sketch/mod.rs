@@ -18,7 +18,7 @@ pub use reference::Reference;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
-use crate::kernel::region::{self, Curve, Region};
+use crate::kernel::region::{self, Curve, Region, RegionName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(pub u32);
@@ -48,11 +48,13 @@ impl Entity {
     }
 }
 
-/// What can be picked in a sketch: an entity, or a constraint by its mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// What can be picked in a sketch: an entity, a constraint by its mark, or
+/// a closed region by its name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Item {
     Entity(EntityId),
     Constraint(ConstraintId),
+    Region(RegionName),
 }
 
 /// A constraint on entities. Values are millimetres and radians.

@@ -18,7 +18,7 @@ use winit::{
 
 use super::{App, redraw::RedrawFlags};
 use crate::{
-    doc::{Command, Document, FaceRef, origin_planes, Feature, FeatureId, FeatureKind, ModelRef, Recipe, Selected, SketchFeature, SketchPlane},
+    doc::{Command, Document, FaceRef, origin_planes, Feature, FeatureId, FeatureKind, ModelRef, Recipe, Selected, SketchFeature, SketchPlane, SketchRegion},
     kernel::{Element, Surface},
     math::{Transform, Vec3, ray_plane},
     render::{EditedSketch, Renderer, sketch_marks},
@@ -109,9 +109,12 @@ pub struct SketchMode {
     /// Where a click would put a point, and whether it snapped.
     pub cursor: Option<([f64; 2], bool)>,
     cursor_anchor: Option<Anchor>,
-    /// What a click would select: a constraint's mark before an entity.
+    /// What a click would select: a constraint's mark before an entity,
+    /// before the region around the pointer.
     pub hovered: Option<Item>,
     pub selected: Vec<Item>,
+    /// The document's regions of the sketch.
+    regions: Vec<SketchRegion>,
     /// A dimension whose value is being typed, and the text so far.
     editing: Option<(ConstraintId, String)>,
     /// The last click without a tool, for double clicks.
@@ -166,6 +169,7 @@ impl SketchMode {
             cursor_anchor: None,
             hovered: None,
             selected: Vec::new(),
+            regions: Vec::new(),
             editing: None,
             last_click: None,
             hovered_label: None,
@@ -186,6 +190,7 @@ impl SketchMode {
             return true;
         }
         let Some(id) = self.feature else {
+            self.regions.clear();
             self.set_document(Sketch::new(), BTreeMap::new());
             return true;
         };
@@ -196,6 +201,7 @@ impl SketchMode {
             self.frame = frame;
         }
         self.plane = feature.plane.clone();
+        self.regions = doc.regions(id).to_vec();
         self.set_document(evaluated.clone(), feature.references.clone());
         true
     }
@@ -216,9 +222,11 @@ impl SketchMode {
                 references.insert(base.add_reference(geometry), model);
             }
         }
-        let exists = |item: &Item| match *item {
-            Item::Entity(id) => base.entity(id).is_some(),
-            Item::Constraint(id) => base.constraint(id).is_some(),
+        let regions = &self.regions;
+        let exists = |item: &Item| match item {
+            Item::Entity(id) => base.entity(*id).is_some(),
+            Item::Constraint(id) => base.constraint(*id).is_some(),
+            Item::Region(name) => regions.iter().any(|r| r.name == *name),
         };
         self.selected.retain(exists);
         self.editing.take_if(|(id, _)| base.constraint(*id).is_none());
@@ -243,7 +251,7 @@ impl SketchMode {
     /// whose mark is under it, with where its label stands if it is a
     /// dimension. True when what is shown changed.
     pub fn hover(&mut self, at: Option<[f64; 2]>, reach: f64, mark: Option<(ConstraintId, Option<[f64; 2]>)>) -> bool {
-        let before = (self.cursor, self.hovered);
+        let before = (self.cursor, self.hovered.clone());
         self.pointer = at;
         self.reach = reach;
         self.hovered_label = mark.and_then(|(_, place)| place);
@@ -252,10 +260,13 @@ impl SketchMode {
             Some(at) => {
                 let mut anchor = self.base.anchor(at, reach, &[]);
                 let entity = self.base.nearest(at, reach, &[]).map(Item::Entity);
-                self.hovered = match self.tool {
+                let region = || self.regions.iter().find(|r| r.filled.contains(at)).map(|r| Item::Region(r.name.clone()));
+                let hovered = match self.tool {
                     Some(Tool::Constrain(_)) => entity,
-                    _ => mark.map(Item::Constraint).or(entity),
+                    Some(Tool::Draw(_)) => mark.map(Item::Constraint).or(entity),
+                    None => mark.map(Item::Constraint).or(entity).or_else(region),
                 };
+                self.hovered = hovered;
                 self.guides.clear();
                 if self.drawing().is_some()
                     && let Anchor::Free(free) = anchor
@@ -277,7 +288,7 @@ impl SketchMode {
             self.update_shown();
             return true;
         }
-        (self.cursor, self.hovered) != before
+        (self.cursor, &self.hovered) != (before.0, &before.1)
     }
 
     /// `at` lined up with the points within `reach` of being level with it
@@ -396,16 +407,16 @@ impl SketchMode {
             None => None,
         };
         let Some(tool) = tool else {
-            let double = matches!((self.hovered, self.last_click), (Some(item), Some((last, at))) if item == last && now - at <= DOUBLE_CLICK);
-            self.last_click = self.hovered.map(|item| (item, now));
-            if let (true, Some(Item::Constraint(id))) = (double, self.hovered)
-                && self.base.constraint(id).is_some_and(|c| c.value().is_some())
+            let double = matches!((&self.hovered, &self.last_click), (Some(item), Some((last, at))) if item == last && now - *at <= DOUBLE_CLICK);
+            self.last_click = self.hovered.clone().map(|item| (item, now));
+            if let (true, Some(Item::Constraint(id))) = (double, &self.hovered)
+                && self.base.constraint(*id).is_some_and(|c| c.value().is_some())
             {
-                self.editing = Some((id, String::new()));
+                self.editing = Some((*id, String::new()));
                 return Clicked::Nothing;
             }
-            match (self.hovered, toggle) {
-                (Some(id), true) => match self.selected.iter().position(|&s| s == id) {
+            match (self.hovered.clone(), toggle) {
+                (Some(id), true) => match self.selected.iter().position(|s| *s == id) {
                     Some(i) => drop(self.selected.remove(i)),
                     None => self.selected.push(id),
                 },
@@ -528,7 +539,7 @@ impl SketchMode {
         let constraints: Vec<ConstraintId> = (self.selected.iter())
             .filter_map(|item| match *item {
                 Item::Constraint(id) => Some(id),
-                Item::Entity(_) => None,
+                _ => None,
             })
             .collect();
         sketch.unconstrain(&constraints);
@@ -541,7 +552,7 @@ impl SketchMode {
         (self.selected.iter())
             .filter_map(|item| match *item {
                 Item::Entity(id) => Some(id),
-                Item::Constraint(_) => None,
+                _ => None,
             })
             .collect()
     }
@@ -621,8 +632,9 @@ impl SketchMode {
             frame: self.frame,
             feature: self.feature,
             moving: &self.moving,
-            hovered: self.hovered,
+            hovered: self.hovered.as_ref(),
             selected: &self.selected,
+            regions: &self.regions,
             cursor: self.cursor.filter(|_| self.drawing().is_some()),
             editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_str())),
             conflicts: &self.conflicts,
@@ -787,7 +799,7 @@ impl App {
         self.selection.clear();
         self.picking = false;
         self.pending_click = None;
-        self.set_hover(None);
+        self.set_hover(None, None);
         // Straight at the plane, around the point of it nearest the view centre.
         let normal = frame.rotation.rotate(Vec3::Z);
         let mut to = self.view_animation.map_or(self.camera, |(_, to, _)| to);
@@ -860,12 +872,24 @@ impl App {
         }
     }
 
+    /// Leaves sketch mode; the regions selected in it stay selected, for
+    /// the tools that take them.
     pub(super) fn leave_sketch(&mut self) {
         self.cancel_sketch_drag();
-        if self.sketching.take().is_some() {
-            self.redraw.mark(RedrawFlags::OVERLAY);
-            self.refresh_hover();
+        let Some(mode) = self.sketching.take() else { return };
+        if let Some(feature) = mode.feature
+            && self.selection.mode().picks_regions()
+        {
+            let regions = (mode.selected.into_iter()).filter_map(|item| match item {
+                Item::Region(name) => Some(Selected::Region(feature, name)),
+                _ => None,
+            });
+            if self.selection.replace(regions) {
+                self.redraw.mark(RedrawFlags::SELECTION);
+            }
         }
+        self.redraw.mark(RedrawFlags::OVERLAY);
+        self.refresh_hover();
     }
 
     /// The cursor in the sketch's plane and how near it snaps, both in

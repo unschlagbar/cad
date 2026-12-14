@@ -5,13 +5,13 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::feature::{Combine, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, SketchFeature, SketchPlane};
 use super::reference;
 use super::source::Swept;
 use super::{Body, BodyId, Op, Recipe, Solid, Source};
-use crate::kernel::region::{Region, RegionName};
+use crate::kernel::region::{Filled, Region, RegionName};
 use crate::kernel::sweep::{self, RevolveError};
 use crate::kernel::{Mesh, Surface};
 use crate::math::{Quat, Transform, Vec3};
@@ -79,6 +79,16 @@ pub(super) struct Evaluation {
     pub frames: HashMap<FeatureId, Transform>,
     /// The sketches whose references moved, solved again.
     pub sketches: HashMap<FeatureId, Sketch>,
+    /// Each evaluated sketch's regions, made when first asked for.
+    pub regions: HashMap<FeatureId, OnceLock<Vec<SketchRegion>>>,
+}
+
+/// A closed region of a sketch, as it is shown and picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchRegion {
+    pub name: RegionName,
+    /// In the sketch's plane, millimetres.
+    pub filled: Filled,
 }
 
 /// What evaluations keep for the next: sweeps by their inputs, and where
@@ -166,6 +176,7 @@ impl State<'_> {
                     },
                 };
                 self.found.frames.insert(id, frame);
+                self.found.regions.insert(id, OnceLock::new());
                 if let Some(error) = error {
                     return Err(error);
                 }

@@ -1,12 +1,13 @@
-//! What is selected: bodies, or faces, edges and vertices of bodies. Kept
+//! What is selected: bodies, faces, edges and vertices of bodies, and
+//! regions of sketches. Kept
 //! beside the document, not in its history: undo and redo change the
 //! document only, and what they remove drops out of the selection.
 
 use std::collections::HashSet;
 
-use super::{BodyId, Derived, Document, Recipe};
+use super::{BodyId, Derived, Document, FeatureId, Recipe};
 use crate::{
-    kernel::Element,
+    kernel::{Element, region::RegionName},
     math::{Vec3, bounding_sphere},
 };
 
@@ -55,27 +56,37 @@ impl PickMode {
         Some(Selected::Element(body, picked))
     }
 
+    /// Whether the mode picks sketch regions, which count as faces.
+    pub fn picks_regions(self) -> bool {
+        matches!(self, Self::Mixed | Self::Faces)
+    }
+
     /// Whether the mode can hold `item`. Mixed holds anything, the element
     /// modes their kind.
-    fn holds(self, item: Selected) -> bool {
+    fn holds(self, item: &Selected) -> bool {
         match (self, item) {
             (Self::Mixed, _) | (Self::Bodies, Selected::Body(_)) => true,
+            (mode, Selected::Region(..)) => mode.picks_regions(),
             (Self::Bodies, _) | (_, Selected::Body(_)) => false,
-            (mode, Selected::Element(body, element)) => mode.target(body, element) == Some(item),
+            (mode, &Selected::Element(body, element)) => mode.target(body, element).as_ref() == Some(item),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Selected {
     Body(BodyId),
     Element(BodyId, Element),
+    /// A closed region of a sketch, by its name.
+    Region(FeatureId, RegionName),
 }
 
 impl Selected {
-    pub fn body(self) -> BodyId {
-        match self {
-            Self::Body(body) | Self::Element(body, _) => body,
+    /// The body it belongs to; none for a sketch's region.
+    pub fn body(&self) -> Option<BodyId> {
+        match *self {
+            Self::Body(body) | Self::Element(body, _) => Some(body),
+            Self::Region(..) => None,
         }
     }
 }
@@ -102,8 +113,8 @@ impl Selection {
         self.items.is_empty()
     }
 
-    pub fn contains(&self, item: Selected) -> bool {
-        self.set.contains(&item)
+    pub fn contains(&self, item: &Selected) -> bool {
+        self.set.contains(item)
     }
 
     /// Switches the mode. Switching to bodies selects the bodies of what was
@@ -115,13 +126,13 @@ impl Selection {
             PickMode::Bodies => self
                 .items
                 .iter()
-                .map(|item| Selected::Body(item.body()))
+                .filter_map(|item| Some(Selected::Body(item.body()?)))
                 .collect(),
             mode => self
                 .items
                 .iter()
-                .copied()
-                .filter(|&item| mode.holds(item))
+                .filter(|item| mode.holds(item))
+                .cloned()
                 .collect(),
         };
         self.replace(items)
@@ -139,7 +150,7 @@ impl Selection {
     pub fn extend(&mut self, items: impl IntoIterator<Item = Selected>) -> bool {
         let before = self.items.len();
         for item in items {
-            if self.set.insert(item) {
+            if self.set.insert(item.clone()) {
                 self.items.push(item);
             }
         }
@@ -159,7 +170,7 @@ impl Selection {
 
     /// Adds `item` if it is not selected, takes it out if it is.
     pub fn toggle(&mut self, item: Selected) {
-        if !self.remove(&[item]) {
+        if !self.remove(std::slice::from_ref(&item)) {
             self.extend([item]);
         }
     }
@@ -171,31 +182,33 @@ impl Selection {
 
     /// The bodies of the selected items, each once, sorted.
     pub fn bodies(&self) -> Vec<BodyId> {
-        let mut bodies: Vec<BodyId> = self.items.iter().map(|item| item.body()).collect();
+        let mut bodies: Vec<BodyId> = self.items.iter().filter_map(Selected::body).collect();
         bodies.sort_unstable();
         bodies.dedup();
         bodies
     }
 
     /// Drops what `doc` no longer shows: items of a body that went or
-    /// became an operand, and elements it lacks. Returns whether anything
-    /// dropped.
+    /// became an operand, elements it lacks, and regions a sketch no longer
+    /// has. Returns whether anything dropped.
     pub fn retain(&mut self, doc: &Document, derived: &Derived) -> bool {
         let before = self.items.len();
         let set = &mut self.set;
-        self.items.retain(|&item| {
-            let id = item.body();
-            let shown = doc.top(id) == id;
-            let keep = shown && derived.element_counts(doc, id).is_some_and(|[faces, edges, vertices]| {
-                match item {
-                    Selected::Body(_) => true,
-                    Selected::Element(_, Element::Face(i)) => i < faces,
-                    Selected::Element(_, Element::Edge(i)) => i < edges,
-                    Selected::Element(_, Element::Vertex(i)) => i < vertices,
+        self.items.retain(|item| {
+            let keep = match *item {
+                Selected::Region(sketch, ref name) => doc.regions(sketch).iter().any(|r| r.name == *name),
+                Selected::Body(id) | Selected::Element(id, _) => {
+                    doc.top(id) == id
+                        && derived.element_counts(doc, id).is_some_and(|[faces, edges, vertices]| match *item {
+                            Selected::Element(_, Element::Face(i)) => i < faces,
+                            Selected::Element(_, Element::Edge(i)) => i < edges,
+                            Selected::Element(_, Element::Vertex(i)) => i < vertices,
+                            _ => true,
+                        })
                 }
-            });
+            };
             if !keep {
-                set.remove(&item);
+                set.remove(item);
             }
             keep
         });
@@ -206,9 +219,18 @@ impl Selection {
     /// nothing is.
     pub fn bounds(&self, doc: &Document, derived: &Derived) -> Option<(Vec3, f64)> {
         let mut spheres = Vec::new();
-        for &item in &self.items {
-            match item {
+        for item in &self.items {
+            match *item {
                 Selected::Body(id) => spheres.extend(doc.bounding_sphere(id)),
+                Selected::Region(sketch, ref name) => {
+                    let (Some(frame), Some(region)) = (doc.frame(sketch), doc.regions(sketch).iter().find(|r| r.name == *name))
+                    else {
+                        continue;
+                    };
+                    let matrix = frame.matrix();
+                    let points = region.filled.points.iter().map(|&[x, y]| matrix.transform_point(Vec3::new(x, y, 0.0)));
+                    spheres.extend(points.map(|p| (p, 0.0)));
+                }
                 Selected::Element(id, element) => {
                     let points = match doc.body(id).map(|body| &body.recipe) {
                         Some(Recipe::Solid(solid)) => {

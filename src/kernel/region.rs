@@ -6,8 +6,10 @@
 //! sketch, whose positions are only as exact as the solver's tolerance.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
+use super::cdt::fill;
 use super::primitives::circle_segments;
 use crate::math::Vec3;
 use crate::math::predicates::{Point, Sign, orient2d_points};
@@ -69,6 +71,34 @@ impl Region {
         name
     }
 
+    /// Its polygons (`polygons`) over shared points.
+    pub fn tessellate(&self, tolerance: f64) -> Tessellation<'_> {
+        let mut points = Vec::new();
+        let mut index: HashMap<[u64; 2], u32> = HashMap::new();
+        let loops = (self.polygons(tolerance).into_iter())
+            .map(|polygon| {
+                (polygon.into_iter())
+                    .map(|(p, piece)| {
+                        let i = *index.entry(p.map(f64::to_bits)).or_insert_with(|| {
+                            points.push(p);
+                            points.len() as u32 - 1
+                        });
+                        (i, piece)
+                    })
+                    .collect()
+            })
+            .collect();
+        Tessellation { points, loops }
+    }
+
+    /// Its polygons and the triangles covering it, as a cap of its sweep has them.
+    pub fn filled(&self, tolerance: f64) -> Filled {
+        let tessellation = self.tessellate(tolerance);
+        let rings = tessellation.rings();
+        let triangles = fill(&tessellation.points, &rings);
+        Filled { points: tessellation.points, rings, triangles }
+    }
+
     pub fn loops(&self) -> impl Iterator<Item = &Loop> {
         std::iter::once(&self.outer).chain(&self.holes)
     }
@@ -115,6 +145,48 @@ impl Region {
 
 /// Points in order around a loop, each with the piece that leaves it.
 pub type Polygon<'a> = Vec<([f64; 2], &'a Piece)>;
+
+/// A region's polygons over shared points, each point once (loops may
+/// pass one twice or share it), with the piece that leaves each.
+pub struct Tessellation<'a> {
+    pub points: Vec<[f64; 2]>,
+    pub loops: Vec<Vec<(u32, &'a Piece)>>,
+}
+
+impl<'a> Tessellation<'a> {
+    /// Each chord from point to point, with the piece it lies on.
+    pub fn chords(&self) -> impl Iterator<Item = (u32, u32, &'a Piece)> + '_ {
+        self.loops.iter().flat_map(|l| (0..l.len()).map(|k| (l[k].0, l[(k + 1) % l.len()].0, l[k].1)))
+    }
+
+    pub fn rings(&self) -> Vec<Vec<u32>> {
+        self.loops.iter().map(|l| l.iter().map(|&(i, _)| i).collect()).collect()
+    }
+}
+
+/// A region as drawn and hit: its polygons and the triangles covering it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filled {
+    pub points: Vec<[f64; 2]>,
+    pub rings: Vec<Vec<u32>>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl Filled {
+    /// Whether `p` lies inside: inside an odd number of its polygons.
+    pub fn contains(&self, p: [f64; 2]) -> bool {
+        let mut inside = false;
+        for ring in &self.rings {
+            for k in 0..ring.len() {
+                let (a, b) = (self.points[ring[k] as usize], self.points[ring[(k + 1) % ring.len()] as usize]);
+                if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
+}
 
 impl Loop {
     /// Signed: positive counter-clockwise.

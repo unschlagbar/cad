@@ -491,7 +491,8 @@ impl Renderer {
             Some(viewport) => {
                 let mut overlay = ui.overlay(&mut self.resources, viewport);
                 let edited = scene.sketch.as_ref();
-                (self.sketches).draw(&mut overlay, camera, viewport, doc, display, edited, ui.scale_factor);
+                let highlights = scene.highlights;
+                (self.sketches).draw(&mut overlay, camera, viewport, doc, display, highlights, edited, ui.scale_factor);
                 let gizmo = scene.gizmo.filter(|_| display.gizmo);
                 self.gizmo
                     .draw(&mut overlay, gizmo, camera, viewport, ui.scale_factor);

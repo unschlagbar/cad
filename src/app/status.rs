@@ -169,7 +169,10 @@ pub struct Hovered<'a> {
 impl<'a> Hovered<'a> {
     /// What the status line names for `item` of `doc`.
     pub fn of(doc: &'a Document, item: Selected) -> Option<Self> {
-        let body = doc.body(item.body())?.name();
+        let body = match item.body() {
+            Some(body) => doc.body(body)?.name(),
+            None => "Sketch",
+        };
         let face = match item {
             Selected::Element(id, Element::Face(face)) => {
                 let (solid, face) = doc.face_source(id, face)?;
@@ -193,6 +196,7 @@ fn hovered(t: &mut String, hover: Hovered) -> std::fmt::Result {
         }
         Selected::Element(_, Element::Edge(i)) => write!(t, "{name}: edge {}", i + 1),
         Selected::Element(_, Element::Vertex(i)) => write!(t, "{name}: vertex {}", i + 1),
+        Selected::Region(..) => write!(t, "{name}: region"),
     }
 }
 

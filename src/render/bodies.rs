@@ -168,7 +168,7 @@ pub struct SceneChanges {
 #[derive(Clone, Copy)]
 pub struct Highlights<'a> {
     pub selection: &'a Selection,
-    pub hover: Option<Selected>,
+    pub hover: Option<&'a Selected>,
 }
 
 /// The parts of a mesh, each drawn by its own pipeline in this order.
@@ -630,7 +630,7 @@ impl Bodies {
                     self.draw_element(cmd, body, element);
                 }
             }
-            if let Some((body, element)) = highlights.hover.as_ref().and_then(of_part) {
+            if let Some((body, element)) = highlights.hover.and_then(of_part) {
                 self.push(cmd, &push.highlight(HOVERED, part, scale_factor));
                 self.draw_element(cmd, body, element);
             }
@@ -801,12 +801,12 @@ impl Bodies {
 /// A body's own highlight state: selected or hovered as a whole.
 fn body_state(body: BodyId, highlights: Highlights) -> u32 {
     let item = Selected::Body(body);
-    let selected = if highlights.selection.contains(item) {
+    let selected = if highlights.selection.contains(&item) {
         SELECTED
     } else {
         0
     };
-    let hovered = if highlights.hover == Some(item) {
+    let hovered = if highlights.hover == Some(&item) {
         HOVERED
     } else {
         0

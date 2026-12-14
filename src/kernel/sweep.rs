@@ -39,7 +39,7 @@ pub enum RevolveError {
 /// a `Cylinder` from an arc.
 pub fn extrude(region: &Region, from: f64, to: f64, tolerance: f64) -> Swept {
     assert!(from < to, "an extrude needs a length");
-    let profile = Profile::new(region, tolerance);
+    let profile = region.tessellate(tolerance);
     let mut faces = Faces::new(&[
         Surface::Plane { origin: Vec3::new(0.0, 0.0, from), normal: -Vec3::Z },
         Surface::Plane { origin: Vec3::new(0.0, 0.0, to), normal: Vec3::Z },
@@ -81,7 +81,7 @@ pub fn extrude(region: &Region, from: f64, to: f64, tolerance: f64) -> Swept {
 pub fn revolve(region: &Region, axis: ([f64; 2], [f64; 2]), angle: f64, tolerance: f64) -> Result<Swept, RevolveError> {
     assert!(angle > 0.0 && angle <= TAU, "a revolve turns by up to a full turn");
     // Half the tolerance each to the profile's chords and the turn's.
-    let profile = Profile::new(region, tolerance / 2.0);
+    let profile = region.tessellate(tolerance / 2.0);
     let (a, u) = (axis.0, normalize(axis.1));
     let extent = profile.points.iter().fold(1.0, |m: f64, p| m.max(p[0].abs()).max(p[1].abs()));
     let eps = 1e-9 * extent;
@@ -200,43 +200,6 @@ pub fn revolve(region: &Region, axis: ([f64; 2], [f64; 2]), angle: f64, toleranc
         }
     }
     Ok(faces.finish(points, triangles))
-}
-
-/// A region's loops tessellated, their points each once (loops may share
-/// one), with the piece that leaves each.
-struct Profile<'a> {
-    points: Vec<[f64; 2]>,
-    loops: Vec<Vec<(u32, &'a Piece)>>,
-}
-
-impl<'a> Profile<'a> {
-    fn new(region: &'a Region, tolerance: f64) -> Self {
-        let mut points = Vec::new();
-        let mut index: HashMap<[u64; 2], u32> = HashMap::new();
-        let loops = (region.polygons(tolerance).into_iter())
-            .map(|polygon| {
-                (polygon.into_iter())
-                    .map(|(p, piece)| {
-                        let i = *index.entry(p.map(f64::to_bits)).or_insert_with(|| {
-                            points.push(p);
-                            points.len() as u32 - 1
-                        });
-                        (i, piece)
-                    })
-                    .collect()
-            })
-            .collect();
-        Self { points, loops }
-    }
-
-    /// Each chord from point to point, with the piece it lies on.
-    fn chords(&self) -> impl Iterator<Item = (u32, u32, &'a Piece)> + '_ {
-        self.loops.iter().flat_map(|l| (0..l.len()).map(|k| (l[k].0, l[(k + 1) % l.len()].0, l[k].1)))
-    }
-
-    fn rings(&self) -> Vec<Vec<u32>> {
-        self.loops.iter().map(|l| l.iter().map(|&(i, _)| i).collect()).collect()
-    }
 }
 
 /// The faces of a swept solid: its caps, then a side per curve and way

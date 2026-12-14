@@ -1,6 +1,7 @@
-use crate::doc::{BodyId, Command, Derived, Document, FeatureId, Op, PickMode, Selected, Selection, select_all};
+use crate::doc::{BodyId, Command, Derived, Document, FeatureId, FeatureKind, Op, PickMode, Selected, Selection, SketchFeature, SketchPlane, select_all};
 use crate::kernel::{Element, Shape};
 use crate::math::{Transform, Vec3};
+use crate::sketch::{Anchor, Sketch};
 use crate::tests::boolean::volume;
 
 fn cube_at(doc: &mut Document, x: f64) -> BodyId {
@@ -36,13 +37,13 @@ fn modes_pick_their_kind() {
 fn replace_toggle_and_clear() {
     let mut selection = Selection::default();
     let [a, b] = [0, 1].map(|i| Selected::Body(BodyId(i)));
-    assert!(selection.replace([a]));
-    assert!(!selection.replace([a]));
-    selection.toggle(b);
-    assert_eq!(selection.items(), &[a, b]);
-    selection.toggle(a);
-    assert_eq!(selection.items(), &[b]);
-    assert!(!selection.contains(a));
+    assert!(selection.replace([a.clone()]));
+    assert!(!selection.replace([a.clone()]));
+    selection.toggle(b.clone());
+    assert_eq!(selection.items(), &[a.clone(), b.clone()]);
+    selection.toggle(a.clone());
+    assert_eq!(selection.items(), &[b.clone()]);
+    assert!(!selection.contains(&a));
     assert!(!selection.extend([b]));
     assert!(selection.clear());
     assert!(!selection.clear());
@@ -54,7 +55,7 @@ fn switching_mode_keeps_what_the_mode_holds() {
     let body = BodyId(3);
     let face = Selected::Element(body, Element::Face(0));
     let edge = Selected::Element(body, Element::Edge(4));
-    selection.replace([face, edge]);
+    selection.replace([face, edge.clone()]);
     assert!(selection.set_mode(PickMode::Edges));
     assert_eq!(selection.items(), &[edge]);
     assert!(selection.set_mode(PickMode::Bodies));
@@ -193,4 +194,29 @@ fn an_import_takes_part_in_a_boolean() {
     derived.update(&doc);
     derived.wait();
     assert!((volume(&derived.shown(id).unwrap().mesh) - 12.0).abs() < 1e-9);
+}
+
+#[test]
+fn regions_count_as_faces_and_go_with_their_sketch() {
+    let mut doc = Document::empty();
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let plane = SketchPlane::Placed(Transform::IDENTITY);
+    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+    let id = feature.id;
+    doc.commit(doc.adding(vec![feature]));
+    let region = Selected::Region(id, doc.regions(id)[0].name.clone());
+    let derived = Derived::new(|| {});
+    let mut selection = Selection::default();
+    selection.replace([region.clone(), Selected::Region(id, vec![(999, true)])]);
+    assert!(selection.retain(&doc, &derived), "a region the sketch lacks drops");
+    assert_eq!(selection.items(), &[region.clone()]);
+    assert!(selection.bodies().is_empty());
+    assert!(!selection.set_mode(PickMode::Faces));
+    assert!(selection.set_mode(PickMode::Edges));
+    selection.set_mode(PickMode::Mixed);
+    selection.replace([region]);
+    doc.commit(Command::RemoveFeatures(vec![id]));
+    assert!(selection.retain(&doc, &derived));
+    assert!(selection.is_empty());
 }

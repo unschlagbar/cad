@@ -134,6 +134,8 @@ pub struct App {
     status: StatusLine,
     /// The element under the cursor, as the image on screen shows it.
     hover: Option<Hit>,
+    /// The sketch region under the cursor, in front of `hover`.
+    hover_region: Option<Selected>,
     /// A frame changed the scene under the cursor since the last pick.
     hover_stale: bool,
     /// A pick was asked for and its answer is wanted.
@@ -252,6 +254,7 @@ impl App {
             ui_grab: None,
             status: StatusLine::default(),
             hover: None,
+            hover_region: None,
             hover_stale: false,
             picking: false,
             pending_click: None,
@@ -284,7 +287,9 @@ impl App {
         let moved = RedrawFlags::SELECTION | RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS;
         // A transform hides the gizmo, and its end marks the document changed.
         if flags.intersects(moved) && self.modal.is_none() {
-            let selected = self.selection.bounds(&self.doc, &self.derived);
+            // Only where a transform would move something: a region alone moves nothing.
+            let movable = !self.selected_solids().is_empty();
+            let selected = self.selection.bounds(&self.doc, &self.derived).filter(|_| movable);
             self.gizmo_at = selected.map(|(center, _)| center);
         }
         let (gizmo, tool_guide) = match &self.modal {
@@ -334,7 +339,7 @@ impl App {
             },
             highlights: Highlights {
                 selection: &self.selection,
-                hover,
+                hover: hover.as_ref(),
             },
             selection_box,
             gizmo,
@@ -455,7 +460,7 @@ impl App {
             _ => {
                 self.picking = false;
                 self.pending_click = None;
-                self.set_hover(None);
+                self.set_hover(None, None);
             }
         }
     }
@@ -474,16 +479,19 @@ impl App {
         {
             // The pick saw the last frame; the body can be gone since.
             let shown = |hit: &Hit| self.doc.body(hit.body).is_some() && self.doc.top(hit.body) == hit.body;
-            self.set_hover(hit.filter(shown));
+            let hit = hit.filter(shown);
+            let region = self.region_under(hit);
+            self.set_hover(hit, region);
             if let Some(click) = self.pending_click.take() {
                 self.apply_click(click);
             }
         }
     }
 
-    fn set_hover(&mut self, hit: Option<Hit>) {
+    fn set_hover(&mut self, hit: Option<Hit>, region: Option<Selected>) {
         let before = self.hover_target();
         self.hover = hit;
+        self.hover_region = region;
         if self.hover_target() != before {
             self.redraw.mark(RedrawFlags::SELECTION);
         }
@@ -492,8 +500,26 @@ impl App {
     /// What a click would select or place a hole on: the hovered element
     /// as the pick mode takes it.
     fn hover_target(&self) -> Option<Selected> {
+        if let Some(region) = &self.hover_region {
+            return Some(region.clone());
+        }
         let hit = self.hover?;
         self.pick_mode().target(hit.body, hit.element)
+    }
+
+    /// The sketch region under the cursor that lies no farther than `hit`,
+    /// so a region on a face wins over the face; none where the pick mode
+    /// takes no regions or the Hole tool waits for a face.
+    fn region_under(&self, hit: Option<Hit>) -> Option<Selected> {
+        if self.placing_hole || !self.pick_mode().picks_regions() {
+            return None;
+        }
+        let viewport = self.renderer.as_ref().and_then(Renderer::viewport)?;
+        let (near, along) = self.camera.ray(viewport, [self.cursor.x, self.cursor.y])?;
+        let (distance, region) = self.doc.region_at(near, along)?;
+        let slack = self.doc.tolerance() / along.length();
+        let behind = hit.is_some_and(|hit| (hit.point - near).dot(along) / along.dot(along) + slack < distance);
+        (!behind).then_some(region)
     }
 
     /// The selection's pick mode, or faces while the Hole tool waits.
@@ -593,7 +619,7 @@ impl App {
             ) => {
                 let chain = self.edge_chain(body, edge);
                 match toggle {
-                    true if self.selection.contains(chain[0]) => self.selection.remove(&chain),
+                    true if self.selection.contains(&chain[0]) => self.selection.remove(&chain),
                     true => self.selection.extend(chain),
                     false => self.selection.replace(chain),
                 }
@@ -903,17 +929,18 @@ impl App {
 
     /// The body selected last.
     fn active_body(&self) -> Option<BodyId> {
-        self.selection.items().last().map(|item| item.body())
+        self.selection.items().last()?.body()
     }
 
     /// The solid the last selected item belongs to: the body itself, or
     /// for a boolean's face, the solid the face comes from. `None` for a
     /// boolean as a whole, or its edges and vertices.
     fn active_solid(&self) -> Option<BodyId> {
-        let item = *self.selection.items().last()?;
-        match (&self.doc.body(item.body())?.recipe, item) {
-            (Recipe::Solid(_), _) => Some(item.body()),
-            (Recipe::Boolean { .. }, Selected::Element(id, Element::Face(face))) => {
+        let item = self.selection.items().last()?;
+        let body = item.body()?;
+        match (&self.doc.body(body)?.recipe, item) {
+            (Recipe::Solid(_), _) => Some(body),
+            (Recipe::Boolean { .. }, &Selected::Element(id, Element::Face(face))) => {
                 Some(self.doc.face_source(id, face)?.0)
             }
             (Recipe::Boolean { .. }, _) => None,
@@ -927,11 +954,12 @@ impl App {
             .selection
             .items()
             .iter()
-            .flat_map(|&item| match (self.doc.body(item.body()).map(|b| &b.recipe), item) {
-                (Some(Recipe::Boolean { .. }), Selected::Element(id, Element::Face(face))) => {
+            .filter_map(|item| Some((item, item.body()?)))
+            .flat_map(|(item, body)| match (self.doc.body(body).map(|b| &b.recipe), item) {
+                (Some(Recipe::Boolean { .. }), &Selected::Element(id, Element::Face(face))) => {
                     self.doc.face_source(id, face).map(|(solid, _)| solid).into_iter().collect()
                 }
-                _ => self.doc.solids(item.body()),
+                _ => self.doc.solids(body),
             })
             .collect();
         solids.sort_unstable();
@@ -1083,6 +1111,7 @@ impl App {
         self.derived.reset();
         self.selection.clear();
         self.hover = None;
+        self.hover_region = None;
         self.hover_stale = true;
         self.pending_click = None;
         self.computing_from = None;
@@ -1496,9 +1525,10 @@ impl App {
             .selection
             .items()
             .iter()
-            .filter_map(|&item| match item {
+            .filter_map(|item| match *item {
                 Selected::Body(id) => Some(Selected::Body(copy_of(id)?)),
                 Selected::Element(id, element) => Some(Selected::Element(copy_of(id)?, element)),
+                Selected::Region(..) => None,
             })
             .collect();
         self.commit(self.doc.adding(copies));
