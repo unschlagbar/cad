@@ -15,6 +15,10 @@ pub const FIELD: RGBA = RGBA::rgb(0x27, 0x25, 0x23);
 /// Hairlines framing panels and fields.
 pub const BORDER: RGBA = RGBA::rgb(0x31, 0x2f, 0x2c);
 pub const DIM: RGBA = RGBA::rgb(0x94, 0x8c, 0x84);
+/// An item listed in a selection field.
+pub const ITEM: RGBA = RGBA::rgb(0x33, 0x30, 0x2d);
+/// A selection field's fill while it takes picks: the field toward the accent.
+pub const PICKING: RGBA = RGBA::rgb(0x36, 0x27, 0x22);
 /// What is on, chosen or wants the eye. Selection in the viewport has its
 /// own colours (`shaders/body.slang`).
 pub const ACCENT: RGBA = RGBA::rgb(0xe8, 0x5a, 0x3c);

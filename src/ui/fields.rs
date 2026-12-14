@@ -6,6 +6,7 @@
 //! operation takes from the model and, clicked, reports a release.
 
 use iron_oxide::{
+    graphics::formats::RGBA,
     node, rect,
     ui::{
         Button, Container, ElementFlags, FlexAxis, NumberField, Segmented, Text, TextInput, Toggle, Ui, UiElement, UiUnit, Unit,
@@ -14,7 +15,7 @@ use iron_oxide::{
 
 use super::{
     caption, field_frame, gap, label,
-    theme::{ACCENT, BORDER, CORNER, DIM, FIELD},
+    theme::{ACCENT, BORDER, CORNER, DIM, FIELD, ITEM, PICKING},
 };
 use crate::render::Display;
 
@@ -67,12 +68,16 @@ enum Control {
     Choice(&'static [&'static str]),
     /// On or off, with this label; the value is 1 or 0.
     Switch(&'static str),
-    /// What is picked, as text (`FieldPanel::show_pick`); a click picks again.
+    /// A selection field: a box listing what is picked
+    /// (`FieldPanel::show_pick`); a click on it picks again.
     Pick,
 }
 
 /// Field codes in a message, past a panel's base message.
 const CODES: u16 = 32;
+/// The items of a selection field each have a message for their ×, past
+/// the field codes: this many per field.
+const ITEMS: u16 = 16;
 
 impl Field {
     pub const LOCATION: [Field; 3] = [Field::Location(0), Field::Location(1), Field::Location(2)];
@@ -199,11 +204,14 @@ impl Field {
                     border: [1; 4],
                     border_color: BORDER,
                     corner: [UiUnit::Px(CORNER); 4],
-                    padding: rect!(5, 6),
+                    padding: rect!(3, 3),
                     message,
                     ..Default::default()
                 },
-                node!(label(""), flags(ElementFlags::Transparent))
+                node!(
+                    Container { width: UiUnit::FILL, height: UiUnit::Fit, flex_axis: FlexAxis::Vertical, ..Default::default() },
+                    flags(ElementFlags::Transparent)
+                )
             ),
         }
     }
@@ -259,6 +267,8 @@ pub struct FieldPanel {
     base: u16,
     /// The fields shown and their elements' ids.
     fields: Vec<(Field, usize)>,
+    /// What each selection field shows: its items and whether it picks.
+    picks: Vec<(Field, Vec<String>, bool)>,
 }
 
 impl FieldPanel {
@@ -267,6 +277,7 @@ impl FieldPanel {
             name,
             base,
             fields: Vec::new(),
+            picks: Vec::new(),
         }
     }
 
@@ -340,21 +351,51 @@ impl FieldPanel {
         }
     }
 
-    /// Shows what pick field `field` holds, lit while it picks.
-    pub fn show_pick(&self, ui: &mut Ui, field: Field, text: &str, picking: bool) {
-        let id = self.fields.iter().find(|&&(f, _)| f == field).map(|&(_, id)| id);
-        let Some(mut button) = id.and_then(|id| ui.get_element(id)) else { return };
-        let border = if picking { ACCENT } else { BORDER };
-        let frame = button.downcast_mut::<Button>(ui);
-        let lit = frame.border_color != border;
-        frame.border_color = border;
-        if lit {
-            ui.color_changed();
-        }
-        if let Some(mut label) = button.child(0)
-            && label.downcast_mut::<Text>(ui).set_text(text)
+    /// The selection field and the item whose × an event's `message` names.
+    pub fn item(&self, message: u16) -> Option<(Field, usize)> {
+        let code = message.checked_sub(self.base + CODES).filter(|&c| c < CODES * ITEMS)?;
+        Some((Field::from_code(code / ITEMS)?, (code % ITEMS) as usize))
+    }
+
+    /// The message of the × of item `i` of selection field `field`.
+    pub fn item_message(&self, field: Field, i: usize) -> u16 {
+        self.base + CODES + field.code() * ITEMS + i as u16
+    }
+
+    /// Shows the items selection field `field` holds, each with an × where
+    /// `removable`, and lit with a line asking for picks while `picking`.
+    pub fn show_pick(&mut self, ui: &mut Ui, field: Field, items: &[String], removable: bool, picking: bool) {
+        let shown = self.picks.iter().position(|(f, ..)| *f == field);
+        if let Some(i) = shown
+            && self.picks[i].1 == items
+            && self.picks[i].2 == picking
         {
-            ui.layout_changed();
+            return;
+        }
+        let id = self.fields.iter().find(|&&(f, _)| f == field).map(|&(_, id)| id);
+        let Some(mut frame) = id.and_then(|id| ui.get_element(id)) else { return };
+        let button = frame.downcast_mut::<Button>(ui);
+        (button.border_color, button.color) = match picking {
+            true => (ACCENT, PICKING),
+            false => (BORDER, FIELD),
+        };
+        let Some(list) = frame.child(0) else { return };
+        ui.remove_all_elements(list);
+        if picking {
+            ui.add_child(item_row("Select in the viewport", Some(DIM), false), list);
+        } else if items.is_empty() {
+            ui.add_child(item_row("Nothing selected", Some(DIM), false), list);
+        }
+        for (i, item) in items.iter().enumerate().take(ITEMS as usize) {
+            let row = ui.add_child(item_row(item, None, true), list);
+            if let Some(row) = row.filter(|_| removable) {
+                ui.add_child(remove_button(self.item_message(field, i)), row);
+            }
+        }
+        ui.layout_changed();
+        match shown {
+            Some(i) => self.picks[i] = (field, items.to_vec(), picking),
+            None => self.picks.push((field, items.to_vec(), picking)),
         }
     }
 
@@ -368,6 +409,7 @@ impl FieldPanel {
 
     fn clear(&mut self, ui: &mut Ui) -> Option<iron_oxide::ui::UiRef> {
         self.fields.clear();
+        self.picks.clear();
         let panel = ui.get_element_by_name(self.name)?;
         ui.remove_all_elements(panel);
         Some(panel)
@@ -384,4 +426,40 @@ fn spacer() -> UiElement {
         },
         flags(ElementFlags::Transparent)
     )
+}
+
+/// A line of a selection field, in `color` (else the theme's text), on an
+/// item's fill where it is an item.
+fn item_row(text: &str, color: Option<RGBA>, item: bool) -> UiElement {
+    let mut text = label(text);
+    if let Some(color) = color {
+        text.color = color;
+    }
+    node!(
+        Container {
+            width: UiUnit::FILL,
+            height: UiUnit::Fit,
+            padding: rect!(3, 5),
+            margin: rect!(1, 0),
+            color: if item { ITEM } else { RGBA::rgba(0, 0, 0, 0) },
+            corner: [UiUnit::Px(CORNER); 4],
+            flex_axis: FlexAxis::Horizontal,
+            ..Default::default()
+        },
+        flags(ElementFlags::Transparent),
+        node!(
+            Container { width: UiUnit::Fill(1.0), height: UiUnit::Fit, ..Default::default() },
+            flags(ElementFlags::Transparent),
+            node!(text, flags(ElementFlags::Transparent))
+        )
+    )
+}
+
+/// The × that takes an item out of a selection field, reporting `message`.
+fn remove_button(message: u16) -> UiElement {
+    node!(
+        Button { width: UiUnit::Fit, height: UiUnit::Fit, padding: rect!(0, 3), color: RGBA::rgba(0, 0, 0, 0), message, ..Default::default() },
+        node!(Text { color: DIM, ..label("×") }, flags(ElementFlags::Transparent))
+    )
+    .with_tooltip("Take it out", "")
 }

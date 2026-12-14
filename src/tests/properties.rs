@@ -85,6 +85,17 @@ fn a_last_hole_changes_its_diameter_and_depth() {
 }
 
 #[test]
+fn a_selection_fields_items_have_messages_of_their_own() {
+    let [adjust, properties] = [crate::ui::adjust(), crate::ui::properties()];
+    for (field, i) in [(Field::Regions, 0), (Field::Regions, 15), (Field::Axis, 3)] {
+        let message = adjust.item_message(field, i);
+        assert_eq!(adjust.item(message), Some((field, i)));
+        assert_eq!(adjust.field(message), None, "an item is not its field");
+        assert_eq!(properties.item(message), None, "nor another panel's");
+    }
+}
+
+#[test]
 fn typed_values_take_units_into_the_shown_unit() {
     use crate::render::{Display, Unit};
     use iron_oxide::ui::parse_number;

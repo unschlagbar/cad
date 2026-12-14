@@ -9,13 +9,14 @@ use iron_oxide::ui::ValueChange;
 
 use super::{
     App,
+    redraw::RedrawFlags,
     extrude::Extrusion,
     revolve::Revolution,
     sweep::Sweep,
     waiting::Waiting,
 };
 use crate::{
-    doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Solid, Source, Space, TransformValue, op_name, transformed},
+    doc::{Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Selected, Solid, Source, Space, TransformValue, op_name, transformed},
     kernel::Shape,
     math::{Quat, Transform, Vec3},
     ui::{self, Field, FieldPanel, Row},
@@ -347,22 +348,42 @@ impl App {
         self.document_previewed(self.doc.mark_before_last());
     }
 
-    /// Shows what the last operation's pick fields hold, the one picking lit.
+    /// Shows what the last operation's selection fields hold, the one
+    /// picking lit: a region by its place among its sketch's, the axis by
+    /// its entity.
     pub(super) fn show_picks(&mut self) {
         let Some(op) = &self.panels.last_op else { return };
         let Some(sweep) = op.sweep() else { return };
         let picking = self.waiting.as_ref().and_then(Waiting::field);
-        let regions = match sweep.regions.len() {
-            1 => "1 region".to_string(),
-            n => format!("{n} regions"),
-        };
-        let panel = &self.panels.adjust;
-        panel.show_pick(&mut self.ui, Field::Regions, &regions, picking == Some(Field::Regions));
+        let all = self.doc.regions(sweep.sketch);
+        let regions: Vec<String> = (sweep.regions.iter())
+            .map(|name| match all.iter().position(|r| r.name == *name) {
+                Some(i) => format!("Region {}", i + 1),
+                None => "Region (gone)".to_string(),
+            })
+            .collect();
+        let panel = &mut self.panels.adjust;
+        panel.show_pick(&mut self.ui, Field::Regions, &regions, regions.len() > 1, picking == Some(Field::Regions));
         if let LastOp::Revolve(values) = op {
             let reference = self.doc.sketch(sweep.sketch).is_some_and(|s| s.is_reference(values.axis));
             let axis = format!("{} {}", if reference { "Edge" } else { "Line" }, values.axis.0);
-            panel.show_pick(&mut self.ui, Field::Axis, &axis, picking == Some(Field::Axis));
+            panel.show_pick(&mut self.ui, Field::Axis, &[axis], false, picking == Some(Field::Axis));
         }
+    }
+
+    /// The × of item `i` of a selection field: takes the region out.
+    pub(super) fn remove_pick_item(&mut self, field: Field, i: usize) {
+        let Some(mut op) = self.panels.last_op.clone() else { return };
+        let Some(sweep) = op.sweep_mut() else { return };
+        if field != Field::Regions || i >= sweep.regions.len() || sweep.regions.len() == 1 {
+            return;
+        }
+        let name = sweep.regions.remove(i);
+        let sketch = sweep.sketch;
+        if self.selection.remove(&[Selected::Region(sketch, name)]) {
+            self.redraw.mark(RedrawFlags::SELECTION);
+        }
+        self.amend_last_op(op);
     }
 
     /// Shows new values of the operation the panel was built for.

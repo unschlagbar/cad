@@ -56,6 +56,9 @@ impl App {
                 (message, UiEvent::Release(MouseButton::Left)) if let Some(field) = self.panels.adjust.field(message) => {
                     self.pick_field_clicked(field)
                 }
+                (message, UiEvent::Release(MouseButton::Left)) if let Some((field, i)) = self.panels.adjust.item(message) => {
+                    self.remove_pick_item(field, i)
+                }
                 (message, UiEvent::Toggle(on)) => self.field_changed(message, ValueChange::Commit(f64::from(u8::from(on)))),
                 _ => {}
             }
