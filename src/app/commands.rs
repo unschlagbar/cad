@@ -266,11 +266,7 @@ impl App {
                     self.frame_view(sphere);
                 }
             }
-            Action::View(view) => {
-                let mut to = self.view.heading();
-                to.look(view);
-                self.set_view(to);
-            }
+            Action::View(view) => self.look(view),
             Action::ToggleOrthographic => {
                 self.view.stop();
                 self.view.camera.orthographic = !self.view.camera.orthographic;

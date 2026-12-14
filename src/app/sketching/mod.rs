@@ -22,7 +22,7 @@ use crate::{
     doc::{FeatureKind, OriginPlane, Selected, SketchFeature, SketchPlane},
     kernel::Element,
     math::{Vec3, ray_plane},
-    render::{Renderer, sketch_marks},
+    render::{Renderer, ViewPreset, sketch_marks},
     sketch::{Constraint, ConstraintId, ConstraintKind, Item, Refused, Sketch},
     ui,
 };
@@ -84,11 +84,12 @@ impl App {
         self.refresh_hover();
     }
 
-    /// Leaves sketch mode; the regions selected in it stay selected, for
-    /// the tools that take them.
+    /// Leaves sketch mode and turns the view to isometric; the regions
+    /// selected in it stay selected, for the tools that take them.
     pub(super) fn leave_sketch(&mut self) {
         self.cancel_sketch_drag();
         let Some(mode) = self.sketching.take() else { return };
+        self.look(ViewPreset::Iso);
         if let Some(feature) = mode.feature
             && self.selection.mode().picks_sheets()
         {

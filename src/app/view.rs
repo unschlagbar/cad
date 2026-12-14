@@ -13,7 +13,7 @@ use super::{
 use crate::{
     doc::OriginPlane,
     math::{Transform, Vec3},
-    render::{OrbitCamera, Renderer},
+    render::{OrbitCamera, Renderer, ViewPreset},
 };
 
 /// How long a view change animates.
@@ -65,6 +65,13 @@ impl App {
             false => self.view.camera = to,
         }
         self.redraw.mark(RedrawFlags::CAMERA);
+    }
+
+    /// Turns the view to a preset direction around the same centre.
+    pub(super) fn look(&mut self, preset: ViewPreset) {
+        let mut to = self.view.heading();
+        to.look(preset);
+        self.set_view(to);
     }
 
     /// Turns the view toward a sphere and fits it in, from where the view
