@@ -908,6 +908,7 @@ impl Pipelines {
                     // the faces hide what is behind them, and among the parts the
                     // one drawn last wins.
                     depth_write: faces,
+                    blend: false,
                 };
                 pipeline::create(base, render_pass, layout, &desc)
             };

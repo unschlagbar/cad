@@ -1,0 +1,103 @@
+// The grid floor on Z = 0: one triangle over the viewport, and per pixel the
+// point where its ray meets the ground, found through the inverse of the
+// projection and the view (both relative to the eye).
+
+// Matches `GridPush` in `src/render/grid.rs`.
+struct Push
+{
+    float4x4 eyeFromClip;
+    // The eye in the world; w: millimetres per display unit.
+    float4 eye;
+    // The viewport's offset and size, physical pixels.
+    float4 viewport;
+    // From the eye, where the grid has faded out.
+    float fade;
+    // Half a line's width, physical pixels.
+    float halfWidth;
+    uint xColor;
+    uint yColor;
+};
+
+[[vk::push_constant]]
+ConstantBuffer<Push> push;
+
+// The smallest cell a level of lines is drawn at, in pixels; ten times it,
+// it is drawn in full.
+static const float MIN_CELL = 8.0;
+static const float3 LINE = float3(0.62, 0.61, 0.59);
+static const float LINE_ALPHA = 0.32;
+static const float AXIS_ALPHA = 0.9;
+
+struct VSOutput
+{
+    float4 position : SV_Position;
+};
+
+[shader("vertex")]
+VSOutput vsmain(uint id : SV_VertexID)
+{
+    VSOutput output;
+    float2 corner = float2((id << 1) & 2, id & 2);
+    output.position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
+    return output;
+}
+
+struct FSOutput
+{
+    float4 color : SV_Target;
+    float depth : SV_Depth;
+};
+
+float4 unpack(uint c)
+{
+    return float4((c >> uint4(0, 8, 16, 24)) & 0xff) / 255.0;
+}
+
+// How much of the pixel the lines every `spacing` cover, from the ground
+// point `p` and its millimetres per pixel `perPixel` on each axis.
+float lines(float2 p, float2 perPixel, float spacing)
+{
+    float2 off = abs(frac(p / spacing + 0.5) - 0.5) * spacing / perPixel;
+    float2 cover = saturate(push.halfWidth + 0.5 - off);
+    return max(cover.x, cover.y);
+}
+
+[shader("fragment")]
+FSOutput fsmain(VSOutput input)
+{
+    float2 ndc = (input.position.xy - push.viewport.xy) / push.viewport.zw * 2.0 - 1.0;
+    // Two points of the pixel's ray, homogeneous: on the near plane (depth 1)
+    // and at depth 0.5. Their mix by `s` lies at depth 1 - s / 2.
+    float4 a = mul(push.eyeFromClip, float4(ndc, 1.0, 1.0));
+    float4 b = mul(push.eyeFromClip, float4(ndc, 0.5, 1.0));
+    float ha = a.z + push.eye.z * a.w;
+    float hb = b.z + push.eye.z * b.w;
+    float s = ha / (ha - hb);
+    float4 h = lerp(a, b, s);
+    float3 fromEye = h.xyz / h.w;
+    float2 p = fromEye.xy + push.eye.xy;
+
+    float2 perPixel = max(fwidth(p), 1e-12);
+    float unit = push.eye.w;
+    float lod = log10(MIN_CELL * max(perPixel.x, perPixel.y) / unit);
+    float level = ceil(lod);
+    float minor = unit * pow(10.0, level);
+    float grid = max(lines(p, perPixel, minor) * (level - lod), lines(p, perPixel, minor * 10.0));
+
+    float fade = 1.0 - smoothstep(push.fade * 0.25, push.fade, length(fromEye));
+    float4 color = float4(LINE, grid * LINE_ALPHA * fade);
+    float2 axis = saturate(push.halfWidth + 0.5 - abs(p.yx) / perPixel.yx);
+    float4 x = unpack(push.xColor);
+    float4 y = unpack(push.yColor);
+    color = lerp(color, float4(x.rgb, AXIS_ALPHA * fade), axis.x);
+    color = lerp(color, float4(y.rgb, AXIS_ALPHA * fade), axis.y);
+
+    // Behind the near plane, or beyond infinity: above the horizon. Tested
+    // last, so the derivatives above see every pixel of a quad.
+    if (!(s >= 0.0 && s < 2.0))
+        discard;
+    FSOutput output;
+    output.color = color;
+    output.depth = 1.0 - s * 0.5;
+    return output;
+}

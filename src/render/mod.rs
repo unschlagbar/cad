@@ -8,6 +8,7 @@ mod camera;
 mod display;
 mod gizmo;
 mod gpu_time;
+mod grid;
 mod memory;
 pub(crate) mod pacing;
 pub(crate) mod pick;
@@ -60,6 +61,7 @@ pub use gizmo::Handle;
 use gpu_time::GpuTimer;
 use pick::Picker;
 use present::Presenter;
+use grid::Grid;
 use scene_pass::ScenePass;
 
 /// The `Canvas` id of the 3D viewport.
@@ -92,6 +94,7 @@ pub struct Renderer {
     projection: HostBuffer,
 
     bodies: Bodies,
+    grid: Grid,
     pick_pass: RenderPass,
     /// One pixel under the cursor.
     picker: Picker,
@@ -141,6 +144,8 @@ pub struct Scene<'a> {
     pub tool_guide: Option<ToolGuide<'a>>,
     /// The sketch being edited.
     pub sketch: Option<EditedSketch<'a>>,
+    /// Whether the grid floor shows.
+    pub grid: bool,
 }
 
 /// What lies under the cursor.
@@ -290,6 +295,7 @@ impl Renderer {
             },
         );
         let bodies = Bodies::new(&base, scene.render_pass, pick_pass);
+        let grid = Grid::new(&base, scene.render_pass);
         let presenter = Presenter::new(&base);
         let gpu_timer = GpuTimer::new(&base);
         let mut this = Self {
@@ -311,6 +317,7 @@ impl Renderer {
             font_atlas,
             projection,
             bodies,
+            grid,
             pick_pass,
             picker,
             box_picker: None,
@@ -792,6 +799,10 @@ impl Renderer {
                 let projection = scene.camera.projection(aspect);
                 let push = ScenePush::new(scene.camera, projection, area.extent, scale_factor);
                 self.bodies.draw(cmd, &push, scene.highlights, scale_factor);
+                if scene.grid {
+                    let unit = scene.display.unit.to_mm(1.0);
+                    self.grid.draw(cmd, scene.camera, projection, area, unit, scale_factor);
+                }
                 cmd.end_render_pass();
             }
             None => {
@@ -837,6 +848,7 @@ impl Renderer {
         let _ = device.wait_idle();
 
         self.bodies.destroy(device);
+        self.grid.destroy(device);
         self.picker.destroy(device);
         if let Some(timer) = &self.gpu_timer {
             timer.destroy(device);

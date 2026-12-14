@@ -345,6 +345,8 @@ impl App {
             gizmo,
             tool_guide,
             sketch: self.sketching.as_ref().map(sketching::SketchMode::edited),
+            // While sketching, only on a plane parallel to the floor.
+            grid: (self.sketching.as_ref()).is_none_or(|mode| mode.frame.rotation.rotate(Vec3::Z).z.abs() > 1.0 - 1e-9),
         };
         let timing = match renderer.draw_frame(&mut self.ui, &scene) {
             Ok(Some(timing)) => timing,
