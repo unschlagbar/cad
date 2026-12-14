@@ -227,4 +227,29 @@ impl Sketch {
         };
         dimension.fits(self).then_some(dimension)
     }
+
+    /// How far apart two points or a line's ends lie along the sketch's x
+    /// axis, or its y axis where `vertical`, at its current size, the points
+    /// in the order that makes it positive; `None` for another selection or
+    /// where the two are level along that axis.
+    pub fn axis_dimension(&self, selected: &[EntityId], vertical: bool) -> Option<Constraint> {
+        let (a, b) = self.span_ends(selected)?;
+        let k = usize::from(vertical);
+        let offset = self.point(b)?[k] - self.point(a)?[k];
+        let (a, b) = if offset < 0.0 { (b, a) } else { (a, b) };
+        let dimension = Constraint::AxisDistance { a, b, vertical, value: offset.abs() };
+        (offset.abs() > 1e-9 && dimension.fits(self)).then_some(dimension)
+    }
+
+    /// The two points `selected` spans: two points, or a line's ends.
+    pub fn span_ends(&self, selected: &[EntityId]) -> Option<(EntityId, EntityId)> {
+        match *selected {
+            [a, b] if self.point(a).is_some() && self.point(b).is_some() => Some((a, b)),
+            [line] => match *self.entities.get(&line)? {
+                Entity::Line { start, end } => Some((start, end)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }

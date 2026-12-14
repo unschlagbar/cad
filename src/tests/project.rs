@@ -50,6 +50,9 @@ fn project() -> Document {
     let circle = sketch.add_circle(Sketch::ORIGIN, 0.1).unwrap();
     sketch.constrain(Constraint::Tangent { a: line, b: circle, inside: false }).unwrap();
     let ring = sketch.add_point([0.6, 0.6]);
+    for vertical in [false, true] {
+        sketch.constrain(sketch.axis_dimension(&[ring, Sketch::ORIGIN], vertical).unwrap()).unwrap();
+    }
     let ring = sketch.add_circle(ring, 0.05).unwrap();
     assert!(sketch.toggle_construction(&[line]));
     let names: Vec<_> = sketch.profiles().iter().map(|r| r.name()).collect();

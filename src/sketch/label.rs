@@ -6,8 +6,9 @@ use super::{Constraint, ConstraintId, Entity, Sketch};
 /// What a dimension measures, in the sketch's coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Measured {
-    /// A length or distance from one place to another.
-    Span([f64; 2], [f64; 2]),
+    /// A length or distance from one place to another, measured along the
+    /// unit direction `along`: the way from one to the other, or an axis.
+    Span { from: [f64; 2], to: [f64; 2], along: [f64; 2] },
     /// A circle's or arc's radius or diameter.
     Curve { center: [f64; 2], radius: f64 },
     /// The turn from one line's direction to another's, counter-clockwise,
@@ -17,15 +18,18 @@ pub enum Measured {
 }
 
 impl Measured {
+    /// The span from `from` to `to`, measured along the way between them.
+    pub fn span(from: [f64; 2], to: [f64; 2]) -> Self {
+        let d = [to[0] - from[0], to[1] - from[1]];
+        let length = d[0].hypot(d[1]);
+        let along = if length > 0.0 { [d[0] / length, d[1] / length] } else { [1.0, 0.0] };
+        Self::Span { from, to, along }
+    }
+
     /// The frame a label is kept in: its origin and its x axis.
     fn frame(&self) -> ([f64; 2], [f64; 2]) {
         match *self {
-            Self::Span(a, b) => {
-                let d = [b[0] - a[0], b[1] - a[1]];
-                let length = d[0].hypot(d[1]);
-                let along = if length > 0.0 { [d[0] / length, d[1] / length] } else { [1.0, 0.0] };
-                ([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], along)
-            }
+            Self::Span { from, to, along } => ([(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0], along),
             Self::Curve { center, .. } => (center, [1.0, 0.0]),
             Self::Angle { at, from, .. } => (at, [from.cos(), from.sin()]),
         }
@@ -42,14 +46,18 @@ impl Sketch {
         Some(match *constraint {
             Constraint::Length { line, .. } => {
                 let (a, b) = ends(line)?;
-                Measured::Span(a, b)
+                Measured::span(a, b)
             }
-            Constraint::Distance { a, b, .. } => Measured::Span(self.point(a)?, self.point(b)?),
+            Constraint::Distance { a, b, .. } => Measured::span(self.point(a)?, self.point(b)?),
+            Constraint::AxisDistance { a, b, vertical, .. } => {
+                let along = if vertical { [0.0, 1.0] } else { [1.0, 0.0] };
+                Measured::Span { from: self.point(a)?, to: self.point(b)?, along }
+            }
             Constraint::LineDistance { point, line, .. } => {
                 let ((a, b), q) = (ends(line)?, self.point(point)?);
                 let d = [b[0] - a[0], b[1] - a[1]];
                 let t = ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]);
-                Measured::Span([a[0] + d[0] * t, a[1] + d[1] * t], q)
+                Measured::span([a[0] + d[0] * t, a[1] + d[1] * t], q)
             }
             Constraint::Radius { curve, .. } | Constraint::Diameter { curve, .. } => {
                 let center = match *self.entity(curve)? {

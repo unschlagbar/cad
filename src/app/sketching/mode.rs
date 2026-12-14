@@ -108,6 +108,9 @@ pub struct SketchMode {
     /// A dimension whose value is being typed, and the text so far; none
     /// before the first key, while its value shows selected.
     editing: Option<(ConstraintId, Option<String>)>,
+    /// A dimension `D` added, shown but not in the document until Enter or
+    /// a click.
+    placing: Option<Placing>,
     /// The last click without a tool, for double clicks.
     last_click: Option<(Item, Instant)>,
     /// Where the hovered dimension's label stands.
@@ -131,6 +134,18 @@ struct Drag {
     /// Where the press was, and whether the pointer has left it.
     from: [f64; 2],
     moved: bool,
+}
+
+/// A new dimension that follows the pointer: where its label goes, and
+/// for two points or a line what it measures, along the way between them,
+/// or across them horizontally where the pointer is above or below them,
+/// vertically where it is beside them.
+struct Placing {
+    /// What it dimensions.
+    selected: Vec<EntityId>,
+    /// The pointer when it started; the label follows once it left.
+    from: Option<[f64; 2]>,
+    label: Option<[f64; 2]>,
 }
 
 enum Dragged {
@@ -162,6 +177,7 @@ impl SketchMode {
             selected: Vec::new(),
             regions: Vec::new(),
             editing: None,
+            placing: None,
             last_click: None,
             hovered_label: None,
             guides: Vec::new(),
@@ -220,7 +236,6 @@ impl SketchMode {
             Item::Region(name) => regions.iter().any(|r| r.name == *name),
         };
         self.selected.retain(exists);
-        self.editing.take_if(|(id, _)| base.constraint(*id).is_none());
         self.placed.retain(|anchor| match *anchor {
             Anchor::Point(p) | Anchor::On { curve: p, .. } => base.entity(p).is_some(),
             Anchor::Free(_) => true,
@@ -230,6 +245,11 @@ impl SketchMode {
         self.base = base;
         self.references = references;
         self.update_shown();
+        if let Some((id, _)) = self.editing
+            && self.shown().constraint(id).is_none()
+        {
+            self.editing = None;
+        }
     }
 
     /// What is shown: the sketch, with the running tool's next curve.
@@ -275,6 +295,14 @@ impl SketchMode {
                 self.guides.clear();
             }
         }
+        if let (Some(placing), Some(at)) = (&mut self.placing, at)
+            && placing.from.is_none_or(|from| (at[0] - from[0]).hypot(at[1] - from[1]) >= reach * 0.5)
+        {
+            placing.from = None;
+            placing.label = Some(at);
+            self.update_shown();
+            return true;
+        }
         if self.drawing().is_some() {
             self.update_shown();
             return true;
@@ -305,10 +333,18 @@ impl SketchMode {
         aligned
     }
 
-    /// Draws the running tool's curve from the placed points to the cursor.
+    /// Shows the dimension being placed, else draws the running tool's
+    /// curve from the placed points to the cursor.
     fn update_shown(&mut self) {
-        let next = match (self.drawing(), self.cursor_anchor) {
-            (Some(tool), Some(cursor)) if !self.placed.is_empty() => {
+        let placed = self.placed_dimension();
+        if let Some((_, id)) = placed
+            && let Some((edited, _)) = &mut self.editing
+        {
+            *edited = id;
+        }
+        let next = match (placed, self.drawing(), self.cursor_anchor) {
+            (Some((sketch, _)), ..) => Some(sketch),
+            (None, Some(tool), Some(cursor)) if !self.placed.is_empty() => {
                 let mut anchors = self.placed.clone();
                 anchors.push(cursor);
                 draw(&self.base, tool, &anchors)
@@ -508,6 +544,7 @@ impl SketchMode {
     pub fn back(&mut self) -> bool {
         if self.editing.is_some() {
             self.editing = None;
+            self.placing = None;
         } else if !self.placed.is_empty() {
             self.placed.clear();
         } else if self.tool.is_some() {
@@ -568,23 +605,66 @@ impl SketchMode {
         Ok(sketch)
     }
 
-    /// `D`: the sketch with the dimension that measures the selection, whose
-    /// value is then typed; `None` when the selection takes none.
-    pub fn dimensioned(&mut self) -> Option<Result<Sketch, Refused>> {
-        let dimension = self.base.dimension(&self.selected_entities())?;
-        let mut sketch = self.base.clone();
-        Some(sketch.constrain(dimension).map(|id| {
-            self.selected.clear();
-            self.editing = Some((id, None));
-            sketch
-        }))
+    /// `D`: places the dimension that measures the selection, which then
+    /// follows the pointer while its value is typed; `None` when the
+    /// selection takes none, a refusal when it takes none more.
+    pub fn dimensioned(&mut self) -> Option<Result<(), Refused>> {
+        let selected = self.selected_entities();
+        let aligned = self.base.dimension(&selected);
+        if aligned.is_none() && self.base.span_ends(&selected).is_none() {
+            return None;
+        }
+        self.placing = Some(Placing { selected, from: self.pointer, label: None });
+        self.editing = Some((ConstraintId(0), None));
+        if self.placed_dimension().is_none() {
+            self.placing = None;
+            self.editing = None;
+            let refused = aligned.map_or(Refused::Invalid, |d| self.base.clone().constrain(d).err().unwrap_or(Refused::Invalid));
+            return Some(Err(refused));
+        }
+        self.selected.clear();
+        self.update_shown();
+        Some(Ok(()))
+    }
+
+    /// Whether a dimension `D` added is being placed.
+    pub fn placing(&self) -> bool {
+        self.placing.is_some()
+    }
+
+    /// The sketch with the dimension being placed and its id: what the
+    /// pointer chooses, else the first the sketch takes of the way between
+    /// the points, horizontally and vertically, its label at the pointer.
+    fn placed_dimension(&self) -> Option<(Sketch, ConstraintId)> {
+        let placing = self.placing.as_ref()?;
+        let selected = &placing.selected;
+        let across = |vertical| self.base.axis_dimension(selected, vertical);
+        let chosen = placing.label.and_then(|at| {
+            let (a, b) = self.base.span_ends(selected)?;
+            let (p, q) = (self.base.point(a)?, self.base.point(b)?);
+            let within = |k: usize| at[k] >= p[k].min(q[k]) && at[k] <= p[k].max(q[k]);
+            match (within(0), within(1)) {
+                (true, false) => across(false),
+                (false, true) => across(true),
+                _ => None,
+            }
+        });
+        let fallbacks = [self.base.dimension(selected), across(false), across(true)];
+        chosen.into_iter().chain(fallbacks.into_iter().flatten()).find_map(|dimension| {
+            let mut sketch = self.base.clone();
+            let id = sketch.constrain(dimension).ok()?;
+            if let Some(at) = placing.label {
+                sketch.place_label(id, at);
+            }
+            Some((sketch, id))
+        })
     }
 
     /// The dimension being typed, its constraint and the text so far (none
     /// before the first key).
     pub fn editing(&self) -> Option<(&Constraint, Option<&str>)> {
         let (id, text) = self.editing.as_ref()?;
-        Some((self.base.constraint(*id)?, text.as_deref()))
+        Some((self.shown().constraint(*id)?, text.as_deref()))
     }
 
     /// Types `text`; the first key replaces the value shown.
@@ -603,10 +683,24 @@ impl SketchMode {
 
     /// Ends typing: the sketch with the dimension at `value`, `None` for no
     /// change.
+    /// A dimension being placed goes in at `value`, or as it measures; on
+    /// a refusal it stays placed, its text cleared.
     pub fn finish_editing(&mut self, value: Option<f64>) -> Option<Result<Sketch, Refused>> {
         let (id, _) = self.editing.take()?;
-        let mut sketch = self.base.clone();
-        Some(sketch.set_value(id, value?).map(|()| sketch))
+        if self.placing.is_none() {
+            let mut sketch = self.base.clone();
+            return Some(sketch.set_value(id, value?).map(|()| sketch));
+        }
+        let mut sketch = self.shown().clone();
+        let set = value.map_or(Ok(()), |value| sketch.set_value(id, value));
+        match set {
+            Ok(()) => {
+                self.placing = None;
+                self.update_shown();
+            }
+            Err(_) => self.editing = Some((id, None)),
+        }
+        Some(set.map(|()| sketch))
     }
 
     /// The command that makes the document hold `sketch`, without the
@@ -647,7 +741,14 @@ impl SketchMode {
     pub fn write_status(&self, t: &mut String, separator: &str) -> std::fmt::Result {
         write!(t, "Sketch{separator}")?;
         if let Some((constraint, _)) = self.editing() {
-            return write!(t, "{}{separator}Type the value{separator}Enter set{separator}Esc keep", constraint.name());
+            return match self.placing {
+                Some(_) => write!(
+                    t,
+                    "{}{separator}Move to place: beside measures upright, above or below level{separator}Type the value{separator}Enter or click set{separator}Esc drop",
+                    constraint.name()
+                ),
+                None => write!(t, "{}{separator}Type the value{separator}Enter set{separator}Esc keep", constraint.name()),
+            };
         }
         match self.tool {
             Some(Tool::Constrain(kind)) => {

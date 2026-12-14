@@ -246,6 +246,10 @@ impl Constraint {
                 [m[0] - (a[0] + b[0]) * 0.5, m[1] - (a[1] + b[1]) * 0.5]
             }
             Distance { a, b, value } => [length(sub(local.point(a), local.point(b))) - Dual::constant(value), zero],
+            AxisDistance { a, b, vertical, value } => {
+                let k = usize::from(vertical);
+                [local.point(b)[k] - local.point(a)[k] - Dual::constant(value), zero]
+            }
             LineDistance { point, line, value } => {
                 let ([a, b], p) = (local.line(line), local.point(point));
                 [(cross(sub(b, a), sub(p, a)) / length(sub(b, a))).abs() - Dual::constant(value), zero]

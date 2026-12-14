@@ -155,6 +155,9 @@ impl App {
     /// hovered item is selected.
     pub(super) fn sketch_press(&mut self, toggle: bool) {
         let Some(mode) = &mut self.sketching else { return };
+        if mode.placing() {
+            return self.finish_sketch_value();
+        }
         if !toggle && mode.start_drag() {
             return;
         }
@@ -264,7 +267,7 @@ impl App {
     pub(super) fn sketch_dimension(&mut self) {
         let Some(mode) = &mut self.sketching else { return };
         match mode.dimensioned() {
-            Some(Ok(sketch)) => self.commit_sketch(sketch),
+            Some(Ok(())) => {}
             Some(Err(refused)) => self.notice = Some(refusal(mode.shown(), "dimension", &refused)),
             None => self.notice = Some("D dimensions a line, two points, a point and a line, two lines or a curve".into()),
         }
@@ -300,30 +303,14 @@ impl App {
     /// key it does not take.
     pub(super) fn type_into_sketch(&mut self, key: &KeyEvent) -> bool {
         let Some(mode) = &mut self.sketching else { return false };
-        let Some((constraint, typed)) = mode.editing().map(|(c, t)| (c.clone(), t.map(str::to_owned))) else { return false };
+        if mode.editing().is_none() {
+            return false;
+        }
         if key.state != ElementState::Pressed {
             return !matches!(key.logical_key, Key::Named(NamedKey::Tab));
         }
         match &key.logical_key {
-            Key::Named(NamedKey::Enter) => {
-                let angle = matches!(constraint, Constraint::Angle { .. });
-                let units = if angle { ui::angle_units() } else { ui::length_units(&self.display) };
-                let typed = typed.unwrap_or_default();
-                let value = match (typed.is_empty(), parse_number(&typed, &units)) {
-                    (true, _) => None,
-                    (false, Some(shown)) if angle => Some(shown.to_radians()),
-                    (false, Some(shown)) => Some(self.display.unit.to_mm(shown)),
-                    (false, None) => {
-                        self.notice = Some(format!("{typed} is not a number"));
-                        return true;
-                    }
-                };
-                match mode.finish_editing(value) {
-                    Some(Ok(sketch)) => self.commit_sketch(sketch),
-                    Some(Err(refused)) => self.notice = Some(refusal(mode.shown(), "value", &refused)),
-                    None => {}
-                }
-            }
+            Key::Named(NamedKey::Enter) => self.finish_sketch_value(),
             Key::Named(NamedKey::Backspace) => mode.backspace(),
             Key::Named(NamedKey::Escape) => {
                 mode.back();
@@ -335,6 +322,30 @@ impl App {
         }
         self.redraw.mark(RedrawFlags::OVERLAY);
         true
+    }
+
+    /// Enter, or a click while a dimension is placed: sets the value typed
+    /// (`5`, `12/2 + 3mm`, `30°`), or places the dimension as it measures.
+    fn finish_sketch_value(&mut self) {
+        let Some(mode) = &mut self.sketching else { return };
+        let Some((constraint, typed)) = mode.editing().map(|(c, t)| (c.clone(), t.unwrap_or_default().to_owned())) else { return };
+        let angle = matches!(constraint, Constraint::Angle { .. });
+        let units = if angle { ui::angle_units() } else { ui::length_units(&self.display) };
+        let value = match (typed.is_empty(), parse_number(&typed, &units)) {
+            (true, _) => None,
+            (false, Some(shown)) if angle => Some(shown.to_radians()),
+            (false, Some(shown)) => Some(self.display.unit.to_mm(shown)),
+            (false, None) => {
+                self.notice = Some(format!("{typed} is not a number"));
+                return;
+            }
+        };
+        match mode.finish_editing(value) {
+            Some(Ok(sketch)) => self.commit_sketch(sketch),
+            Some(Err(refused)) => self.notice = Some(refusal(mode.shown(), "value", &refused)),
+            None => {}
+        }
+        self.redraw.mark(RedrawFlags::OVERLAY);
     }
 
     pub(super) fn sketch_delete(&mut self) {

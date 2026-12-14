@@ -539,3 +539,18 @@ fn construction_curves_bound_no_region() {
     let origin = vec![(Sketch::ORIGIN, Entity::Point { at: [0.0, 0.0] })];
     assert!(Sketch::restore(origin, vec![], vec![], vec![], vec![Sketch::ORIGIN], 1, 0).is_err(), "only curves are construction");
 }
+
+#[test]
+fn an_axis_dimension_orders_its_points_and_holds_one_axis() {
+    let mut sketch = Sketch::new();
+    let (line, a, b) = line(&mut sketch, [3.0, 4.0], [1.0, 1.0]);
+    assert_eq!(sketch.axis_dimension(&[line], false), Some(Constraint::AxisDistance { a: b, b: a, vertical: false, value: 2.0 }));
+    let level = sketch.add_point([5.0, 4.0]);
+    assert_eq!(sketch.axis_dimension(&[a, level], true), None, "level points have no height");
+    let tall = sketch.axis_dimension(&[a, b], true).unwrap();
+    let id = sketch.constrain(tall).unwrap();
+    sketch.set_value(id, 5.0).unwrap();
+    let [p, q] = [a, b].map(|id| sketch.point(id).unwrap());
+    assert!((p[1] - q[1] - 5.0).abs() < 1e-9, "{p:?} {q:?}");
+    assert_eq!(sketch.constraint(id).unwrap().name(), "Vertical distance");
+}

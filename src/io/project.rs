@@ -291,6 +291,8 @@ fn constraint_tag(constraint: &Constraint) -> u8 {
         Angle { .. } => 15,
         Radius { .. } => 16,
         Diameter { .. } => 17,
+        AxisDistance { vertical: false, .. } => 18,
+        AxisDistance { vertical: true, .. } => 19,
     }
 }
 
@@ -497,7 +499,7 @@ fn get_constraint(r: &mut Cursor<&[u8]>) -> Result<Constraint, Error> {
     let count = match tag {
         3 | 4 | 14 | 16 | 17 => 1,
         10 => 3,
-        0..=17 => 2,
+        0..=19 => 2,
         _ => return Err(broken("a sketch's constraint")),
     };
     let e: Vec<EntityId> = (0..count).map(|_| get::<u32>(r).map(EntityId)).collect::<Result<_, _>>()?;
@@ -520,7 +522,8 @@ fn get_constraint(r: &mut Cursor<&[u8]>) -> Result<Constraint, Error> {
         14 => Length { line: e[0], value: value()? },
         15 => Angle { a: e[0], b: e[1], value: value()? },
         16 => Radius { curve: e[0], value: value()? },
-        _ => Diameter { curve: e[0], value: value()? },
+        17 => Diameter { curve: e[0], value: value()? },
+        _ => AxisDistance { a: e[0], b: e[1], vertical: tag == 19, value: value()? },
     })
 }
 

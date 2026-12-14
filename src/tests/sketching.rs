@@ -124,20 +124,19 @@ fn a_dimension_takes_the_value_typed_and_a_double_click_types_it_again() {
         other => panic!("{other:?}"),
     };
     mode.click(false, Instant::now());
-    let sketch = mode.dimensioned().unwrap().unwrap();
-    let command = mode.command(&mut doc, sketch);
-    doc.commit(command);
-    mode.refresh(&doc);
+    mode.dimensioned().unwrap().unwrap();
     let (constraint, typed) = mode.editing().unwrap();
     assert_eq!((constraint.clone(), typed), (Constraint::Length { line, value: 3.0 }, None), "the value shows selected");
     mode.type_text("4");
     mode.backspace();
     mode.type_text("5");
     assert_eq!(mode.editing().unwrap().1, Some("5"), "the first key replaced it");
+    let steps = doc.history().count();
     let sketch = mode.finish_editing(Some(5.0)).unwrap().unwrap();
     let command = mode.command(&mut doc, sketch);
     doc.commit(command);
     mode.refresh(&doc);
+    assert_eq!(doc.history().count(), steps + 1, "the dimension and its value are one step");
     assert!(sketch_of(&doc, &mode).constraints().any(|(_, c)| *c == Constraint::Length { line, value: 5.0 }));
     // Its mark under the cursor, clicked twice: typing again.
     let id = sketch_of(&doc, &mode).constraints().find(|(_, c)| c.value().is_some()).unwrap().0;
@@ -233,11 +232,11 @@ fn a_label_is_dragged_and_a_press_that_stays_is_a_click() {
     mode.set_tool(None);
     mode.hover(Some([2.5, 1.0]), REACH, None);
     mode.click(false, Instant::now());
-    let sketch = mode.dimensioned().unwrap().unwrap();
+    mode.dimensioned().unwrap().unwrap();
+    let sketch = mode.finish_editing(None).unwrap().unwrap();
     let command = mode.command(&mut doc, sketch);
     doc.commit(command);
     mode.refresh(&doc);
-    mode.back();
     let id = sketch_of(&doc, &mode).constraints().find(|(_, c)| c.value().is_some()).unwrap().0;
     // Pressed on the label standing at (2.5, 1.3), a little off its middle.
     mode.hover(Some([2.6, 1.3]), REACH, Some((id, Some([2.5, 1.3]))));
@@ -374,4 +373,45 @@ fn q_makes_the_selected_curves_construction_as_one_step() {
     let sketch = sketch_of(&doc, &mode);
     assert_eq!(sketch.construction().count(), 1);
     assert!(sketch.profiles().is_empty(), "the rectangle is open without its side");
+}
+
+#[test]
+fn a_new_dimension_measures_as_the_pointer_lies_beside_above_or_along() {
+    // A roof's slope from a corner to its tip.
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
+    click(&mut doc, &mut mode, [1.0, 1.0]);
+    click(&mut doc, &mut mode, [3.0, 4.0]);
+    mode.set_tool(None);
+    mode.hover(Some([2.0, 2.5]), REACH, None);
+    mode.click(false, Instant::now());
+    let steps = doc.history().count();
+    mode.dimensioned().unwrap().unwrap();
+    assert!(matches!(mode.editing().unwrap().0, Constraint::Length { .. }), "along it until the pointer moves");
+    mode.hover(Some([6.0, 2.5]), REACH, None);
+    assert!(matches!(*mode.editing().unwrap().0, Constraint::AxisDistance { vertical: true, value, .. } if (value - 3.0).abs() < 1e-9));
+    mode.hover(Some([2.0, 8.0]), REACH, None);
+    assert!(matches!(*mode.editing().unwrap().0, Constraint::AxisDistance { vertical: false, value, .. } if (value - 2.0).abs() < 1e-9));
+    mode.hover(Some([2.2, 2.6]), REACH, None);
+    assert!(matches!(mode.editing().unwrap().0, Constraint::Length { .. }));
+    assert_eq!(doc.history().count(), steps, "nothing is in the document while it is placed");
+
+    // Esc drops it; placed beside, 5 makes the roof 5 high.
+    mode.back();
+    assert!(mode.editing().is_none() && mode.shown().constraints().all(|(_, c)| c.value().is_none()));
+    mode.hover(Some([2.0, 2.5]), REACH, None);
+    mode.click(false, Instant::now());
+    mode.dimensioned().unwrap().unwrap();
+    mode.hover(Some([6.0, 2.5]), REACH, None);
+    let sketch = mode.finish_editing(Some(5.0)).unwrap().unwrap();
+    let command = mode.command(&mut doc, sketch);
+    assert!(doc.commit(command));
+    assert!(mode.refresh(&doc));
+    let sketch = sketch_of(&doc, &mode);
+    let (_, &Entity::Line { start, end }) = sketch.entities().find(|(_, e)| matches!(e, Entity::Line { .. })).unwrap() else { panic!() };
+    let [a, b] = [start, end].map(|p| sketch.point(p).unwrap());
+    assert!(((b[1] - a[1]).abs() - 5.0).abs() < 1e-9, "{a:?} {b:?}");
+    let label = sketch.constraints().find(|(_, c)| c.value().is_some()).and_then(|(id, _)| sketch.label(id)).unwrap();
+    assert!((label[0] - 6.0).abs() < 1e-9, "the label stays where it was placed: {label:?}");
 }

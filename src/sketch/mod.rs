@@ -80,6 +80,10 @@ pub enum Constraint {
     /// A point in the middle of a line.
     Midpoint(EntityId, EntityId),
     Distance { a: EntityId, b: EntityId, value: f64 },
+    /// How far `b` lies from `a` along the sketch's x axis, or its y axis
+    /// where `vertical`; signed, so a dimension orders its points to make it
+    /// positive.
+    AxisDistance { a: EntityId, b: EntityId, vertical: bool, value: f64 },
     /// A point's distance from a line's infinite extension.
     LineDistance { point: EntityId, line: EntityId, value: f64 },
     Length { line: EntityId, value: f64 },
@@ -106,6 +110,7 @@ impl Constraint {
             | Midpoint(a, b)
             | Tangent { a, b, .. }
             | Distance { a, b, .. }
+            | AxisDistance { a, b, .. }
             | LineDistance { point: a, line: b, .. }
             | Angle { a, b, .. } => vec![a, b],
             Symmetric { a, b, axis } => vec![a, b, axis],
@@ -128,6 +133,8 @@ impl Constraint {
             Symmetric { .. } => "Symmetric",
             Midpoint(..) => "Midpoint",
             Distance { .. } => "Distance",
+            AxisDistance { vertical: false, .. } => "Horizontal distance",
+            AxisDistance { vertical: true, .. } => "Vertical distance",
             LineDistance { .. } => "Distance to line",
             Length { .. } => "Length",
             Angle { .. } => "Angle",
@@ -141,6 +148,7 @@ impl Constraint {
         use Constraint::*;
         match *self {
             Distance { value, .. }
+            | AxisDistance { value, .. }
             | LineDistance { value, .. }
             | Length { value, .. }
             | Angle { value, .. }
@@ -154,6 +162,7 @@ impl Constraint {
         use Constraint::*;
         match self {
             Distance { value, .. }
+            | AxisDistance { value, .. }
             | LineDistance { value, .. }
             | Length { value, .. }
             | Angle { value, .. }
@@ -185,6 +194,7 @@ impl Constraint {
             Symmetric { a, b, axis } => point(a) && point(b) && line(axis) && distinct(a, b),
             Midpoint(p, l) => point(p) && line(l),
             Distance { a, b, value } => point(a) && point(b) && distinct(a, b) && value > 0.0,
+            AxisDistance { a, b, value, .. } => point(a) && point(b) && distinct(a, b) && value > 0.0,
             LineDistance { point: p, line: l, value } => point(p) && line(l) && value >= 0.0,
             Length { line: l, value } => line(l) && value > 0.0,
             Angle { a, b, value } => line(a) && line(b) && distinct(a, b) && value.is_finite(),

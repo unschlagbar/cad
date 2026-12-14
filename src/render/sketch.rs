@@ -168,10 +168,13 @@ fn default_place(projection: &Projection, measured: Measured, scale_factor: f32)
     let pixel = |at: [f64; 2]| projection.millimetres_per_pixel(at) * scale_factor as f64;
     let toward = |from: [f64; 2], angle: f64, distance: f64| [from[0] + angle.cos() * distance, from[1] + angle.sin() * distance];
     match measured {
-        Measured::Span(a, b) => {
-            let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-            let left = (b[1] - a[1]).atan2(b[0] - a[0]) + TAU / 4.0;
-            toward(middle, left, DIMENSION_OFFSET as f64 * pixel(middle))
+        Measured::Span { from, to, along } => {
+            let middle = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+            // Past the end that stands out farther to the left of `along`.
+            let left = [-along[1], along[0]];
+            let out = |p: [f64; 2]| (p[0] - middle[0]) * left[0] + (p[1] - middle[1]) * left[1];
+            let distance = out(from).max(out(to)) + DIMENSION_OFFSET as f64 * pixel(middle);
+            [middle[0] + left[0] * distance, middle[1] + left[1] * distance]
         }
         Measured::Curve { center, radius } => toward(center, TAU / 8.0, radius + 30.0 * pixel(center)),
         Measured::Angle { at, from, sweep, reach } => toward(at, from + sweep / 2.0, reach.max(40.0 * pixel(at))),
@@ -444,11 +447,11 @@ impl SketchOverlay {
         let thin = Stroke::solid(stroke.color, 0.75);
         let shifted = |p: [f64; 2], d: [f64; 2], by: f64| [p[0] + d[0] * by, p[1] + d[1] * by];
         match measured {
-            Measured::Span(a, b) => {
-                let length = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-12);
-                let left = [(a[1] - b[1]) / length, (b[0] - a[0]) / length];
-                let across = (place[0] - a[0]) * left[0] + (place[1] - a[1]) * left[1];
-                let ends = [a, b].map(|p| (projection.point(p), projection.point(shifted(p, left, across))));
+            Measured::Span { from, to, along } => {
+                // Extension lines from each end across `along` to the label's line.
+                let left = [-along[1], along[0]];
+                let across = |p: [f64; 2]| (place[0] - p[0]) * left[0] + (place[1] - p[1]) * left[1];
+                let ends = [from, to].map(|p| (projection.point(p), projection.point(shifted(p, left, across(p)))));
                 let [(Some(a), Some(a2)), (Some(b), Some(b2))] = ends else { return };
                 overlay.line(a, a2, thin);
                 overlay.line(b, b2, thin);
