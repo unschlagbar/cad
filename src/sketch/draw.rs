@@ -9,11 +9,13 @@ use super::{Constraint, Entity, EntityId, Sketch};
 /// How far from level or upright a drawn line is made so, in radians.
 pub const INFER_ANGLE: f64 = 0.05;
 
-/// Where a drawn point goes: an existing point, a place on a curve, or a
-/// free place, in sketch coordinates.
+/// Where a drawn point goes: an existing point, a line's middle, a place on
+/// a curve, or a free place, in sketch coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anchor {
     Point(EntityId),
+    /// The middle of a line, held there.
+    Middle(EntityId),
     On { curve: EntityId, at: [f64; 2] },
     Free([f64; 2]),
 }
@@ -37,10 +39,19 @@ impl Sketch {
             .or_else(|| within(false, true))
     }
 
-    /// Where a point drawn at `at` goes: onto the nearest point or curve
-    /// within `reach` (not those in `skip`), else where it is.
+    /// Where a point drawn at `at` goes: onto the nearest point or line's
+    /// middle within `reach`, else the nearest curve (none in `skip`), else
+    /// where it is.
     pub fn anchor(&self, at: [f64; 2], reach: f64, skip: &[EntityId]) -> Anchor {
-        match self.nearest(at, reach, skip) {
+        let nearest = self.nearest(at, reach, skip);
+        let distance = |p: [f64; 2]| (p[0] - at[0]).hypot(p[1] - at[1]);
+        let point = nearest.and_then(|id| self.point(id));
+        if let Some(line) = self.nearest_middle(at, reach, skip)
+            && self.middle(line).is_some_and(|middle| point.is_none_or(|p| distance(p) > distance(middle)))
+        {
+            return Anchor::Middle(line);
+        }
+        match nearest {
             Some(id) if self.point(id).is_some() => Anchor::Point(id),
             Some(curve) => Anchor::On { curve, at: self.closest_on(curve, at).unwrap_or(at) },
             None => Anchor::Free(at),
@@ -51,8 +62,29 @@ impl Sketch {
     pub fn anchor_at(&self, anchor: Anchor) -> Option<[f64; 2]> {
         match anchor {
             Anchor::Point(id) => self.point(id),
+            Anchor::Middle(line) => self.middle(line),
             Anchor::On { at, .. } | Anchor::Free(at) => Some(at),
         }
+    }
+
+    /// The middle of a line.
+    pub fn middle(&self, line: EntityId) -> Option<[f64; 2]> {
+        let Entity::Line { start, end } = *self.entities.get(&line)? else { return None };
+        let (a, b) = (self.point(start)?, self.point(end)?);
+        Some([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+    }
+
+    /// The line of the sketch's own whose middle is nearest `at` within
+    /// `reach`, skipping `skip`. A reference line runs between handles, not
+    /// the model edge's ends, so it has no middle to snap to.
+    fn nearest_middle(&self, at: [f64; 2], reach: f64, skip: &[EntityId]) -> Option<EntityId> {
+        (self.entities.keys())
+            .filter(|&&id| !self.is_reference(id) && !skip.contains(&id))
+            .filter_map(|&id| Some((id, self.middle(id)?)))
+            .map(|(id, m)| (id, (m[0] - at[0]).hypot(m[1] - at[1])))
+            .filter(|&(_, d)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
     }
 
     /// A line from `from` to `to`, made level or upright when it nearly is.
@@ -101,6 +133,9 @@ impl Sketch {
                 Anchor::Point(q) => {
                     let _ = s.constrain(Constraint::Coincident(b, q));
                 }
+                Anchor::Middle(line) => {
+                    let _ = s.constrain(Constraint::Midpoint(b, line));
+                }
                 Anchor::On { curve, .. } => s.on_curve(b, curve),
                 Anchor::Free(_) => {}
             }
@@ -146,6 +181,11 @@ impl Sketch {
     fn anchored(&mut self, anchor: Anchor) -> Option<EntityId> {
         match anchor {
             Anchor::Point(id) => self.point(id).map(|_| id),
+            Anchor::Middle(line) => {
+                let point = self.add_point(self.middle(line)?);
+                let _ = self.constrain(Constraint::Midpoint(point, line));
+                Some(point)
+            }
             Anchor::On { curve, at } => {
                 let point = self.add_point(at);
                 self.on_curve(point, curve);

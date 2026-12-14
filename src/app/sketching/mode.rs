@@ -237,7 +237,7 @@ impl SketchMode {
         };
         self.selected.retain(exists);
         self.placed.retain(|anchor| match *anchor {
-            Anchor::Point(p) | Anchor::On { curve: p, .. } => base.entity(p).is_some(),
+            Anchor::Point(p) | Anchor::Middle(p) | Anchor::On { curve: p, .. } => base.entity(p).is_some(),
             Anchor::Free(_) => true,
         });
         self.base_moving = base.freedom().moving;

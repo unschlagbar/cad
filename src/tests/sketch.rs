@@ -313,9 +313,12 @@ fn a_point_drawn_near_another_snaps_onto_it() {
     let (line, end) = sketch.draw_line(Anchor::Free([1.0, 2.0]), Anchor::Free([4.0, 5.0])).unwrap();
     assert_eq!(sketch.anchor([4.05, 4.98], 0.1, &[]), Anchor::Point(end));
     // Near the line but no point: on the line, where it is nearest.
-    let Anchor::On { curve, at } = sketch.anchor([2.6, 3.4], 0.2, &[]) else { panic!() };
+    let Anchor::On { curve, at } = sketch.anchor([1.6, 2.4], 0.2, &[]) else { panic!() };
     assert_eq!(curve, line);
-    assert!((at[0] - 2.5).abs() < 1e-9 && (at[1] - 3.5).abs() < 1e-9);
+    assert!((at[0] - 1.5).abs() < 1e-9 && (at[1] - 2.5).abs() < 1e-9);
+    // Near its middle: the middle, as a point would be.
+    assert_eq!(sketch.anchor([2.6, 3.4], 0.2, &[]), Anchor::Middle(line));
+    assert_eq!(sketch.anchor_at(Anchor::Middle(line)), Some([2.5, 3.5]));
     assert_eq!(sketch.anchor([9.0, 9.0], 0.2, &[]), Anchor::Free([9.0, 9.0]));
     assert_eq!(sketch.anchor([0.01, 0.0], 0.1, &[]), Anchor::Point(Sketch::ORIGIN));
 }
@@ -553,4 +556,21 @@ fn an_axis_dimension_orders_its_points_and_holds_one_axis() {
     let [p, q] = [a, b].map(|id| sketch.point(id).unwrap());
     assert!((p[1] - q[1] - 5.0).abs() < 1e-9, "{p:?} {q:?}");
     assert_eq!(sketch.constraint(id).unwrap().name(), "Vertical distance");
+}
+#[test]
+fn a_point_drawn_on_a_lines_middle_stays_there() {
+    let mut sketch = Sketch::new();
+    let (line, _) = sketch.draw_line(Anchor::Free([0.0, 0.0]), Anchor::Free([4.0, 2.0])).unwrap();
+    let middle = sketch.anchor([2.05, 0.95], 0.2, &[]);
+    assert_eq!(middle, Anchor::Middle(line));
+    let (_, end) = sketch.draw_line(Anchor::Free([2.0, 5.0]), middle).unwrap();
+    assert!(sketch.constraints().any(|(_, c)| *c == Constraint::Midpoint(end, line)));
+    // A longer line keeps the point in its middle.
+    let length = sketch.constrain(Constraint::Length { line, value: 10.0 }).unwrap();
+    sketch.set_value(length, 12.0).unwrap();
+    let (p, m) = (sketch.point(end).unwrap(), sketch.middle(line).unwrap());
+    assert!((p[0] - m[0]).abs() < 1e-9 && (p[1] - m[1]).abs() < 1e-9, "{p:?} {m:?}");
+    // A point nearer than the middle wins.
+    let (_, near) = sketch.draw_line(Anchor::Free([8.0, 8.0]), Anchor::Free([m[0] + 0.1, m[1]])).unwrap();
+    assert_eq!(sketch.anchor([m[0] + 0.08, m[1]], 0.2, &[]), Anchor::Point(near));
 }
