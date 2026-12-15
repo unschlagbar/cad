@@ -30,6 +30,13 @@ pub const CONSTRUCTION: &[IconStroke] = &[
     IconStroke::Line([0.5, -0.5], [1.0, -1.0]),
 ];
 
+/// Two lines of a corner, one torn off it, its end a dot.
+pub const DETACH: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 0.8], [-0.2, -0.7]),
+    IconStroke::Line([0.35, -0.35], [1.0, 0.8]),
+    IconStroke::Dot { center: [0.35, -0.35], radius: 0.2 },
+];
+
 pub const HOUSE: char = '\u{e0f5}';
 pub const AXES: char = '\u{e2fe}';
 pub const BOX: char = '\u{e061}';

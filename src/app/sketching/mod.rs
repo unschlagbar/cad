@@ -150,6 +150,9 @@ impl App {
     /// hovered item is selected.
     pub(super) fn sketch_press(&mut self, toggle: bool) {
         let Some(mode) = &mut self.sketching else { return };
+        if mode.hanging() {
+            return self.drop_sketch_drag();
+        }
         if mode.placing() {
             return self.finish_sketch_value();
         }
@@ -167,11 +170,11 @@ impl App {
     }
 
     /// The release that ends a drag commits where the point or label went;
-    /// after a press that never moved, it is a click.
+    /// after a press that never moved, it is a click. A hanging end waits
+    /// for a press instead.
     pub(super) fn sketch_release(&mut self) {
-        let at = self.sketch_cursor(Some(self.cursor));
         let Some(mode) = &mut self.sketching else { return };
-        if !mode.dragging() {
+        if !mode.dragging() || mode.hanging() {
             return;
         }
         if !mode.drag_moved() {
@@ -180,6 +183,14 @@ impl App {
             self.redraw.mark(RedrawFlags::OVERLAY);
             return;
         }
+        self.drop_sketch_drag();
+    }
+
+    /// Commits where the dragged point or label went, a point joined to
+    /// what it snapped to.
+    fn drop_sketch_drag(&mut self) {
+        let at = self.sketch_cursor(Some(self.cursor));
+        let Some(mode) = &mut self.sketching else { return };
         let previewed = !mode.drags_point() || self.doc.previewing();
         let moved = at.and_then(|(at, _)| mode.drag_to(at)).filter(|_| previewed);
         match moved {
@@ -357,6 +368,17 @@ impl App {
     }
 
     /// `Q`: the selected curves become construction, or all back.
+    /// `V`: detaches the selected curve's end and hangs it on the cursor,
+    /// previewed at once.
+    pub(super) fn sketch_detach(&mut self) {
+        let Some(mode) = &mut self.sketching else { return };
+        match mode.start_detach() {
+            Ok(()) => self.sketch_hover(Some(self.cursor)),
+            Err(why) => self.notice = Some(why.to_string()),
+        }
+        self.redraw.mark(RedrawFlags::OVERLAY);
+    }
+
     pub(super) fn sketch_construction(&mut self) {
         let Some(mode) = &self.sketching else { return };
         match mode.toggling_construction() {

@@ -47,7 +47,7 @@ const SKETCH_TOOLBAR: &[&[Action]] = &[
         Action::SketchTool(SketchTool::Arc),
         Action::SketchTool(SketchTool::Rectangle),
     ],
-    &[Action::Dimension, Action::Construction],
+    &[Action::Dimension, Action::Construction, Action::Detach],
     &[
         Action::ConstraintTool(ConstraintKind::Horizontal),
         Action::ConstraintTool(ConstraintKind::Vertical),
@@ -214,6 +214,7 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
         Action::Dimension => "Dimension",
         Action::ConstrainMenu => "Constrain",
         Action::Construction => "Construction",
+        Action::Detach => "Detach",
         Action::Extrude => "Extrude",
         Action::Revolve => "Revolve",
         Action::SweepOp(op) => op.name(),
@@ -229,6 +230,7 @@ pub fn icon(action: Action, sketching: bool) -> Option<ToolIcon> {
         Action::Extrude => return Some(ToolIcon::Lines(icons::EXTRUDE)),
         Action::Revolve => return Some(ToolIcon::Lines(icons::REVOLVE)),
         Action::Construction => return Some(ToolIcon::Lines(icons::CONSTRUCTION)),
+        Action::Detach => return Some(ToolIcon::Lines(icons::DETACH)),
         _ => {}
     }
     Some(ToolIcon::Glyph(match action {
@@ -346,6 +348,7 @@ impl App {
             Action::Dimension => self.sketch_dimension(),
             Action::ConstrainMenu => self.sketch_constrain_menu(),
             Action::Construction => self.sketch_construction(),
+            Action::Detach => self.sketch_detach(),
 
             Action::Extrude => self.start_extrude(event_loop),
             Action::Revolve => self.start_revolve(event_loop),
@@ -415,6 +418,7 @@ impl App {
         match action {
             Action::Boolean(_) => self.selection.bodies().len() == 2,
             Action::Dimension | Action::ConstrainMenu | Action::Construction => sketch_selection == Some(true),
+            Action::Detach => self.sketching.as_ref().is_some_and(|mode| mode.can_detach()),
             Action::DeleteSelected => sketch_selection.unwrap_or(!self.selection.is_empty()),
             Action::Transform(_) | Action::Duplicate | Action::FrameSelected | Action::SelectNone => {
                 !self.selection.is_empty()

@@ -515,6 +515,48 @@ impl Sketch {
         Ok(())
     }
 
+    /// The ends of `curve` (a line's or an arc's) that are joined to one of
+    /// `others`, or, where `others` is empty, to any other curve: a point
+    /// they share, or one coincident with one of theirs.
+    pub fn joined_ends(&self, curve: EntityId, others: &[EntityId]) -> Vec<EntityId> {
+        let ends = match self.entities.get(&curve) {
+            Some(&Entity::Line { start, end } | &Entity::Arc { start, end, .. }) => vec![start, end],
+            _ => return Vec::new(),
+        };
+        let other_points: BTreeSet<EntityId> = (self.entities.iter())
+            .filter(|&(&id, _)| id != curve && (others.is_empty() || others.contains(&id)))
+            .flat_map(|(_, e)| e.points())
+            .collect();
+        let coincident = |p: EntityId| {
+            self.constraints.values().any(|c| match *c {
+                Constraint::Coincident(a, b) => (a == p && other_points.contains(&b)) || (b == p && other_points.contains(&a)),
+                _ => false,
+            })
+        };
+        ends.into_iter().filter(|&p| other_points.contains(&p) || coincident(p)).collect()
+    }
+
+    /// Takes `curve` off its joined end `end`: the curve gets a point of its
+    /// own there, or, where only Coincident constraints join it, those go.
+    /// The constraints on a shared point stay with the curves that keep it.
+    /// The point the curve now ends in; `None` for anything but a joined end
+    /// of one of the sketch's own curves.
+    pub fn detach(&mut self, curve: EntityId, end: EntityId) -> Option<EntityId> {
+        if self.is_reference(curve) || !self.joined_ends(curve, &[]).contains(&end) {
+            return None;
+        }
+        let shared = self.entities.iter().any(|(&id, e)| id != curve && e.points().contains(&end));
+        if !shared {
+            self.constraints.retain(|_, c| !matches!(*c, Constraint::Coincident(a, b) if a == end || b == end));
+            self.labels.retain(|c, _| self.constraints.contains_key(c));
+            return Some(end);
+        }
+        let point = self.add_point(self.point(end)?);
+        let entity = self.entities.get_mut(&curve)?;
+        entity.points_mut().into_iter().filter(|id| **id == end).for_each(|id| *id = point);
+        Some(point)
+    }
+
     /// Removes entities, the curves on removed points, the points only
     /// removed curves were on, and the constraints on any of them. The
     /// origin stays.

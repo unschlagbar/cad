@@ -133,6 +133,9 @@ impl App {
             } => match button {
                 MouseButton::Left => self.viewport_press(event_loop),
                 MouseButton::Middle => self.start_camera_drag(event_loop),
+                MouseButton::Right if self.sketching.as_ref().is_some_and(|mode| mode.dragging()) => {
+                    self.cancel_sketch_drag()
+                }
                 MouseButton::Right => {
                     let panel = ui::panel_shown(&mut self.ui);
                     let entries =

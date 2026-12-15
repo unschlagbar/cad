@@ -481,3 +481,64 @@ fn a_point_dragged_onto_a_lines_middle_stays_there() {
     let sketch = sketch_of(&doc, &mode);
     assert!(sketch.constraints().any(|(_, c)| matches!(c, Constraint::Midpoint(..))));
 }
+
+/// Two lines drawn as one chain from (0, 0) over (4, 0) to (4, 3), and
+/// the second one selected.
+fn corner(doc: &mut Document, mode: &mut SketchMode) -> EntityId {
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
+    for at in [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]] {
+        click(doc, mode, at);
+    }
+    mode.set_tool(None);
+    mode.hover(Some([4.0, 1.5]), REACH, None);
+    mode.click(false, Instant::now());
+    let Some(Item::Entity(line)) = mode.selected.last().cloned() else { panic!("no line selected") };
+    line
+}
+
+#[test]
+fn v_detaches_the_selected_line_and_a_click_places_its_end() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    let line = corner(&mut doc, &mut mode);
+    let steps = doc.history().count();
+    mode.hover(Some([4.2, 0.3]), REACH, None);
+    assert!(mode.can_detach());
+    mode.start_detach().unwrap();
+    assert!(mode.hanging());
+    let moved = mode.drag_to([6.0, -1.0]).unwrap();
+    let (sketch, refused) = mode.dropped(moved);
+    assert!(refused.is_none());
+    let command = mode.command(&mut doc, sketch);
+    assert!(doc.commit(command));
+    mode.end_drag(&doc);
+    assert_eq!(doc.history().count(), steps + 1, "one step");
+    let sketch = sketch_of(&doc, &mode);
+    let Some(&Entity::Line { start, .. }) = sketch.entity(line) else { panic!("the line is gone") };
+    assert_eq!(sketch.point(start), Some([6.0, -1.0]));
+    assert!(sketch.entities().any(|(_, e)| *e == Entity::Point { at: [4.0, 0.0] }), "the first line keeps its end");
+}
+
+#[test]
+fn a_detached_end_is_put_back_by_esc_and_refused_where_nothing_is_joined() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    corner(&mut doc, &mut mode);
+    let before = sketch_of(&doc, &mode);
+    mode.start_detach().unwrap();
+    let moved = mode.drag_to([6.0, -1.0]).unwrap();
+    let command = mode.command(&mut doc, moved);
+    doc.preview(command);
+    assert!(doc.cancel());
+    mode.end_drag(&doc);
+    assert!(!mode.hanging());
+    assert_eq!(sketch_of(&doc, &mode), before);
+    // A line alone shares no end.
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    draw_line(&mut doc, &mut mode, [1.0, 1.0], [4.0, 1.0]);
+    mode.hover(Some([2.5, 1.0]), REACH, None);
+    mode.click(false, Instant::now());
+    assert!(!mode.can_detach());
+    assert!(mode.start_detach().is_err());
+}

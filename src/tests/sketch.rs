@@ -626,3 +626,32 @@ fn a_point_attached_to_a_lines_middle_or_a_curve_is_held_there() {
     let (q, c, r) = (sketch.point(q).unwrap(), sketch.point(center).unwrap(), sketch.radius(circle).unwrap());
     assert!(((q[0] - c[0]).hypot(q[1] - c[1]) - r).abs() < 1e-7);
 }
+
+#[test]
+fn a_detached_curve_gets_an_end_of_its_own_and_the_constraints_stay() {
+    let mut sketch = Sketch::new();
+    let (first, a, b) = line(&mut sketch, [0.0, 0.0], [4.0, 0.0]);
+    let c = sketch.add_point([4.0, 3.0]);
+    let second = sketch.add_line(b, c).unwrap();
+    let distance = sketch.constrain(Constraint::Distance { a: Sketch::ORIGIN, b, value: 4.0 }).unwrap();
+    assert_eq!(sketch.joined_ends(second, &[first]), vec![b]);
+    assert_eq!(sketch.joined_ends(first, &[]), vec![b]);
+    assert_eq!(sketch.detach(first, a), None, "an end joined to nothing");
+    let end = sketch.detach(second, b).unwrap();
+    assert_ne!(end, b);
+    assert_eq!(sketch.entity(second), Some(&Entity::Line { start: end, end: c }));
+    assert_eq!(sketch.entity(first), Some(&Entity::Line { start: a, end: b }));
+    assert!(sketch.constraint(distance).is_some(), "it stays on the point the first line keeps");
+    assert!(sketch.joined_ends(second, &[]).is_empty());
+}
+
+#[test]
+fn an_end_joined_by_a_coincident_constraint_is_detached_by_dropping_it() {
+    let mut sketch = Sketch::new();
+    let (first, _, b) = line(&mut sketch, [0.0, 0.0], [4.0, 0.0]);
+    let (second, c, _) = line(&mut sketch, [4.0, 0.0], [4.0, 3.0]);
+    sketch.constrain(Constraint::Coincident(b, c)).unwrap();
+    assert_eq!(sketch.joined_ends(second, &[first]), vec![c]);
+    assert_eq!(sketch.detach(second, c), Some(c));
+    assert!(sketch.constraints().all(|(_, c)| !matches!(c, Constraint::Coincident(..))));
+}

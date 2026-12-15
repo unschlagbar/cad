@@ -100,6 +100,9 @@ pub enum Action {
     ConstrainMenu,
     /// Makes the selected sketch curves construction, or all back.
     Construction,
+    /// Takes the last selected sketch curve off an end it shares and hangs
+    /// the end on the cursor.
+    Detach,
     /// Extrudes the regions selected (or a sketch's only one).
     Extrude,
     /// Revolves the regions selected (or a sketch's only one) around a line.
@@ -352,6 +355,7 @@ impl Default for Shortcuts {
             (KeyCode::Escape, Action::SketchBack),
             (KeyCode::KeyD, Action::Dimension),
             (KeyCode::KeyQ, Action::Construction),
+            (KeyCode::KeyV, Action::Detach),
             (KeyCode::KeyX, Action::DeleteSelected),
             (KeyCode::Delete, Action::DeleteSelected),
         ];

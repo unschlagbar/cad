@@ -138,6 +138,9 @@ struct Drag {
     at: Option<[f64; 2]>,
     /// What a dragged point snapped to there, which the release joins it to.
     snap: Option<Anchor>,
+    /// A detached end, which follows the pointer without a held button
+    /// until a click places it.
+    hanging: bool,
 }
 
 /// A new dimension that follows the pointer: where its label goes, and
@@ -487,12 +490,62 @@ impl SketchMode {
             },
             _ => return false,
         };
-        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false, at: None, snap: None });
+        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false, at: None, snap: None, hanging: false });
         true
     }
 
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// Whether a detached end hangs on the cursor.
+    pub fn hanging(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.hanging)
+    }
+
+    /// The curve `V` would detach and its end: the last selected curve's
+    /// end joined to another selected curve, or with one curve selected
+    /// to anything; of two such ends the one nearer the pointer.
+    fn detach_target(&self) -> Result<(EntityId, EntityId), &'static str> {
+        let curves: Vec<EntityId> = (self.selected.iter())
+            .filter_map(|item| match *item {
+                Item::Entity(id) if self.base.point(id).is_none() && !self.base.is_reference(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let Some((&curve, others)) = curves.split_last() else {
+            return Err("Select a line or arc to detach");
+        };
+        let ends = self.base.joined_ends(curve, others);
+        let distance = |&p: &EntityId| match (self.pointer, self.base.point(p)) {
+            (Some(at), Some(p)) => (p[0] - at[0]).hypot(p[1] - at[1]),
+            _ => 0.0,
+        };
+        let end = ends.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        end.map(|end| (curve, end)).ok_or(match others.is_empty() {
+            true => "The selected curve shares no end",
+            false => "The last selected curve shares no end with the others",
+        })
+    }
+
+    pub fn can_detach(&self) -> bool {
+        self.drag.is_none() && self.detach_target().is_ok()
+    }
+
+    /// `V`: takes the curve off its end (`detach_target`) and hangs the end
+    /// on the cursor; a click places it, Esc puts it back. Refused, saying
+    /// why, where the selection shares no end.
+    pub fn start_detach(&mut self) -> Result<(), &'static str> {
+        if self.drag.is_some() {
+            return Ok(());
+        }
+        let (curve, end) = self.detach_target()?;
+        let mut start = self.base.clone();
+        let point = start.detach(curve, end).ok_or("The selected curve shares no end")?;
+        let from = self.pointer.or(start.point(point)).unwrap_or_default();
+        self.set_tool(None);
+        self.drag = Some(Drag { what: Dragged::Point(point), start, from, moved: true, at: None, snap: None, hanging: true });
+        Ok(())
     }
 
     /// Whether the drag moves a point, which the features on the sketch follow.
@@ -806,6 +859,7 @@ impl SketchMode {
                 };
                 write!(t, "{}{separator}{step}{separator}{back}", tool.name())
             }
+            None if self.hanging() => write!(t, "Detach{separator}Click places the end{separator}Esc or right click puts it back"),
             None if self.drag_moved() => match self.drags_point() {
                 true => write!(t, "Drag the point{separator}Esc cancel"),
                 false => write!(t, "Drag the label{separator}Esc cancel"),
