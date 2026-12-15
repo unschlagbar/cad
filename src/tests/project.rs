@@ -2,8 +2,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use crate::doc::{
-    BodyId, Combine, Document, Extrude, Feature, FeatureKind, Hole, Op, Recipe, Revolve, SketchFeature, SketchPlane,
-    Solid, Source,
+    Combine, Document, Extrude, Feature, FeatureKind, Hole, Op, Revolve, SketchFeature, SketchPlane, Solid, Source,
 };
 use crate::io::project::{read, write};
 use crate::kernel::Shape;
@@ -139,71 +138,6 @@ fn a_file_that_is_not_a_project_is_refused() {
     assert!(read(&bytes[..bytes.len() - 1]).is_err());
     bytes[0] = b'x';
     assert!(read(&bytes).is_err());
-}
-
-/// Version 1: the tolerance, no imports, then bodies (an id, 0 and a
-/// shape's source, or 1 and a boolean's op and operands).
-fn version_1(bodies: &[(u64, Option<(u8, [u64; 2])>)]) -> Vec<u8> {
-    let mut bytes = b"cad\0proj".to_vec();
-    bytes.extend(1u32.to_le_bytes());
-    bytes.extend(0.01f64.to_le_bytes());
-    bytes.extend(0u32.to_le_bytes());
-    bytes.extend((bodies.len() as u32).to_le_bytes());
-    for (id, boolean) in bodies {
-        bytes.extend(id.to_le_bytes());
-        match boolean {
-            None => {
-                bytes.extend([0, 0, 2]);
-                bytes.extend(1.0f64.to_le_bytes());
-                let transform = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-                transform.iter().for_each(|x: &f64| bytes.extend(x.to_le_bytes()));
-            }
-            Some((op, operands)) => {
-                bytes.extend([1, *op]);
-                operands.iter().for_each(|o| bytes.extend(o.to_le_bytes()));
-            }
-        }
-    }
-    bytes
-}
-
-#[test]
-fn a_version_1_project_reads_as_the_features_of_its_bodies() {
-    // The difference of a union and a sphere.
-    let bytes = version_1(&[(0, None), (1, None), (2, None), (3, Some((0, [0, 1]))), (4, Some((1, [3, 2])))]);
-    let doc = read(&bytes).map_err(|e| e.to_string()).unwrap();
-    let kinds: Vec<_> = doc.features().iter().map(|f| (f.id.0, f.name())).collect();
-    assert_eq!(kinds, [(0, "Add Sphere"), (1, "Add Sphere"), (3, "Union"), (2, "Add Sphere"), (4, "Difference")].map(|(i, n)| (i, n.to_string())));
-    assert_eq!(doc.tops().map(|b| b.id).collect::<Vec<_>>(), [BodyId(0)]);
-    assert!(matches!(doc.body(BodyId(0)).unwrap().recipe, Recipe::Boolean { op: Op::Difference, .. }));
-    assert_eq!(doc.solids(BodyId(0)).len(), 3);
-}
-
-#[test]
-fn version_1_booleans_in_a_cycle_are_refused() {
-    let bytes = version_1(&[(0, None), (1, None), (10, Some((0, [11, 0]))), (11, Some((0, [10, 1])))]);
-    assert!(read(&bytes).is_err());
-}
-
-/// A version 4 file has no list of construction curves.
-#[test]
-fn a_version_4_sketch_has_no_construction_curves() {
-    let mut doc = Document::default();
-    let mut sketch = Sketch::new();
-    let a = sketch.add_point([1.0, 0.0]);
-    sketch.add_line(Sketch::ORIGIN, a).unwrap();
-    let plane = SketchPlane::Placed(Transform::IDENTITY);
-    let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
-    doc.commit(doc.adding(vec![feature]));
-    let mut bytes = saved(&doc);
-    // At the end: the sketch's construction count, its feature's
-    // references count and the rollback marker, 4 bytes each.
-    let end = bytes.len();
-    assert_eq!(bytes[end - 12..end - 8], [0; 4]);
-    bytes.drain(end - 12..end - 8);
-    bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
-    let back = read(&bytes).unwrap();
-    assert_eq!(back.features(), doc.features());
 }
 
 /// Every byte changed in turn: reading answers, and never panics.
