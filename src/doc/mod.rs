@@ -457,16 +457,27 @@ impl Document {
         }
     }
 
-    /// A sphere around a body: around its solids, for a boolean.
+    /// A sphere around a body: a solid's, a union's around both operands, a
+    /// difference's its target's (what it takes away never reaches past it),
+    /// an intersection's the smaller operand's.
     pub fn bounding_sphere(&self, id: BodyId) -> Option<(Vec3, f64)> {
-        let solids = self.solids(id);
-        bounding_sphere(solids.iter().filter_map(|&s| self.solid(s)).map(Solid::bounding_sphere))
+        match &self.body(id)?.recipe {
+            Recipe::Solid(solid) => Some(solid.bounding_sphere()),
+            &Recipe::Boolean { op, operands: [a, b] } => {
+                let (a, b) = (self.bounding_sphere(a)?, self.bounding_sphere(b)?);
+                match op {
+                    Op::Union => bounding_sphere([a, b].into_iter()),
+                    Op::Difference => Some(a),
+                    Op::Intersection => Some(if b.1 < a.1 { b } else { a }),
+                }
+            }
+        }
     }
 
-    /// A sphere around every body. `None` without bodies.
+    /// A sphere around every top body. `None` without bodies.
     pub fn bounds(&self) -> Option<(Vec3, f64)> {
-        let solids = self.evaluation.bodies.iter().filter_map(Body::solid);
-        bounding_sphere(solids.map(Solid::bounding_sphere))
+        let spheres: Vec<(Vec3, f64)> = self.tops().filter_map(|body| self.bounding_sphere(body.id)).collect();
+        bounding_sphere(spheres.into_iter())
     }
 
     /// A feature with a fresh id, not yet in the document: add it with

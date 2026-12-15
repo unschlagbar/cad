@@ -324,12 +324,17 @@ fn copies_of_a_boolean_copy_its_features() {
 #[test]
 fn moving_a_solid_of_a_boolean_moves_the_boolean() {
     let (mut doc, [a, b, _]) = with_difference();
-    let (before, _) = doc.bounding_sphere(a.body()).unwrap();
+    let before = doc.bounding_sphere(a.body()).unwrap();
+    // What it subtracts never reaches past its target.
     let (placer, _) = doc.placement(b.body()).unwrap();
     assert_eq!(placer, b);
     doc.commit(moved(placer, 4.0));
+    assert_eq!(doc.bounding_sphere(a.body()), Some(before));
+    let (placer, _) = doc.placement(doc.solids(a.body())[0]).unwrap();
+    assert_eq!(placer, a);
+    doc.commit(moved(placer, 4.0));
     let (after, _) = doc.bounding_sphere(a.body()).unwrap();
-    assert!(after.x > before.x);
+    assert!(after.x > before.0.x);
 }
 
 /// A cube of edge 2 imported from triangles, closed or with a stray
@@ -807,4 +812,35 @@ fn an_origin_plane_in_front_of_something_counts_only_near_its_outline() {
     let hit = doc.origin_planes_at(Vec3::new(-20.0, 9.0, 9.0), down);
     let half = doc.origin_plane_half();
     assert!(hit.iter().any(|h| h.plane == OriginPlane::Top && h.outline == [Vec3::new(-half, 9.0, 0.0), Vec3::new(-20.0, half, 0.0)]));
+}
+
+#[test]
+fn what_a_boolean_takes_away_does_not_widen_the_bounds_or_the_origin_planes() {
+    let mut doc = Document::default();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 80.0 }, Transform::IDENTITY);
+    let long = Shape::Cylinder { radius: 5.0, height: 400.0 };
+    let tool = doc.new_solid(long, Transform::IDENTITY);
+    let other = doc.new_solid(long, Transform::IDENTITY);
+    let (block_id, tool_id, other_id) = (block.id.body(), tool.id.body(), other.id.body());
+    assert!(doc.commit(doc.adding(vec![block])));
+    let (half, framed) = (doc.origin_plane_half(), doc.framed());
+    assert!(doc.commit(doc.adding(vec![tool, other])));
+    let cut = doc.combine(Op::Difference, [block_id, tool_id]).unwrap();
+    assert!(doc.commit(doc.adding(vec![cut])));
+    let common = doc.combine(Op::Intersection, [other_id, block_id]).unwrap();
+    assert!(doc.commit(doc.adding(vec![common])));
+    assert_eq!(doc.tops().count(), 1);
+    assert_eq!((doc.origin_plane_half(), doc.framed()), (half, framed), "the planes stay the box's");
+    assert_eq!(doc.bounding_sphere(other_id), doc.bounding_sphere(block_id), "an intersection fits in the smaller");
+    // A union reaches as far as what it adds.
+    let mut doc = Document::default();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 80.0 }, Transform::IDENTITY);
+    let tool = doc.new_solid(long, Transform::IDENTITY);
+    let ids = [block.id.body(), tool.id.body()];
+    assert!(doc.commit(doc.adding(vec![block, tool])));
+    let wide = doc.origin_plane_half();
+    let joined = doc.combine(Op::Union, ids).unwrap();
+    assert!(doc.commit(doc.adding(vec![joined])));
+    assert_eq!(doc.origin_plane_half(), wide);
+    assert!(wide > half);
 }
