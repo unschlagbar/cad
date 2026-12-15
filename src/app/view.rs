@@ -31,11 +31,14 @@ pub(super) struct View {
     /// The projection chosen before the view looked straight at a plane or
     /// along an axis, in orthographic (`App::look_straight`).
     pub chosen_orthographic: Option<bool>,
+    /// The view and `chosen_orthographic` from before sketch mode started,
+    /// which leaving it brings back.
+    pub before_sketch: Option<(OrbitCamera, Option<bool>)>,
 }
 
 impl View {
     pub fn new(camera: OrbitCamera) -> Self {
-        Self { camera, animation: None, chosen_orthographic: None }
+        Self { camera, animation: None, chosen_orthographic: None, before_sketch: None }
     }
 
     /// Where the view is headed: the end of a running animation, else the camera.
@@ -94,15 +97,6 @@ impl App {
         self.view.chosen_orthographic.get_or_insert(to.orthographic);
         to.orthographic = true;
         self.set_view(to);
-    }
-
-    /// Brings back the projection chosen before `look_straight`.
-    pub(super) fn restore_projection(&mut self) {
-        if let Some(orthographic) = self.view.chosen_orthographic.take() {
-            let mut to = self.view.heading();
-            to.orthographic = orthographic;
-            self.set_view(to);
-        }
     }
 
     /// Turns the view to look from `preset`'s side, or from the other side

@@ -70,6 +70,7 @@ impl App {
                 (existing.map(|f| f.id), SketchPlane::Placed(frame), frame)
             }
         };
+        self.view.before_sketch = Some((self.view.heading(), self.view.chosen_orthographic));
         self.sketching = Some(SketchMode::new(&self.doc, feature, plane, frame));
         self.refresh_sketch_snaps();
         self.selection.clear();
@@ -85,13 +86,15 @@ impl App {
         self.refresh_hover();
     }
 
-    /// Leaves sketch mode and restores the projection chosen before it;
-    /// the regions selected in it stay selected, for the tools that take
-    /// them.
+    /// Leaves sketch mode and brings back the view from before it; the
+    /// regions selected in it stay selected, for the tools that take them.
     pub(super) fn leave_sketch(&mut self) {
         self.cancel_sketch_drag();
         let Some(mode) = self.sketching.take() else { return };
-        self.restore_projection();
+        if let Some((before, chosen)) = self.view.before_sketch.take() {
+            self.view.chosen_orthographic = chosen;
+            self.set_view(before);
+        }
         if let Some(feature) = mode.feature
             && self.selection.mode().picks_sheets()
         {
