@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crate::app::sketching::{Clicked, SketchMode, SketchTool, Tool};
 use crate::doc::{Document, FaceKey, FaceRef, FeatureId, FeatureKind, ModelRef, SketchPlane};
 use crate::math::Transform;
-use crate::sketch::{Constraint, ConstraintKind, Entity, EntityId, Item, Reference, Sketch};
+use crate::sketch::{Constraint, ConstraintKind, Entity, EntityId, Item, Reference, Refused, Sketch};
 
 const REACH: f64 = 0.2;
 
@@ -415,4 +415,69 @@ fn a_new_dimension_measures_as_the_pointer_lies_beside_above_or_along() {
     assert!(((b[1] - a[1]).abs() - 5.0).abs() < 1e-9, "{a:?} {b:?}");
     let label = sketch.constraints().find(|(_, c)| c.value().is_some()).and_then(|(id, _)| sketch.label(id)).unwrap();
     assert!((label[0] - 6.0).abs() < 1e-9, "the label stays where it was placed: {label:?}");
+}
+
+/// Draws a line from `a` to `b` and ends the chain.
+fn draw_line(doc: &mut Document, mode: &mut SketchMode, a: [f64; 2], b: [f64; 2]) {
+    mode.set_tool(Some(Tool::Draw(SketchTool::Line)));
+    click(doc, mode, a);
+    click(doc, mode, b);
+    mode.set_tool(None);
+}
+
+/// Drags the point at `from` to `to` and commits the release as the app does.
+fn drag(doc: &mut Document, mode: &mut SketchMode, from: [f64; 2], to: [f64; 2]) -> Option<Refused> {
+    mode.hover(Some(from), REACH, None);
+    assert!(mode.start_drag());
+    let moved = mode.drag_to(to).unwrap();
+    let (sketch, refused) = mode.dropped(moved);
+    let command = mode.command(doc, sketch);
+    assert!(doc.commit(command));
+    mode.end_drag(doc);
+    refused
+}
+
+#[test]
+fn a_point_dragged_onto_another_snaps_and_joins_it() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    draw_line(&mut doc, &mut mode, [1.0, 1.0], [4.0, 1.0]);
+    draw_line(&mut doc, &mut mode, [6.0, 3.0], [8.0, 5.0]);
+    let steps = doc.history().count();
+    mode.hover(Some([6.0, 3.0]), REACH, None);
+    assert!(mode.start_drag());
+    mode.drag_to([4.1, 1.1]).unwrap();
+    assert_eq!(mode.edited().cursor, Some(([4.0, 1.0], true)), "the snap shows while dragging");
+    let moved = mode.drag_to([4.1, 1.1]).unwrap();
+    let (sketch, refused) = mode.dropped(moved);
+    assert!(refused.is_none());
+    let command = mode.command(&mut doc, sketch);
+    assert!(doc.commit(command));
+    mode.end_drag(&doc);
+    assert_eq!(doc.history().count(), steps + 1, "one step");
+    let sketch = sketch_of(&doc, &mode);
+    let points = sketch.entities().filter(|(_, e)| matches!(e, Entity::Point { .. })).count();
+    assert_eq!(points, 4, "the origin and three ends");
+    assert!(sketch.entities().any(|(_, e)| *e == Entity::Point { at: [4.0, 1.0] }));
+}
+
+#[test]
+fn a_dragged_point_does_not_snap_to_its_own_lines_end() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    draw_line(&mut doc, &mut mode, [1.0, 1.0], [4.0, 3.0]);
+    assert_eq!(drag(&mut doc, &mut mode, [4.0, 3.0], [1.1, 1.1]), None);
+    let sketch = sketch_of(&doc, &mode);
+    assert!(sketch.entities().any(|(_, e)| *e == Entity::Point { at: [1.1, 1.1] }));
+}
+
+#[test]
+fn a_point_dragged_onto_a_lines_middle_stays_there() {
+    let mut doc = Document::default();
+    let mut mode = new_sketch(&doc);
+    draw_line(&mut doc, &mut mode, [0.0, 0.0], [4.0, 0.0]);
+    draw_line(&mut doc, &mut mode, [3.0, 3.0], [5.0, 5.0]);
+    assert_eq!(drag(&mut doc, &mut mode, [3.0, 3.0], [2.05, 0.05]), None);
+    let sketch = sketch_of(&doc, &mode);
+    assert!(sketch.constraints().any(|(_, c)| matches!(c, Constraint::Midpoint(..))));
 }

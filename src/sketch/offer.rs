@@ -168,7 +168,7 @@ impl Sketch {
     /// Whether a line of `ids` lost its length or a curve its radius, which
     /// the solver may do to satisfy constraints that contradict each other
     /// otherwise, such as level and upright.
-    fn collapsed(&self, ids: &[EntityId]) -> bool {
+    pub(super) fn collapsed(&self, ids: &[EntityId]) -> bool {
         ids.iter().any(|&id| match *self.entities.get(&id).expect("a selected entity") {
             Entity::Line { start, end } => match (self.point(start), self.point(end)) {
                 (Some(a), Some(b)) => (b[0] - a[0]).hypot(b[1] - a[1]) < COLLAPSED,

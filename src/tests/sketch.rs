@@ -590,3 +590,39 @@ fn the_bounds_hold_the_sketchs_own_geometry_only() {
     sketch.add_reference(crate::sketch::Reference::Line([-50.0, -50.0], [-40.0, -50.0]));
     assert_eq!(sketch.bounds(), Some([[1.0, 0.0], [11.0, 6.0]]), "references are the model's");
 }
+#[test]
+fn joined_points_become_one_and_their_constraints_follow() {
+    let mut sketch = Sketch::new();
+    let (first, a, b) = line(&mut sketch, [0.0, 0.0], [4.0, 0.0]);
+    let (second, c, d) = line(&mut sketch, [4.1, 0.2], [6.0, 3.0]);
+    let distance = sketch.constrain(Constraint::Distance { a: c, b: d, value: 3.0 }).unwrap();
+    sketch.join(c, b).unwrap();
+    assert!(sketch.entity(c).is_none());
+    assert_eq!(sketch.entity(second), Some(&Entity::Line { start: b, end: d }));
+    assert_eq!(sketch.constraint(distance), Some(&Constraint::Distance { a: b, b: d, value: 3.0 }));
+    assert!((line_length(&sketch, second) - 3.0).abs() < 1e-7);
+    // A line's own ends, and the far ends of two lines now sharing one, are refused.
+    let before = sketch.clone();
+    assert_eq!(sketch.join(a, b), Err(Refused::Invalid));
+    let (_, e, f) = line(&mut sketch, [0.1, 0.1], [3.9, 0.1]);
+    sketch.join(e, a).unwrap();
+    assert_eq!(sketch.join(f, b), Err(Refused::Invalid), "the line would double {first:?}");
+    assert!(sketch.entity(f).is_some());
+    assert_eq!(sketch.entity(first), before.entity(first));
+}
+
+#[test]
+fn a_point_attached_to_a_lines_middle_or_a_curve_is_held_there() {
+    let mut sketch = Sketch::new();
+    let (base, ..) = line(&mut sketch, [0.0, 0.0], [4.0, 0.0]);
+    let (_, p, _) = line(&mut sketch, [2.1, 0.1], [2.0, 3.0]);
+    sketch.attach(p, Anchor::Middle(base)).unwrap();
+    assert!(has(&sketch, &Constraint::Midpoint(p, base)));
+    let center = sketch.add_point([10.0, 0.0]);
+    let circle = sketch.add_circle(center, 2.0).unwrap();
+    let (_, q, _) = line(&mut sketch, [12.1, 0.0], [14.0, 3.0]);
+    sketch.attach(q, Anchor::On { curve: circle, at: [12.0, 0.0] }).unwrap();
+    assert!(has(&sketch, &Constraint::PointOnCurve(q, circle)));
+    let (q, c, r) = (sketch.point(q).unwrap(), sketch.point(center).unwrap(), sketch.radius(circle).unwrap());
+    assert!(((q[0] - c[0]).hypot(q[1] - c[1]) - r).abs() < 1e-7);
+}

@@ -39,7 +39,11 @@ pub enum Entity {
 impl Entity {
     /// The points it is built on.
     pub fn points(&self) -> Vec<EntityId> {
-        match *self {
+        self.clone().points_mut().into_iter().map(|id| *id).collect()
+    }
+
+    fn points_mut(&mut self) -> Vec<&mut EntityId> {
+        match self {
             Self::Point { .. } => Vec::new(),
             Self::Line { start, end } => vec![start, end],
             Self::Circle { center, .. } => vec![center],
@@ -96,8 +100,17 @@ pub enum Constraint {
 
 impl Constraint {
     pub fn entities(&self) -> Vec<EntityId> {
+        self.clone().ids_mut().into_iter().map(|id| *id).collect()
+    }
+
+    /// Names `to` wherever it names `from`.
+    fn rename(&mut self, from: EntityId, to: EntityId) {
+        self.ids_mut().into_iter().filter(|id| **id == from).for_each(|id| *id = to);
+    }
+
+    fn ids_mut(&mut self) -> Vec<&mut EntityId> {
         use Constraint::*;
-        match *self {
+        match self {
             Horizontal(a) | Vertical(a) => vec![a],
             Length { line: a, .. } | Radius { curve: a, .. } | Diameter { curve: a, .. } => vec![a],
             Coincident(a, b)
@@ -460,6 +473,46 @@ impl Sketch {
             self.entities = before.clone();
         }
         false
+    }
+
+    /// Makes `point` one with `into`: every curve and constraint on `point`
+    /// takes `into`, and constraints that then name one point twice go.
+    /// Refused, leaving the sketch as it was, where `point` is fixed, the
+    /// two cannot coincide, or a curve would collapse or double another.
+    pub fn join(&mut self, point: EntityId, into: EntityId) -> Result<(), Refused> {
+        if point == into || !self.is_point(into) || self.is_fixed(point) {
+            return Err(Refused::Invalid);
+        }
+        let kept = self.clone();
+        let coincident = match self.constrain(Constraint::Coincident(point, into)) {
+            Ok(id) => Some(id),
+            Err(Refused::Redundant(_)) => None,
+            Err(refused) => return Err(refused),
+        };
+        if let Some(id) = coincident {
+            self.constraints.remove(&id);
+        }
+        for entity in self.entities.values_mut() {
+            entity.points_mut().into_iter().filter(|id| **id == point).for_each(|id| *id = into);
+        }
+        self.entities.remove(&point);
+        let on: Vec<EntityId> = self.entities.iter().filter(|(_, e)| e.points().contains(&into)).map(|(&id, _)| id).collect();
+        let shared = on.iter().any(|id| {
+            let points = self.entities[id].points();
+            (1..points.len()).any(|i| points[..i].contains(&points[i]))
+        });
+        let doubled = on.iter().any(|a| self.entities.iter().any(|(b, e)| a != b && *e == self.entities[a]));
+        if shared || doubled || self.collapsed(&on) {
+            *self = kept;
+            return Err(Refused::Invalid);
+        }
+        for constraint in self.constraints.values_mut() {
+            constraint.rename(point, into);
+        }
+        let unfit: Vec<ConstraintId> = self.constraints.iter().filter(|(_, c)| !c.fits(self)).map(|(&id, _)| id).collect();
+        self.constraints.retain(|id, _| !unfit.contains(id));
+        self.labels.retain(|c, _| self.constraints.contains_key(c));
+        Ok(())
     }
 
     /// Removes entities, the curves on removed points, the points only

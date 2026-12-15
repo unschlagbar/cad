@@ -183,9 +183,15 @@ impl App {
         let previewed = !mode.drags_point() || self.doc.previewing();
         let moved = at.and_then(|(at, _)| mode.drag_to(at)).filter(|_| previewed);
         match moved {
-            Some(sketch) => {
+            Some(moved) => {
+                let (sketch, refused) = mode.dropped(moved);
+                let notice = refused.map(|refused| match refused {
+                    Refused::Invalid => "Not joined: a line or curve would collapse".to_string(),
+                    refused => refusal(&sketch, "join", &refused),
+                });
                 let command = mode.command(&mut self.doc, sketch);
                 self.commit(command);
+                self.notice = notice;
             }
             None => self.cancel_sketch_drag(),
         }

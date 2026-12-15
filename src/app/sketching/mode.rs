@@ -136,6 +136,8 @@ struct Drag {
     moved: bool,
     /// Where it was last moved to.
     at: Option<[f64; 2]>,
+    /// What a dragged point snapped to there, which the release joins it to.
+    snap: Option<Anchor>,
 }
 
 /// A new dimension that follows the pointer: where its label goes, and
@@ -485,7 +487,7 @@ impl SketchMode {
             },
             _ => return false,
         };
-        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false, at: None });
+        self.drag = Some(Drag { what, start: self.base.clone(), from, moved: false, at: None, snap: None });
         true
     }
 
@@ -510,8 +512,9 @@ impl SketchMode {
         self.drag.as_ref().and_then(|drag| drag.at)
     }
 
-    /// The sketch with the dragged point or label moved toward `at`; `None`
-    /// while the pointer stays within half the snap reach of the press.
+    /// The sketch with the dragged point or label moved toward `at`, a
+    /// point snapped as a drawn one is; `None` while the pointer stays
+    /// within half the snap reach of the press.
     pub fn drag_to(&mut self, at: [f64; 2]) -> Option<Sketch> {
         let drag = self.drag.as_mut()?;
         if !drag.moved && (at[0] - drag.from[0]).hypot(at[1] - drag.from[1]) < self.reach * 0.5 {
@@ -521,7 +524,13 @@ impl SketchMode {
         drag.at = Some(at);
         let mut sketch = drag.start.clone();
         let moved = match drag.what {
-            Dragged::Point(point) => sketch.drag(point, at),
+            Dragged::Point(point) => {
+                let anchor = drag.start.anchor(at, self.reach, &drag.start.attached(point));
+                let to = drag.start.anchor_at(anchor).unwrap_or(at);
+                drag.snap = Some(anchor).filter(|anchor| !matches!(anchor, Anchor::Free(_)));
+                self.cursor = Some((to, drag.snap.is_some()));
+                sketch.drag(point, to)
+            }
             Dragged::Label { constraint, grab } => sketch.place_label(constraint, [at[0] + grab[0], at[1] + grab[1]]),
         };
         if !moved {
@@ -529,6 +538,19 @@ impl SketchMode {
         }
         self.shown = Some(sketch.clone());
         Some(sketch)
+    }
+
+    /// `moved`, the sketch a point's drag ends with, joined to what the
+    /// point snapped to; where the join is refused, `moved` as it is and why.
+    pub fn dropped(&self, moved: Sketch) -> (Sketch, Option<Refused>) {
+        let Some(Drag { what: Dragged::Point(point), snap: Some(anchor), .. }) = &self.drag else {
+            return (moved, None);
+        };
+        let mut joined = moved.clone();
+        match joined.attach(*point, *anchor) {
+            Ok(()) => (joined, None),
+            Err(refused) => (moved, Some(refused)),
+        }
     }
 
     /// What of the model lies on the sketch's plane, as references for
@@ -739,7 +761,7 @@ impl SketchMode {
             hovered: self.hovered.as_ref(),
             selected: &self.selected,
             regions: &self.regions,
-            cursor: self.cursor.filter(|_| self.drawing().is_some()),
+            cursor: self.cursor.filter(|_| self.drawing().is_some() || self.drags_point()),
             editing: self.editing.as_ref().map(|(id, text)| (*id, text.as_deref())),
             conflicts: &self.conflicts,
             guides: if self.drawing().is_some() { &self.guides } else { &[] },

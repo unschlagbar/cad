@@ -4,7 +4,7 @@
 //! so) added with the geometry. Each operation changes the sketch whole or
 //! not at all.
 
-use super::{Constraint, Entity, EntityId, Sketch};
+use super::{Constraint, Entity, EntityId, Refused, Sketch};
 
 /// How far from level or upright a drawn line is made so, in radians.
 pub const INFER_ANGLE: f64 = 0.05;
@@ -195,12 +195,43 @@ impl Sketch {
         }
     }
 
-    fn on_curve(&mut self, point: EntityId, curve: EntityId) {
-        let on = match self.entities.get(&curve) {
+    /// Joins an existing point to where it snapped, as a drawn point is:
+    /// one with a point, in a line's middle, or on a curve.
+    pub fn attach(&mut self, point: EntityId, anchor: Anchor) -> Result<(), Refused> {
+        let constraint = match anchor {
+            Anchor::Point(into) => return self.join(point, into),
+            Anchor::Middle(line) => Constraint::Midpoint(point, line),
+            Anchor::On { curve, .. } => self.on(point, curve),
+            Anchor::Free(_) => return Ok(()),
+        };
+        self.constrain(constraint).map(|_| ())
+    }
+
+    /// The constraint that holds `point` on `curve`.
+    fn on(&self, point: EntityId, curve: EntityId) -> Constraint {
+        match self.entities.get(&curve) {
             Some(Entity::Line { .. }) => Constraint::PointOnLine(point, curve),
             _ => Constraint::PointOnCurve(point, curve),
-        };
-        let _ = self.constrain(on);
+        }
+    }
+
+    /// The points that move with `point` when it is dragged onto a snap:
+    /// itself and the curves on it with their other points, which it never
+    /// snaps to.
+    pub fn attached(&self, point: EntityId) -> Vec<EntityId> {
+        let mut ids = vec![point];
+        for (&id, entity) in &self.entities {
+            let points = entity.points();
+            if points.contains(&point) {
+                ids.push(id);
+                ids.extend(points.into_iter().filter(|&p| p != point));
+            }
+        }
+        ids
+    }
+
+    fn on_curve(&mut self, point: EntityId, curve: EntityId) {
+        let _ = self.constrain(self.on(point, curve));
     }
 
     /// How far `at` is from an entity: from a point, a line segment, a
