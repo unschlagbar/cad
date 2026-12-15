@@ -21,6 +21,8 @@ pub enum Waiting {
     },
     /// The last sweep's regions: clicks toggle regions of its sketch.
     Regions,
+    /// The body the last sweep's op takes: a click on a body.
+    Body,
 }
 
 impl Waiting {
@@ -30,6 +32,7 @@ impl Waiting {
             Waiting::Hole => None,
             Waiting::Axis { .. } => Some(Field::Axis),
             Waiting::Regions => Some(Field::Regions),
+            Waiting::Body => Some(Field::Body),
         }
     }
 }
@@ -68,6 +71,7 @@ impl App {
         match field {
             Field::Axis => self.start_waiting(Waiting::Axis { hovered: None }),
             Field::Regions => self.start_waiting(Waiting::Regions),
+            Field::Body => self.start_waiting(Waiting::Body),
             _ => {}
         }
     }
@@ -97,8 +101,9 @@ impl App {
         }
     }
 
-    /// A click while the axis or the regions are picked: the hovered line is
-    /// the axis, or the hovered region of the sketch is added or taken out.
+    /// A click while the axis, the regions or the body are picked: the
+    /// hovered line is the axis, the hovered region of the sketch is added
+    /// or taken out, or the hovered body is the one the op takes.
     pub(super) fn waiting_clicked(&mut self) {
         let Some(op) = self.panels.last_op.clone() else { return };
         let changed = match &self.waiting {
@@ -125,11 +130,21 @@ impl App {
                 self.redraw.mark(RedrawFlags::SELECTION);
                 Some(op)
             }
+            Some(Waiting::Body) => {
+                let Some(Selected::Body(body)) = self.hover_target() else { return };
+                let mut op = op;
+                let Some(sweep) = op.sweep_mut() else { return };
+                if let Err(why) = sweep.take_body(body) {
+                    self.notice = Some(why.into());
+                    return;
+                }
+                Some(op)
+            }
             _ => None,
         };
         let Some(changed) = changed else { return };
         self.amend_last_op(changed);
-        if let Some(Waiting::Axis { .. }) = self.waiting {
+        if let Some(Waiting::Axis { .. } | Waiting::Body) = self.waiting {
             self.stop_waiting();
         }
     }

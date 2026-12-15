@@ -289,3 +289,24 @@ fn a_cut_into_a_body_from_an_upright_sketch_leaves_no_skin_over_it() {
         assert!((left - (1200.0 - hole_area)).abs() < 1e-6, "{plane:?}: {left} left of the cap");
     }
 }
+
+#[test]
+fn a_picked_body_is_the_one_the_op_takes() {
+    let (mut doc, sketch) = rectangle_on_top();
+    let blocks: Vec<Feature> = [0.0, 30.0]
+        .map(|x| doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::at(Vec3::new(x, 0.0, 0.0))))
+        .into();
+    let second = blocks[1].id.body();
+    assert!(doc.commit(doc.adding(blocks)));
+    let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
+    assert_eq!(tool.values.sweep.combine(), Combine::New, "two bodies and none under the sketch");
+    tool.values.sweep.take_body(second).unwrap();
+    assert_eq!(tool.values.sweep.op, SweepOp::Join, "only a combining op takes a body");
+    assert!(tool.set_op(SweepOp::Cut));
+    assert_eq!(extrude_of(&added(tool.values.command())).op, Combine::With(Op::Difference, second));
+    let own = match tool.values.command() {
+        Command::AddFeatures(added) => added[0].1.id.body(),
+        _ => unreachable!(),
+    };
+    assert!(tool.values.sweep.take_body(own).is_err());
+}

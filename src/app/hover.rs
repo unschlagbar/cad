@@ -127,6 +127,7 @@ impl App {
     pub(super) fn pick_mode(&self) -> PickMode {
         match self.waiting {
             Some(Waiting::Hole | Waiting::Regions) => PickMode::Faces,
+            Some(Waiting::Body) => PickMode::Bodies,
             Some(Waiting::Axis { .. }) | None => self.selection.mode(),
         }
     }

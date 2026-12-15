@@ -51,6 +51,8 @@ pub enum Field {
     Regions,
     /// A revolve's axis.
     Axis,
+    /// The body an extrude's or a revolve's join, cut or intersect takes.
+    Body,
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +102,7 @@ impl Field {
             Field::Scale(_) | Field::Factor(_) => Control::Number(Quantity::Factor),
             Field::Op => Control::Choice(&["New", "Join", "Cut", "Intersect"]),
             Field::Symmetric => Control::Switch("Symmetric"),
-            Field::Regions | Field::Axis => Control::Pick,
+            Field::Regions | Field::Axis | Field::Body => Control::Pick,
         }
     }
 
@@ -128,6 +130,7 @@ impl Field {
             Field::Angle => 24,
             Field::Regions => 25,
             Field::Axis => 26,
+            Field::Body => 27,
         }
     }
 
@@ -149,6 +152,7 @@ impl Field {
             24 => Field::Angle,
             25 => Field::Regions,
             26 => Field::Axis,
+            27 => Field::Body,
             _ => return None,
         })
     }

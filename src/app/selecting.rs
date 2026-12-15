@@ -40,7 +40,7 @@ impl App {
     pub(super) fn apply_click(&mut self, click: Click) {
         match self.waiting {
             Some(Waiting::Hole) => self.place_hole(),
-            Some(Waiting::Axis { .. } | Waiting::Regions) => self.waiting_clicked(),
+            Some(Waiting::Axis { .. } | Waiting::Regions | Waiting::Body) => self.waiting_clicked(),
             None => self.select(click),
         }
     }

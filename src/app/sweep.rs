@@ -111,6 +111,20 @@ impl Sweep {
         }
     }
 
+    /// Takes `body` for join, cut and intersect; a new body's op becomes
+    /// join, since only a combining op takes a body. Refused for the body
+    /// the sweep itself makes.
+    pub fn take_body(&mut self, body: BodyId) -> Result<(), &'static str> {
+        if body == self.id.body() {
+            return Err("The sweep cannot take the body it makes");
+        }
+        self.target = Some(body);
+        if self.op == SweepOp::New {
+            self.op = SweepOp::Join;
+        }
+        Ok(())
+    }
+
     pub fn combine(&self) -> Combine {
         match (self.op.op(), self.target) {
             (Some(op), Some(target)) => Combine::With(op, target),

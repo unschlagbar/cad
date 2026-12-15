@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     doc::{
-        Body, BodyId, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Selected, Solid,
+        Body, BodyId, Combine, Command, Feature, FeatureId, FeatureKind, Hole, Recipe, Selected, Solid,
         Source, Space, TransformValue, op_name, transformed,
     },
     kernel::Shape,
@@ -136,6 +136,10 @@ impl LastOp {
                     fields: &[Field::Op],
                 },
                 Row {
+                    caption: "Body",
+                    fields: &[Field::Body],
+                },
+                Row {
                     caption: "",
                     fields: &[Field::Symmetric],
                 },
@@ -156,6 +160,10 @@ impl LastOp {
                 Row {
                     caption: "Result",
                     fields: &[Field::Op],
+                },
+                Row {
+                    caption: "Body",
+                    fields: &[Field::Body],
                 },
             ],
         }
@@ -323,7 +331,8 @@ pub fn solid_value(solid: &Solid, field: Field) -> f64 {
         | Field::Symmetric
         | Field::Angle
         | Field::Regions
-        | Field::Axis => 0.0,
+        | Field::Axis
+        | Field::Body => 0.0,
     }
 }
 
@@ -350,7 +359,8 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
         | Field::Symmetric
         | Field::Angle
         | Field::Regions
-        | Field::Axis => {}
+        | Field::Axis
+        | Field::Body => {}
     }
     solid
 }
@@ -424,6 +434,15 @@ impl App {
             regions.len() > 1,
             picking == Some(Field::Regions),
         );
+        let tops: Vec<BodyId> = self.doc.tops().map(|body| body.id).collect();
+        let body = match sweep.combine() {
+            Combine::New => "No body".to_string(),
+            Combine::With(_, target) => match tops.iter().position(|&id| id == target) {
+                Some(i) => format!("Body {}", i + 1),
+                None => "Body (gone)".to_string(),
+            },
+        };
+        panel.show_pick(&mut self.ui, Field::Body, &[body], false, picking == Some(Field::Body));
         if let LastOp::Revolve(values) = op {
             let reference = self
                 .doc

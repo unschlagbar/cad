@@ -111,6 +111,9 @@ impl StatusLine {
             None if let Some(Waiting::Regions) = waiting => {
                 write!(t, "Regions{SEPARATOR}Click a region to add or take it out{SEPARATOR}Esc ends")
             }
+            None if let Some(Waiting::Body) = waiting => {
+                write!(t, "Body{SEPARATOR}Click the body to join, cut or intersect{SEPARATOR}Esc ends")
+            }
             None => {
                 let _ = write!(t, "{}", selection.mode().name());
                 if !selection.is_empty() {
