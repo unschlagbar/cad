@@ -128,6 +128,10 @@ impl LastOp {
                     fields: &[Field::Regions],
                 },
                 Row {
+                    caption: "Extent",
+                    fields: &[Field::Extent],
+                },
+                Row {
                     caption: "Distance",
                     fields: &[Field::Distance],
                 },
@@ -202,6 +206,7 @@ impl LastOp {
             (LastOp::Extrude(values), Field::Distance) => values.distance,
             (LastOp::Extrude(values), Field::Op) => values.sweep.op_index(),
             (LastOp::Extrude(values), Field::Symmetric) => f64::from(u8::from(values.symmetric)),
+            (LastOp::Extrude(values), Field::Extent) => f64::from(u8::from(values.through)),
             (LastOp::Extrude(_), _) => 0.0,
             (LastOp::Revolve(values), Field::Angle) => values.angle,
             (LastOp::Revolve(values), Field::Op) => values.sweep.op_index(),
@@ -228,9 +233,13 @@ impl LastOp {
                 _ => {}
             },
             LastOp::Extrude(values) => match field {
-                Field::Distance => values.distance = value,
-                Field::Op => values.sweep.choose_op(value)?,
+                Field::Distance => {
+                    values.distance = value;
+                    values.through = false;
+                }
+                Field::Op => values.choose_op(value)?,
                 Field::Symmetric => values.symmetric = value != 0.0,
+                Field::Extent => values.set_through(value != 0.0)?,
                 _ => {}
             },
             LastOp::Revolve(values) => match field {
@@ -332,7 +341,8 @@ pub fn solid_value(solid: &Solid, field: Field) -> f64 {
         | Field::Angle
         | Field::Regions
         | Field::Axis
-        | Field::Body => 0.0,
+        | Field::Body
+        | Field::Extent => 0.0,
     }
 }
 
@@ -360,7 +370,8 @@ pub fn solid_with(solid: &Solid, field: Field, value: f64) -> Solid {
         | Field::Angle
         | Field::Regions
         | Field::Axis
-        | Field::Body => {}
+        | Field::Body
+        | Field::Extent => {}
     }
     solid
 }
@@ -385,9 +396,12 @@ fn set(mut v: Vec3, i: usize, value: f64) -> Vec3 {
 impl App {
     /// Makes `op` the operation the adjust panel changes, or with `None`
     /// hides the panel.
-    pub(super) fn set_last_op(&mut self, op: Option<LastOp>) {
+    pub(super) fn set_last_op(&mut self, mut op: Option<LastOp>) {
         if self.waiting.as_ref().is_some_and(|w| w.field().is_some()) {
             self.stop_waiting();
+        }
+        if let Some(LastOp::Extrude(values)) = &mut op {
+            values.follow(&self.doc);
         }
         if let Some(op) = &op {
             self.panels
@@ -481,7 +495,10 @@ impl App {
     }
 
     /// Shows new values of the operation the panel was built for.
-    pub(super) fn show_last_op(&mut self, op: LastOp) {
+    pub(super) fn show_last_op(&mut self, mut op: LastOp) {
+        if let LastOp::Extrude(values) = &mut op {
+            values.follow(&self.doc);
+        }
         self.panels
             .adjust
             .show_values(&mut self.ui, &self.display, |field| op.value(field));

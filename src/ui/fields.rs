@@ -53,6 +53,8 @@ pub enum Field {
     Axis,
     /// The body an extrude's or a revolve's join, cut or intersect takes.
     Body,
+    /// Whether an extrude runs by its distance or through its target.
+    Extent,
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +104,7 @@ impl Field {
             Field::Scale(_) | Field::Factor(_) => Control::Number(Quantity::Factor),
             Field::Op => Control::Choice(&["New", "Join", "Cut", "Intersect"]),
             Field::Symmetric => Control::Switch("Symmetric"),
+            Field::Extent => Control::Choice(&["Distance", "Through"]),
             Field::Regions | Field::Axis | Field::Body => Control::Pick,
         }
     }
@@ -131,6 +134,7 @@ impl Field {
             Field::Regions => 25,
             Field::Axis => 26,
             Field::Body => 27,
+            Field::Extent => 28,
         }
     }
 
@@ -153,6 +157,7 @@ impl Field {
             25 => Field::Regions,
             26 => Field::Axis,
             27 => Field::Body,
+            28 => Field::Extent,
             _ => return None,
         })
     }

@@ -201,6 +201,10 @@ pub struct Extrude {
     pub from: f64,
     pub to: f64,
     pub op: Combine,
+    /// It runs through its target, past the target's far side, from the
+    /// sketch's plane each way `from` and `to` run (against the normal
+    /// where neither does).
+    pub through: bool,
 }
 
 /// Regions of a sketch turned by `angle` around one of its lines.

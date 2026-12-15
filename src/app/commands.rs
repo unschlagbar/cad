@@ -219,6 +219,7 @@ pub fn name(action: Action, sketching: bool) -> &'static str {
         Action::Revolve => "Revolve",
         Action::SweepOp(op) => op.name(),
         Action::ToggleSymmetric => "Symmetric",
+        Action::ToggleThrough => "Through",
         Action::Search => "Search commands",
     }
 }
@@ -354,6 +355,7 @@ impl App {
             Action::Revolve => self.start_revolve(event_loop),
             Action::SweepOp(op) => self.sweep_op(op),
             Action::ToggleSymmetric => self.toggle_symmetric(),
+            Action::ToggleThrough => self.toggle_through(),
         }
     }
 

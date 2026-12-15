@@ -89,6 +89,23 @@ impl Solid {
     }
 }
 
+/// A sphere around body `id`, its nodes found by `body`: a solid's, a
+/// union's around both operands, a difference's its target's (what it takes
+/// away never reaches past it), an intersection's the smaller operand's.
+fn body_sphere<'a>(body: &dyn Fn(BodyId) -> Option<&'a Body>, id: BodyId) -> Option<(Vec3, f64)> {
+    match &body(id)?.recipe {
+        Recipe::Solid(solid) => Some(solid.bounding_sphere()),
+        &Recipe::Boolean { op, operands: [a, b] } => {
+            let (a, b) = (body_sphere(body, a)?, body_sphere(body, b)?);
+            match op {
+                Op::Union => bounding_sphere([a, b].into_iter()),
+                Op::Difference => Some(a),
+                Op::Intersection => Some(if b.1 < a.1 { b } else { a }),
+            }
+        }
+    }
+}
+
 /// The name of a boolean in the history and the panels.
 pub fn op_name(op: Op) -> &'static str {
     match op {
@@ -218,6 +235,12 @@ impl Document {
     /// How many features are evaluated; those after are rolled back.
     pub fn rollback(&self) -> usize {
         self.rollback
+    }
+
+    /// An extrude's extent along its sketch's normal as evaluated: a
+    /// through one's as far as its target made it.
+    pub fn extent(&self, extrude: FeatureId) -> Option<(f64, f64)> {
+        self.evaluation.extents.get(&extrude).copied()
     }
 
     /// The features that could not be evaluated, and why.
@@ -457,21 +480,9 @@ impl Document {
         }
     }
 
-    /// A sphere around a body: a solid's, a union's around both operands, a
-    /// difference's its target's (what it takes away never reaches past it),
-    /// an intersection's the smaller operand's.
+    /// A sphere around a body (`body_sphere`).
     pub fn bounding_sphere(&self, id: BodyId) -> Option<(Vec3, f64)> {
-        match &self.body(id)?.recipe {
-            Recipe::Solid(solid) => Some(solid.bounding_sphere()),
-            &Recipe::Boolean { op, operands: [a, b] } => {
-                let (a, b) = (self.bounding_sphere(a)?, self.bounding_sphere(b)?);
-                match op {
-                    Op::Union => bounding_sphere([a, b].into_iter()),
-                    Op::Difference => Some(a),
-                    Op::Intersection => Some(if b.1 < a.1 { b } else { a }),
-                }
-            }
-        }
+        body_sphere(&|id| self.body(id), id)
     }
 
     /// A sphere around every top body. `None` without bodies.

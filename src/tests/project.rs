@@ -71,6 +71,7 @@ fn project() -> Document {
         from: 0.0,
         to: 0.3,
         op: Combine::With(Op::Union, block_body),
+        through: true,
     };
     let boss = doc.new_feature(FeatureKind::Extrude(boss));
     let turned = Revolve {

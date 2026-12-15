@@ -111,6 +111,8 @@ pub enum Action {
     SweepOp(SweepOp),
     /// Extrudes the same length to both sides, or back to one.
     ToggleSymmetric,
+    /// Runs the extrude through its target, or by its distance again.
+    ToggleThrough,
     /// Opens the search over the commands of the mode.
     Search,
 }
@@ -296,12 +298,13 @@ impl Default for Shortcuts {
             (KeyCode::KeyX, Action::SweepOp(SweepOp::Cut)),
             (KeyCode::KeyI, Action::SweepOp(SweepOp::Intersect)),
             (KeyCode::KeyS, Action::ToggleSymmetric),
+            (KeyCode::KeyT, Action::ToggleThrough),
             (KeyCode::Enter, Action::ConfirmModal),
             (KeyCode::NumpadEnter, Action::ConfirmModal),
         ];
         for (key, action) in extrude {
             shortcuts.bind(Context::Extrude, Chord::plain(key), action);
-            if action != Action::ToggleSymmetric {
+            if !matches!(action, Action::ToggleSymmetric | Action::ToggleThrough) {
                 shortcuts.bind(Context::Revolve, Chord::plain(key), action);
             }
         }

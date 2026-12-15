@@ -27,7 +27,7 @@ use crate::sketch::{Constraint, ConstraintId, Entity, EntityId, Sketch};
 
 pub const EXTENSION: &str = "cad";
 const MAGIC: [u8; 8] = *b"cad\0proj";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Whether `path` names a project file, by its extension.
 pub fn is_project(path: &Path) -> bool {
@@ -149,12 +149,13 @@ impl WriteWith<HashMap<u64, u32>> for FeatureKind {
                 sketch.write(w)?;
                 references.write(w)
             }
-            FeatureKind::Extrude(Extrude { sketch, regions, from, to, op }) => {
+            FeatureKind::Extrude(Extrude { sketch, regions, from, to, op, through }) => {
                 2u8.write(w)?;
                 sketch.write(w)?;
                 regions.write(w)?;
                 [*from, *to].write(w)?;
-                op.write(w)
+                op.write(w)?;
+                through.write(w)
             }
             FeatureKind::Revolve(Revolve { sketch, regions, axis, angle, op }) => {
                 3u8.write(w)?;
@@ -191,7 +192,8 @@ impl ReadWith<[Source]> for FeatureKind {
                 let sketch = FeatureId::read(r)?;
                 let regions = Vec::read(r)?;
                 let Finite([from, to]) = Finite::read(r)?;
-                FeatureKind::Extrude(Extrude { sketch, regions, from, to, op: Combine::read(r)? })
+                let op = Combine::read(r)?;
+                FeatureKind::Extrude(Extrude { sketch, regions, from, to, op, through: bool::read(r)? })
             }
             3 => {
                 let sketch = FeatureId::read(r)?;

@@ -18,7 +18,7 @@ use super::{
     tool_input::{Keys, Typed, VirtualCursor, length_step, snap},
 };
 use crate::{
-    doc::{Command, Document, Extrude, FeatureId, FeatureKind},
+    doc::{Combine, Command, Document, Extrude, FeatureId, FeatureKind},
     kernel::region::RegionName,
     math::{Vec3, ray_plane},
     render::{Display, OrbitCamera, Renderer, Unit},
@@ -46,8 +46,12 @@ pub struct Extrusion {
     pub sweep: Sweep,
     /// The distance is the whole length, half to each side.
     pub symmetric: bool,
-    /// Signed, millimetres: negative runs against the normal.
+    /// Signed, millimetres: negative runs against the normal. Through its
+    /// target, only its sign counts (zero runs against the normal), and it
+    /// shows the length the evaluation came to (`Extrusion::follow`).
     pub distance: f64,
+    /// It runs through its target (`Extrude::through`).
+    pub through: bool,
 }
 
 impl Extrusion {
@@ -58,7 +62,50 @@ impl Extrusion {
             false => (d.min(0.0), d.max(0.0)),
         };
         let sweep = &self.sweep;
-        FeatureKind::Extrude(Extrude { sketch: sweep.sketch, regions: sweep.regions.clone(), from, to, op: sweep.combine() })
+        let (regions, op, through) = (sweep.regions.clone(), sweep.combine(), self.through);
+        FeatureKind::Extrude(Extrude { sketch: sweep.sketch, regions, from, to, op, through })
+    }
+
+    /// Runs through the target, or by its distance again; through only with
+    /// a body to take.
+    pub fn set_through(&mut self, through: bool) -> Result<(), String> {
+        if through && self.sweep.combine() == Combine::New {
+            return Err("Through takes a body: join, cut or intersect one".into());
+        }
+        self.through = through;
+        Ok(())
+    }
+
+    /// Takes `op` (`Sweep::set_op`); a new body runs through nothing, so
+    /// through goes off. Returns whether it did.
+    pub fn set_op(&mut self, op: SweepOp) -> bool {
+        let fits = self.sweep.set_op(op);
+        self.through_settled();
+        fits
+    }
+
+    /// Takes the op of the panel's choice `index` (`Sweep::choose_op`).
+    pub fn choose_op(&mut self, index: f64) -> Result<(), String> {
+        self.sweep.choose_op(index)?;
+        self.through_settled();
+        Ok(())
+    }
+
+    fn through_settled(&mut self) {
+        self.through &= self.sweep.combine() != Combine::New;
+    }
+
+    /// Through its target, the distance as far as the evaluation made it,
+    /// its sign the way it runs.
+    pub fn follow(&mut self, doc: &Document) {
+        if let (true, Some((from, to))) = (self.through, doc.extent(self.sweep.id())) {
+            self.distance = if self.symmetric { to - from } else if to > 0.0 { to } else { from };
+        }
+    }
+
+    /// Whether committing makes an extrude: one with a length, or through.
+    pub fn makes_something(&self) -> bool {
+        self.through || self.distance != 0.0
     }
 
     /// What previews the current values.
@@ -114,7 +161,7 @@ impl ExtrudeTool {
             false => Reading::Plane(side),
         };
         let op_follows = sweep.on_face;
-        let values = Extrusion { sweep, symmetric: false, distance: 0.0 };
+        let values = Extrusion { sweep, symmetric: false, distance: 0.0, through: false };
         Some(Self {
             values,
             op_follows,
@@ -131,7 +178,7 @@ impl ExtrudeTool {
     /// Chooses `op`, which then no longer follows the drag; join, cut and
     /// intersect only with a body to take. Returns whether it did.
     pub fn set_op(&mut self, op: SweepOp) -> bool {
-        let fits = self.values.sweep.set_op(op);
+        let fits = self.values.set_op(op);
         self.op_follows &= !fits;
         fits
     }
@@ -214,6 +261,17 @@ impl App {
         self.update_extrude();
     }
 
+    /// `T` during the extrude: through its target, or by its distance again.
+    pub(super) fn toggle_through(&mut self) {
+        let Some(Modal::Extrude { tool, .. }) = &mut self.modal else { return };
+        let through = !tool.values.through;
+        if let Err(why) = tool.values.set_through(through) {
+            self.notice = Some(why);
+            return;
+        }
+        self.update_extrude();
+    }
+
     /// `S` during the extrude.
     pub(super) fn toggle_symmetric(&mut self) {
         let Some(Modal::Extrude { tool, .. }) = &mut self.modal else { return };
@@ -247,7 +305,7 @@ impl App {
     /// preview back.
     pub(super) fn end_extrude(&mut self, tool: &ExtrudeTool, cancel: bool) {
         let values = &tool.values;
-        if cancel || values.distance == 0.0 {
+        if cancel || !values.makes_something() {
             if !cancel {
                 self.notice = Some("An extrude needs a length".into());
             }

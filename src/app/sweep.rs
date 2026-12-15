@@ -19,6 +19,11 @@ pub enum SweepOp {
 }
 
 impl SweepOp {
+    /// The op of the adjust panel's choice `index`.
+    pub fn chosen(index: f64) -> Self {
+        Self::ALL[(index as usize).min(Self::ALL.len() - 1)]
+    }
+
     /// In the order the adjust panel offers them (`ui::Field::Op`).
     pub const ALL: [SweepOp; 4] = [Self::New, Self::Join, Self::Cut, Self::Intersect];
 
@@ -104,11 +109,16 @@ impl Sweep {
 
     /// Takes the op of the panel's choice `index`, or says why it cannot.
     pub fn choose_op(&mut self, index: f64) -> Result<(), String> {
-        let chosen = SweepOp::ALL[(index as usize).min(SweepOp::ALL.len() - 1)];
+        let chosen = SweepOp::chosen(index);
         match self.set_op(chosen) {
             true => Ok(()),
             false => Err(chosen.refusal()),
         }
+    }
+
+    /// The feature's id.
+    pub fn id(&self) -> FeatureId {
+        self.id
     }
 
     /// Takes `body` for join, cut and intersect; a new body's op becomes

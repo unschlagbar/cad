@@ -539,7 +539,7 @@ fn a_sketch_on_a_face_follows_it_and_keeps_its_plane_when_it_is_gone() {
     let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
     add(&mut doc, vec![block.clone()]);
     let (sketch, region) = sketch_on_top(&mut doc, block.id.body());
-    let boss = Extrude { sketch: sketch.id, regions: vec![region], from: 0.0, to: 3.0, op: Combine::With(Op::Union, block.id.body()) };
+    let boss = Extrude { sketch: sketch.id, regions: vec![region], from: 0.0, to: 3.0, op: Combine::With(Op::Union, block.id.body()), through: false };
     let boss = doc.new_feature(FeatureKind::Extrude(boss));
     add(&mut doc, vec![sketch.clone(), boss]);
     assert!(doc.errors().is_empty());
@@ -572,7 +572,7 @@ fn a_sweep_is_kept_while_its_inputs_stay_and_follows_a_moved_sketch() {
     let circle = sketch.add_circle(Sketch::ORIGIN, 2.0).unwrap();
     let plane = SketchPlane::Placed(Transform::IDENTITY);
     let sketch = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
-    let pin = Extrude { sketch: sketch.id, regions: vec![vec![(circle.0, true)]], from: 0.0, to: 5.0, op: Combine::New };
+    let pin = Extrude { sketch: sketch.id, regions: vec![vec![(circle.0, true)]], from: 0.0, to: 5.0, op: Combine::New, through: false };
     let pin = doc.new_feature(FeatureKind::Extrude(pin));
     add(&mut doc, vec![sketch.clone(), pin.clone()]);
     let body = pin.id.body();
@@ -843,4 +843,39 @@ fn what_a_boolean_takes_away_does_not_widen_the_bounds_or_the_origin_planes() {
     assert!(doc.commit(doc.adding(vec![joined])));
     assert_eq!(doc.origin_plane_half(), wide);
     assert!(wide > half);
+}
+
+#[test]
+fn an_extrude_through_its_target_reaches_past_it_and_follows_it() {
+    let mut doc = Document::default();
+    let block = doc.new_solid(Shape::Box { size: Vec3::ONE * 10.0 }, Transform::IDENTITY);
+    add(&mut doc, vec![block.clone()]);
+    let body = block.id.body();
+    let (sketch, region) = sketch_on_top(&mut doc, body);
+    let cut = Extrude { sketch: sketch.id, regions: vec![region], from: 0.0, to: 0.0, op: Combine::With(Op::Difference, body), through: true };
+    let cut = doc.new_feature(FeatureKind::Extrude(cut));
+    add(&mut doc, vec![sketch, cut.clone()]);
+    assert!(doc.errors().is_empty(), "{:?}", doc.errors());
+    // Against the normal from the top face, past the bottom one.
+    let (from, to) = doc.extent(cut.id).unwrap();
+    assert_eq!(to, 0.0);
+    assert!(from < -10.0, "{from}");
+
+    // A taller box: the cut follows it down.
+    let taller = Solid { source: Source::Shape(Shape::Box { size: Vec3::new(10.0, 10.0, 40.0) }), ..solid_of(&block) };
+    doc.commit(Command::SetFeatures(vec![Feature { id: block.id, kind: FeatureKind::Solid(taller) }]));
+    let (from, _) = doc.extent(cut.id).unwrap();
+    assert!(from < -40.0, "{from}");
+
+    // Symmetric: both ways.
+    let FeatureKind::Extrude(both) = &cut.kind else { unreachable!() };
+    let both = Extrude { from: -1.0, to: 1.0, ..both.clone() };
+    doc.commit(Command::SetFeatures(vec![Feature { id: cut.id, kind: FeatureKind::Extrude(both.clone()) }]));
+    let (from, to) = doc.extent(cut.id).unwrap();
+    assert!(from < -40.0 && to > 0.0);
+
+    // A new body runs through nothing.
+    let alone = Extrude { op: Combine::New, ..both };
+    doc.commit(Command::SetFeatures(vec![Feature { id: cut.id, kind: FeatureKind::Extrude(alone) }]));
+    assert_eq!(doc.errors(), [(cut.id, FeatureError::ThroughNothing)]);
 }

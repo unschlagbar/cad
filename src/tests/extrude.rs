@@ -1,6 +1,8 @@
 use pyronyx::vk::{Extent2D, Offset2D, Rect2D};
 
 use crate::app::extrude::ExtrudeTool;
+use crate::app::properties::LastOp;
+use crate::ui::Field;
 use crate::app::sweep::SweepOp;
 use crate::app::tool_input::Keys;
 use crate::doc::{
@@ -252,7 +254,7 @@ fn a_cut_into_a_body_from_an_upright_sketch_leaves_no_skin_over_it() {
         sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([40.0, 30.0])).unwrap();
         let profile = add_sketch(&mut doc, SketchPlane::Placed(frame), sketch);
         let regions = doc.regions(profile).iter().map(|r| r.name.clone()).collect();
-        let solid = doc.new_feature(FeatureKind::Extrude(Extrude { sketch: profile, regions, from: 0.0, to: 10.0, op: Combine::New }));
+        let solid = doc.new_feature(FeatureKind::Extrude(Extrude { sketch: profile, regions, from: 0.0, to: 10.0, op: Combine::New, through: false }));
         let body = solid.id.body();
         assert!(doc.commit(doc.adding(vec![solid])));
         // A circle on the end cap, cut 3 deep.
@@ -269,7 +271,7 @@ fn a_cut_into_a_body_from_an_upright_sketch_leaves_no_skin_over_it() {
         let hole = add_sketch(&mut doc, SketchPlane::OnFace { face: cap.0, fallback: cap.1 }, circle);
         let regions: Vec<_> = doc.regions(hole).iter().map(|r| r.name.clone()).collect();
         let disc = doc.regions(hole)[0].filled.clone();
-        let cut = Extrude { sketch: hole, regions, from: -3.0, to: 0.0, op: Combine::With(Op::Difference, body) };
+        let cut = Extrude { sketch: hole, regions, from: -3.0, to: 0.0, op: Combine::With(Op::Difference, body), through: false };
         let cut = doc.new_feature(FeatureKind::Extrude(cut));
         assert!(doc.commit(doc.adding(vec![cut])));
         assert!(doc.errors().is_empty(), "{:?}", doc.errors());
@@ -309,4 +311,35 @@ fn a_picked_body_is_the_one_the_op_takes() {
         _ => unreachable!(),
     };
     assert!(tool.values.sweep.take_body(own).is_err());
+}
+
+#[test]
+fn through_runs_past_the_body_and_the_panel_shows_how_far() {
+    let (mut doc, block, sketch) = circle_on_a_box();
+    let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
+    assert!(tool.set_op(SweepOp::Cut));
+    tool.values.set_through(true).unwrap();
+    assert!(tool.values.makes_something(), "through needs no length");
+    preview(&mut doc, &tool);
+    assert!(doc.commit(tool.values.command()));
+    assert!(doc.errors().is_empty(), "{:?}", doc.errors());
+    let mut values = tool.values.clone();
+    values.follow(&doc);
+    assert!(values.distance < -10.0, "into the box, past its far side: {}", values.distance);
+    let mut derived = crate::doc::Derived::new(|| {});
+    derived.update(&doc);
+    derived.wait();
+    let mesh = &derived.shown(block).unwrap().mesh;
+    let triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
+    assert!(crate::kernel::soup::check(&mesh.points, &triangles).solid());
+    let removed = 1000.0 - crate::tests::boolean::volume(mesh);
+    assert!((removed / (std::f64::consts::PI * 10.0) - 1.0).abs() < 0.002, "a hole all the way through: {removed}");
+
+    let op = LastOp::Extrude(values);
+    let LastOp::Extrude(typed) = op.with(Field::Distance, -4.0).unwrap() else { unreachable!() };
+    assert!(!typed.through, "a typed distance runs by it again");
+    let LastOp::Extrude(mut new) = op.with(Field::Op, 0.0).unwrap() else { unreachable!() };
+    assert!(!new.through, "a new body runs through nothing");
+    assert!(new.set_through(true).is_err());
+    assert_eq!(extrude_of(doc.features().last().unwrap()).op, Combine::With(Op::Difference, block));
 }

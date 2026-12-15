@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use super::feature::{Combine, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, SketchFeature, SketchPlane};
+use super::feature::{Combine, Extrude, FaceKey, FaceRef, Feature, FeatureId, FeatureKind, SketchFeature, SketchPlane};
 use super::reference;
 use super::source::Swept;
-use super::{Body, BodyId, Op, Recipe, Solid, Source};
+use super::{Body, BodyId, Op, Recipe, Solid, Source, body_sphere};
 use crate::kernel::region::{Filled, Region, RegionName};
 use crate::kernel::sweep::{self, RevolveError};
 use crate::kernel::{Mesh, Surface};
@@ -37,6 +37,8 @@ pub enum FeatureError {
     CrossesAxis,
     /// An extrude without length, or a revolve without angle.
     Flat,
+    /// An extrude through its target without one: it makes a new body.
+    ThroughNothing,
     /// What of the model a sketch's reference names is gone; the
     /// reference stays where it was.
     MissingReference,
@@ -57,6 +59,7 @@ impl fmt::Display for FeatureError {
             FeatureError::MissingAxis => write!(f, "its axis is not a line of the sketch"),
             FeatureError::CrossesAxis => write!(f, "its regions cross the axis"),
             FeatureError::Flat => write!(f, "it has no length"),
+            FeatureError::ThroughNothing => write!(f, "it runs through no body"),
             FeatureError::MissingReference => write!(f, "an edge it refers to is gone"),
             FeatureError::Unsolved => write!(f, "it cannot follow the edges it refers to"),
         }
@@ -77,6 +80,9 @@ pub(super) struct Evaluation {
     pub solids: HashMap<BodyId, (FeatureId, u32)>,
     /// Each sketch's frame.
     pub frames: HashMap<FeatureId, Transform>,
+    /// Each extrude's extent along its sketch's normal, through ones' as
+    /// far as their target made it.
+    pub extents: HashMap<FeatureId, (f64, f64)>,
     /// The sketches whose references moved, solved again.
     pub sketches: HashMap<FeatureId, Sketch>,
     /// Each evaluated sketch's regions, made when first asked for.
@@ -185,7 +191,12 @@ impl State<'_> {
             FeatureKind::Extrude(extrude) => {
                 let (sketch, frame) = self.sketch(id, extrude.sketch)?;
                 let regions = selected(sketch, &extrude.regions)?;
-                let key = SweepKey::Extrude(regions, extrude.from, extrude.to);
+                let (from, to) = match extrude.through {
+                    true => self.through(extrude, frame)?,
+                    false => (extrude.from, extrude.to),
+                };
+                self.found.extents.insert(id, (from, to));
+                let key = SweepKey::Extrude(regions, from, to);
                 let sources = self.swept(id, key)?;
                 self.sweep(id, sources, frame, extrude.op)?;
             }
@@ -213,6 +224,24 @@ impl State<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The extent of an extrude through its target: from the sketch's plane
+    /// each way it runs past the far side of the target's sphere, by 1 % of
+    /// its radius, so no cap meets a face of it.
+    fn through(&self, extrude: &Extrude, frame: Transform) -> Result<(f64, f64), FeatureError> {
+        let Combine::With(_, target) = extrude.op else {
+            return Err(FeatureError::ThroughNothing);
+        };
+        let root = *self.roots.get(&target).ok_or(FeatureError::MissingBody(target))?;
+        let node = |id| self.nodes.iter().rev().find(|body: &&Body| body.id == id);
+        let (center, radius) = body_sphere(&node, root).ok_or(FeatureError::MissingBody(target))?;
+        let height = (center - frame.translation).dot(frame.rotation.rotate(Vec3::Z));
+        let reach = radius * 1.01;
+        let backward = extrude.from < 0.0 || extrude.to <= 0.0;
+        let from = if backward { (height - reach).min(0.0) } else { 0.0 };
+        let to = if extrude.to > 0.0 { (height + reach).max(0.0) } else { 0.0 };
+        Ok((from, to))
     }
 
     /// A body's last node, taking it from the bodies: it becomes `into`'s.

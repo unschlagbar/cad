@@ -182,10 +182,13 @@ fn extruding(t: &mut String, tool: &ExtrudeTool, display: &Display) -> std::fmt:
     if tool.values.symmetric {
         write!(t, "Symmetric{SEPARATOR}")?;
     }
-    tool.write_value(t, display);
+    match tool.values.through {
+        true => write!(t, "Through{SEPARATOR}Drag the way")?,
+        false => tool.write_value(t, display),
+    }
     write!(
         t,
-        "{SEPARATOR}N new{SEPARATOR}J join{SEPARATOR}X cut{SEPARATOR}I intersect{SEPARATOR}S symmetric{SEPARATOR}Type a value{SEPARATOR}Ctrl snap{SEPARATOR}Shift fine{SEPARATOR}Enter confirm{SEPARATOR}Esc cancel"
+        "{SEPARATOR}N new{SEPARATOR}J join{SEPARATOR}X cut{SEPARATOR}I intersect{SEPARATOR}S symmetric{SEPARATOR}T through{SEPARATOR}Type a value{SEPARATOR}Ctrl snap{SEPARATOR}Shift fine{SEPARATOR}Enter confirm{SEPARATOR}Esc cancel"
     )
 }
 
