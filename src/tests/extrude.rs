@@ -232,3 +232,60 @@ fn the_adjust_panel_changes_the_committed_extrude_in_place() {
     let alone = tool(&mut doc, sketch, ViewPreset::Front);
     assert!(LastOp::Extrude(alone.values.clone()).with(Field::Op, 1.0).is_err(), "join without a body");
 }
+
+/// A face's area outside the cut, by the triangles of the result lying in
+/// the plane at `height` along `normal` and facing along it.
+fn area_facing(mesh: &crate::kernel::Mesh, normal: Vec3, height: f64) -> f64 {
+    (0..mesh.triangles.len() as u32)
+        .map(|t| mesh.corners(t))
+        .filter(|corners| corners.iter().all(|p| (p.dot(normal) - height).abs() < 1e-9))
+        .map(|[a, b, c]| (b - a).cross(c - a).dot(normal) / 2.0)
+        .sum()
+}
+
+#[test]
+fn a_cut_into_a_body_from_an_upright_sketch_leaves_no_skin_over_it() {
+    for plane in crate::doc::OriginPlane::ALL {
+        let frame = plane.frame();
+        let mut doc = Document::default();
+        let mut sketch = Sketch::new();
+        sketch.draw_rectangle(Anchor::Free([0.0, 0.0]), Anchor::Free([40.0, 30.0])).unwrap();
+        let profile = add_sketch(&mut doc, SketchPlane::Placed(frame), sketch);
+        let regions = doc.regions(profile).iter().map(|r| r.name.clone()).collect();
+        let solid = doc.new_feature(FeatureKind::Extrude(Extrude { sketch: profile, regions, from: 0.0, to: 10.0, op: Combine::New }));
+        let body = solid.id.body();
+        assert!(doc.commit(doc.adding(vec![solid])));
+        // A circle on the end cap, cut 3 deep.
+        let normal = frame.rotation.rotate(Vec3::Z);
+        let cap = (0..doc.face_count(body))
+            .filter_map(|f| Some((doc.face_ref(body, f)?, doc.face_frame(body, f)?)))
+            .find(|(_, frame)| frame.rotation.rotate(Vec3::Z).dot(normal) > 0.5)
+            .unwrap();
+        let middle = frame.matrix().transform_point(Vec3::new(20.0, 15.0, 10.0));
+        let local = cap.1.matrix().inverse().unwrap().transform_point(middle);
+        let mut circle = Sketch::new();
+        let center = circle.add_point([local.x, local.y]);
+        circle.add_circle(center, 5.0).unwrap();
+        let hole = add_sketch(&mut doc, SketchPlane::OnFace { face: cap.0, fallback: cap.1 }, circle);
+        let regions: Vec<_> = doc.regions(hole).iter().map(|r| r.name.clone()).collect();
+        let disc = doc.regions(hole)[0].filled.clone();
+        let cut = Extrude { sketch: hole, regions, from: -3.0, to: 0.0, op: Combine::With(Op::Difference, body) };
+        let cut = doc.new_feature(FeatureKind::Extrude(cut));
+        assert!(doc.commit(doc.adding(vec![cut])));
+        assert!(doc.errors().is_empty(), "{:?}", doc.errors());
+
+        let mut derived = crate::doc::Derived::new(|| {});
+        derived.update(&doc);
+        derived.wait();
+        let mesh = &derived.shown(body).unwrap().mesh;
+        let triangles: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| t.points).collect();
+        let check = crate::kernel::soup::check(&mesh.points, &triangles);
+        assert!(check.solid(), "{plane:?}: {check:?}");
+        let hole_area: f64 = (disc.triangles.iter())
+            .map(|t| t.map(|i| disc.points[i as usize]))
+            .map(|[a, b, c]| ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0)
+            .sum();
+        let left = area_facing(mesh, normal, middle.dot(normal));
+        assert!((left - (1200.0 - hole_area)).abs() < 1e-6, "{plane:?}: {left} left of the cap");
+    }
+}

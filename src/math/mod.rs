@@ -190,9 +190,13 @@ impl Quat {
         v + t * self.w + u.cross(t)
     }
 
-    /// The rotated unit axes: the columns of the rotation matrix.
+    /// The rotated unit axes: the columns of the rotation matrix. An axis
+    /// within rounding error of a world axis is exactly that axis, so a
+    /// right-angle turn (which a quaternion holds only rounded, through
+    /// √2/2) places points without error and planes along the world axes
+    /// stay exactly in place, as the exact booleans need where faces meet.
     pub fn axes(self) -> [Vec3; 3] {
-        [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| self.rotate(axis))
+        [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| along_axis(self.rotate(axis)))
     }
 
     /// Turns by `angles.x` around X, then `angles.y` around Y, then
@@ -572,4 +576,16 @@ impl Mul for Mat4 {
         }
         Self { cols }
     }
+}
+
+/// A unit vector within a few rounding errors of a world axis, as that axis;
+/// any other as it is.
+fn along_axis(v: Vec3) -> Vec3 {
+    const ROUNDING: f64 = 8.0 * f64::EPSILON;
+    let a = [v.x, v.y, v.z];
+    if a.iter().filter(|x| x.abs() <= ROUNDING).count() != 2 {
+        return v;
+    }
+    let [x, y, z] = a.map(|x| if x.abs() <= ROUNDING { 0.0 } else { x.signum() });
+    Vec3::new(x, y, z)
 }
