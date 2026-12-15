@@ -166,13 +166,15 @@ impl Quat {
     }
 
     /// The shortest rotation that turns unit vector `from` onto unit vector
-    /// `to`; opposite vectors turn half around an axis across `from`.
+    /// `to`; opposite vectors turn half around an axis across `from`, held
+    /// exactly (`w` is 0, where `from_axis_angle` would round cos(π/2)).
     pub fn between(from: Vec3, to: Vec3) -> Self {
         let axis = from.cross(to);
         let cos = from.dot(to);
         if axis.length() < 1e-12 && cos < 0.0 {
             let across = if from.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-            return Self::from_axis_angle(from.cross(across).normalize(), std::f64::consts::PI);
+            let axis = from.cross(across).normalize();
+            return Self { w: 0.0, x: axis.x, y: axis.y, z: axis.z };
         }
         // Half the angle: the quaternion (1 + cos, axis) normalized.
         let q = Self {
@@ -191,12 +193,23 @@ impl Quat {
     }
 
     /// The rotated unit axes: the columns of the rotation matrix. An axis
-    /// within rounding error of a world axis is exactly that axis, so a
-    /// right-angle turn (which a quaternion holds only rounded, through
-    /// √2/2) places points without error and planes along the world axes
-    /// stay exactly in place, as the exact booleans need where faces meet.
+    /// within rounding error of a world axis is exactly that axis, and the
+    /// other two then lie exactly across it, so a right-angle turn (which a
+    /// quaternion holds only rounded, through √2/2) places points without
+    /// error, and a turn that keeps a plane along a world axis keeps it
+    /// exactly in place, as the exact booleans need where faces meet.
     pub fn axes(self) -> [Vec3; 3] {
-        [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| along_axis(self.rotate(axis)))
+        let mut axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| along_axis(self.rotate(axis)).to_array());
+        for i in 0..3 {
+            if let Some(j) = (0..3).find(|&j| axes[i][j].abs() == 1.0) {
+                for (k, other) in axes.iter_mut().enumerate() {
+                    if k != i {
+                        other[j] = 0.0;
+                    }
+                }
+            }
+        }
+        axes.map(|[x, y, z]| Vec3::new(x, y, z))
     }
 
     /// Turns by `angles.x` around X, then `angles.y` around Y, then
@@ -279,6 +292,38 @@ impl Transform {
         let s = self.scale;
         let t = self.translation;
         Mat4::from_columns(x * s.x, y * s.y, z * s.z, t)
+    }
+
+    /// Its turn and shift, without the scale.
+    pub fn rigid(&self) -> Self {
+        Self { scale: Vec3::ONE, ..*self }
+    }
+
+    /// Its scale alone.
+    pub fn scaling(&self) -> Self {
+        Self { scale: self.scale, ..Self::IDENTITY }
+    }
+
+    /// `inner` placed by `self`, which does not scale: `self` after `inner`.
+    /// The shift goes through the matrix, so a point `inner` places on a
+    /// plane along `self`'s axes lands where `self` puts that plane's points.
+    pub fn place(&self, inner: &Transform) -> Self {
+        Self {
+            translation: self.matrix().transform_point(inner.translation),
+            rotation: (self.rotation * inner.rotation).normalize(),
+            scale: inner.scale,
+        }
+    }
+
+    /// `self` seen from `frame`, which does not scale: `frame.place` of the
+    /// result is `self`.
+    pub fn relative_to(&self, frame: &Transform) -> Self {
+        let back = frame.rotation.inverse();
+        Self {
+            translation: back.rotate(self.translation - frame.translation),
+            rotation: (back * self.rotation).normalize(),
+            scale: self.scale,
+        }
     }
 
     /// The inverse transpose of the matrix's upper 3x3, as columns: it maps

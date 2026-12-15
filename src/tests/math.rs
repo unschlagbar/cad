@@ -159,3 +159,31 @@ fn closest_on_triangle_finds_each_region() {
         assert!(close(closest_on_triangle(p, triangle), nearest), "{p:?}");
     }
 }
+
+#[test]
+fn a_frame_placed_on_another_and_seen_from_it_again_is_itself() {
+    let on = Transform { translation: Vec3::new(3.0, -1.0, 2.0), rotation: Quat::from_axis_angle(Vec3::new(1.0, 2.0, 2.0).normalize(), 0.8), scale: Vec3::ONE };
+    let inner = Transform { translation: Vec3::new(0.5, 4.0, -2.0), rotation: Quat::from_axis_angle(Vec3::Z, 0.3), scale: Vec3::new(2.0, 1.0, 1.0) };
+    let placed = on.place(&inner);
+    let p = Vec3::new(1.0, 2.0, 3.0);
+    assert!(close(placed.matrix().transform_point(p), on.matrix().transform_point(inner.matrix().transform_point(p))));
+    let back = placed.relative_to(&on);
+    assert!(close(back.translation, inner.translation));
+    assert!(close(back.rotation.rotate(Vec3::X), inner.rotation.rotate(Vec3::X)));
+    assert_eq!(back.scale, inner.scale);
+}
+
+#[test]
+fn a_turn_along_an_axis_keeps_that_axis_exactly() {
+    let half = Quat::between(Vec3::Z, -Vec3::Z);
+    assert_eq!(half.w, 0.0);
+    // A turn around Z after it: Z stays exactly upside down, and X and Y
+    // exactly level.
+    let turned = Quat::from_axis_angle(-Vec3::Z, 0.7) * half;
+    let [x, y, z] = turned.axes();
+    assert_eq!(z, -Vec3::Z);
+    assert_eq!([x.z, y.z], [0.0, 0.0]);
+    let quarter = Quat::from_axis_angle(Vec3::Y, FRAC_PI_2);
+    let [x, _, z] = quarter.axes();
+    assert_eq!([x, z], [-Vec3::Z, Vec3::X]);
+}

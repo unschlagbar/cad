@@ -27,7 +27,7 @@ use std::sync::Arc;
 use evaluate::{Cache, Evaluation};
 pub use crate::kernel::boolean::Op;
 use crate::kernel::import::Report;
-use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape, Surface};
+use crate::kernel::{DEFAULT_TOLERANCE, Mesh, Shape};
 use crate::math::{self, Transform, Vec3, bounding_sphere};
 use crate::sketch::{Reference, Sketch};
 
@@ -655,11 +655,15 @@ impl Document {
         let solid = self.solid(solid_id)?;
         let mesh = solid.source.mesh(self.tolerance);
         let found = mesh.faces.get(index as usize)?;
-        let Surface::Plane { origin, normal } = found.surface.placed(&solid.transform) else {
-            return None;
-        };
-        let outward = found.reversed != self.subtracted(id, solid_id);
-        Some(evaluate::plane_frame(origin, if outward { -normal } else { normal }))
+        let [world, _] = evaluate::face_frame(solid, found, found.reversed != self.subtracted(id, solid_id))?;
+        Some(world)
+    }
+
+    /// What solid `solid` is placed on, where it comes from a sketch on a
+    /// face: the solid at the start of that chain, and `solid`'s frame
+    /// relative to its unscaled axes.
+    pub(super) fn anchor(&self, solid: BodyId) -> Option<(BodyId, Transform)> {
+        self.evaluation.anchors.get(&solid).copied()
     }
 
     /// Applies `command` without recording it: a live preview, followed by

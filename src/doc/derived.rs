@@ -4,6 +4,12 @@
 //! replaces the one still queued for the same body, but one already running
 //! finishes, so a drag shows results as fast as they come; a job stops only
 //! once its result could no longer be shown.
+//!
+//! A body's expression is evaluated in the unscaled axes of the solid its
+//! first solid is placed on (`Document::anchor`), and only the result is
+//! placed in the world: solids placed on that one take their frame relative
+//! to it, so a face of a sketch on its faces along those axes lies exactly
+//! in their plane, whatever its turn, as the exact booleans need.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::{BodyId, Document, Op, Recipe, Solid, Source};
+use crate::math::Transform;
 use crate::kernel::Mesh;
 use crate::kernel::boolean::{Csg, Error, Operand, evaluate};
 use crate::kernel::mesh_index::MeshIndex;
@@ -46,8 +53,9 @@ pub struct Derived {
 struct Shared {
     queue: Mutex<Queue>,
     work: Condvar,
-    /// Solids placed in the world with their indices, kept while a recipe
-    /// uses them: a solid that does not change during a drag is indexed once.
+    /// Solids placed in the axes of their body's evaluation with their
+    /// indices, kept while a recipe uses them: a solid that does not change
+    /// during a drag is indexed once.
     solids: Mutex<HashMap<Key, Arc<Placed>>>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
@@ -69,6 +77,8 @@ struct Job {
     request: u64,
     asked: Instant,
     solids: Vec<(Key, Solid)>,
+    /// The axes the solids are placed in, which place the result.
+    axes: Transform,
     tolerance: f64,
     csg: Csg,
     state: Arc<JobState>,
@@ -237,7 +247,7 @@ impl Derived {
         });
         let mut used: HashSet<Key> = HashSet::new();
         for id in tops {
-            let (key, csg, solids) = recipe(doc, id);
+            let Expression { key, csg, solids, axes } = recipe(doc, id);
             used.extend(solids.iter().map(|(key, _)| key.clone()));
             let entry = self.bodies.entry(id).or_default();
             if entry.wanted == key {
@@ -273,6 +283,7 @@ impl Derived {
                 request: request.0,
                 asked: request.1,
                 solids,
+                axes,
                 tolerance: doc.tolerance(),
                 csg,
                 state,
@@ -370,7 +381,7 @@ impl Shared {
                     index: &p.index,
                 })
                 .collect();
-            let result = evaluate(&operands, &job.csg, &job.state.stop);
+            let result = evaluate(&operands, &job.csg, &job.state.stop).map(|mesh| mesh.placed(&job.axes));
             let sent = done.send(Done {
                 body: job.body,
                 key: job.key,
@@ -384,7 +395,7 @@ impl Shared {
         }
     }
 
-    /// A solid in the world with its index, from the cache or made now.
+    /// A placed solid with its index, from the cache or made now.
     fn placed(&self, key: &Key, solid: &Solid, tolerance: f64) -> Arc<Placed> {
         if let Some(placed) = self.solids.lock().unwrap().get(key) {
             return placed.clone();
@@ -397,31 +408,60 @@ impl Shared {
     }
 }
 
-/// The recipe of top boolean `id` as a key, as an expression over its
-/// solids, and the solids in the order of the expression's operands.
-fn recipe(doc: &Document, id: BodyId) -> (Key, Csg, Vec<(Key, Solid)>) {
-    fn build(doc: &Document, id: BodyId, key: &mut Key, solids: &mut Vec<(Key, Solid)>) -> Csg {
-        match &doc.body(id).expect("a body of the recipe").recipe {
-            Recipe::Solid(solid) => {
-                let own = solid_key(solid, doc.tolerance());
-                key.extend(&own);
-                solids.push((own, solid.clone()));
-                Csg::Operand(solids.len() - 1)
-            }
-            &Recipe::Boolean { op, operands } => {
-                key.extend([1, op as u64]);
-                let [a, b] = operands.map(|operand| build(doc, operand, key, solids));
-                match op {
-                    Op::Union => Csg::union(a, b),
-                    Op::Difference => Csg::difference(a, b),
-                    Op::Intersection => Csg::intersection(a, b),
-                }
+/// What a top boolean's job evaluates.
+struct Expression {
+    /// Equal exactly for equal recipes.
+    key: Key,
+    /// Over `solids`, by their order.
+    csg: Csg,
+    /// Placed in `axes`.
+    solids: Vec<(Key, Solid)>,
+    axes: Transform,
+}
+
+/// The expression of top boolean `id`.
+fn recipe(doc: &Document, id: BodyId) -> Expression {
+    let mut first = id;
+    while let Some(&Recipe::Boolean { operands: [operand, _], .. }) = doc.body(first).map(|body| &body.recipe) {
+        first = operand;
+    }
+    let start = doc.anchor(first).map_or(first, |(start, _)| start);
+    let start_transform = doc.solid(start).expect("a solid at the start of a chain").transform;
+    let axes = start_transform.rigid();
+    let placed = |leaf: BodyId, solid: &Solid| {
+        let transform = match doc.anchor(leaf) {
+            _ if leaf == start => start_transform.scaling(),
+            Some((on, frame)) if on == start => frame,
+            _ => solid.transform.relative_to(&axes),
+        };
+        Solid { source: solid.source.clone(), transform }
+    };
+    let mut expression = Expression { key: transform_key(&axes), csg: Csg::Operand(0), solids: Vec::new(), axes };
+    expression.csg = build(doc, id, &placed, &mut expression);
+    expression
+}
+
+/// Adds the solids of body `id` to the expression, placed by `placed`, and
+/// returns its part of it.
+fn build(doc: &Document, id: BodyId, placed: &dyn Fn(BodyId, &Solid) -> Solid, expression: &mut Expression) -> Csg {
+    match &doc.body(id).expect("a body of the recipe").recipe {
+        Recipe::Solid(solid) => {
+            let solid = placed(id, solid);
+            let key = solid_key(&solid, doc.tolerance());
+            expression.key.extend(&key);
+            expression.solids.push((key, solid));
+            Csg::Operand(expression.solids.len() - 1)
+        }
+        &Recipe::Boolean { op, operands } => {
+            expression.key.extend([1, op as u64]);
+            let [a, b] = operands.map(|operand| build(doc, operand, placed, expression));
+            match op {
+                Op::Union => Csg::union(a, b),
+                Op::Difference => Csg::difference(a, b),
+                Op::Intersection => Csg::intersection(a, b),
             }
         }
     }
-    let (mut key, mut solids) = (Vec::new(), Vec::new());
-    let csg = build(doc, id, &mut key, &mut solids);
-    (key, csg, solids)
 }
 
 /// A solid's key: its shape and its mesh's tolerance, or its import, then
@@ -437,9 +477,12 @@ fn solid_key(solid: &Solid, tolerance: f64) -> Key {
         }
         source => vec![2, source.mesh_id().expect("a fixed mesh")],
     };
-    let t = &solid.transform;
+    key.extend(transform_key(&solid.transform));
+    key
+}
+
+fn transform_key(t: &Transform) -> Key {
     let numbers = [t.translation.to_array(), t.scale.to_array()].concat();
     let rotation = [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w];
-    key.extend(numbers.iter().chain(&rotation).map(|x| x.to_bits()));
-    key
+    numbers.iter().chain(&rotation).map(|x| x.to_bits()).collect()
 }

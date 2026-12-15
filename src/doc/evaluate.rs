@@ -13,7 +13,7 @@ use super::source::Swept;
 use super::{Body, BodyId, Op, Recipe, Solid, Source, body_sphere};
 use crate::kernel::region::{Filled, Region, RegionName};
 use crate::kernel::sweep::{self, RevolveError};
-use crate::kernel::{Mesh, Surface};
+use crate::kernel::{Face, Mesh, Surface};
 use crate::math::{Quat, Transform, Vec3};
 use crate::sketch::{Entity, Sketch};
 
@@ -80,6 +80,9 @@ pub(super) struct Evaluation {
     pub solids: HashMap<BodyId, (FeatureId, u32)>,
     /// Each sketch's frame.
     pub frames: HashMap<FeatureId, Transform>,
+    /// The solids placed on another: the solid at the start of the chain,
+    /// and their frame relative to its unscaled axes.
+    pub anchors: HashMap<BodyId, (BodyId, Transform)>,
     /// Each extrude's extent along its sketch's normal, through ones' as
     /// far as their target made it.
     pub extents: HashMap<FeatureId, (f64, f64)>,
@@ -102,7 +105,8 @@ pub struct SketchRegion {
 #[derive(Default)]
 pub(super) struct Cache {
     sweeps: HashMap<FeatureId, (SweepKey, Vec<Source>)>,
-    faces: HashMap<FeatureId, (FaceRef, Solid, bool, Transform)>,
+    /// With the frames found there: in the world and in the solid's axes.
+    faces: HashMap<FeatureId, (FaceRef, Solid, bool, [Transform; 2])>,
     /// The faces references name: their solid, and their surface and a point of it.
     surfaces: HashMap<FaceRef, (Solid, Option<(Surface, Vec3)>)>,
 }
@@ -135,6 +139,8 @@ struct State<'a> {
     used: Vec<(BodyId, BodyId)>,
     /// The solids under each node, and whether each is subtracted there.
     leaves: HashMap<BodyId, Vec<(BodyId, bool)>>,
+    /// What each sketch on a face is placed on, as `Evaluation::anchors`.
+    anchors: HashMap<FeatureId, (BodyId, Transform)>,
     found: Evaluation,
 }
 
@@ -147,6 +153,7 @@ pub(super) fn evaluate(features: &[Feature], tolerance: f64, cache: &mut Cache) 
         roots: HashMap::new(),
         used: Vec::new(),
         leaves: HashMap::new(),
+        anchors: HashMap::new(),
         found: Evaluation::default(),
     };
     for feature in features {
@@ -174,9 +181,12 @@ impl State<'_> {
                 let (frame, error) = match &sketch.plane {
                     SketchPlane::Placed(frame) => (*frame, None),
                     SketchPlane::OnFace { face, fallback } => match self.face_frame(id, face) {
-                        Ok(frame) => (frame, None),
+                        Ok((frame, anchor)) => {
+                            self.anchors.insert(id, anchor);
+                            (frame, None)
+                        }
                         Err(error) => {
-                            let last = self.cache.faces.get(&id).map(|&(.., frame)| frame);
+                            let last = self.cache.faces.get(&id).map(|&(.., [frame, _])| frame);
                             (last.unwrap_or(*fallback), Some(error))
                         }
                     },
@@ -198,10 +208,10 @@ impl State<'_> {
                 self.found.extents.insert(id, (from, to));
                 let key = SweepKey::Extrude(regions, from, to);
                 let sources = self.swept(id, key)?;
-                self.sweep(id, sources, frame, extrude.op)?;
+                self.sweep(id, sources, extrude.sketch, extrude.op)?;
             }
             FeatureKind::Revolve(revolve) => {
-                let (sketch, frame) = self.sketch(id, revolve.sketch)?;
+                let (sketch, _) = self.sketch(id, revolve.sketch)?;
                 let regions = selected(sketch, &revolve.regions)?;
                 let Some(&Entity::Line { start, end }) = sketch.entity(revolve.axis) else {
                     return Err(FeatureError::MissingAxis);
@@ -209,7 +219,7 @@ impl State<'_> {
                 let axis = [start, end].map(|p| sketch.point(p).expect("a line's points"));
                 let key = SweepKey::Revolve(regions, axis, revolve.angle);
                 let sources = self.swept(id, key)?;
-                self.sweep(id, sources, frame, revolve.op)?;
+                self.sweep(id, sources, revolve.sketch, revolve.op)?;
             }
             FeatureKind::Boolean { op, target, tool } => {
                 let tool_root = self.take(*tool, *target)?;
@@ -347,15 +357,20 @@ impl State<'_> {
         Ok(sources)
     }
 
-    /// The sweep's solids placed on the sketch's frame, united, then made a
-    /// body or combined with one.
-    fn sweep(&mut self, feature: FeatureId, sources: Vec<Source>, frame: Transform, op: Combine) -> Result<(), FeatureError> {
+    /// The sweep's solids placed on the sketch's frame, and on what the
+    /// sketch is placed on, united, then made a body or combined with one.
+    fn sweep(&mut self, feature: FeatureId, sources: Vec<Source>, sketch: FeatureId, op: Combine) -> Result<(), FeatureError> {
         if let Combine::With(_, target) = op {
             self.solid_check(target)?;
         }
+        let frame = self.found.frames[&sketch];
+        let anchor = self.anchors.get(&sketch).copied();
         let mut root = None;
         for (k, source) in sources.into_iter().enumerate() {
             let leaf = self.leaf(feature, k as u32, Solid { source, transform: frame });
+            if let Some(anchor) = anchor {
+                self.found.anchors.insert(leaf, anchor);
+            }
             root = Some(match root {
                 None => leaf,
                 Some(united) => {
@@ -376,36 +391,38 @@ impl State<'_> {
         }
     }
 
-    /// The frame on a face, by the rule for planes: X along the world's X
-    /// laid onto the plane (the world's Y where X stands nearly upright on
-    /// it), Z the face's outward normal.
-    fn face_frame(&mut self, sketch: FeatureId, face: &FaceRef) -> Result<Transform, FeatureError> {
+    /// The frame on a face (`face_frame`), and what it is placed on: the
+    /// face's solid, or where that solid is placed on another, the start of
+    /// that chain.
+    fn face_frame(&mut self, sketch: FeatureId, face: &FaceRef) -> Result<(Transform, (BodyId, Transform)), FeatureError> {
         let leaf = (self.found.solids.iter())
             .find(|(_, made)| **made == (face.feature, face.solid))
             .map(|(&leaf, _)| leaf)
             .ok_or(FeatureError::MissingFace)?;
         let Recipe::Solid(solid) = self.node(leaf).recipe.clone() else { unreachable!() };
         let subtracted = self.subtracted(leaf);
-        let key = (*face, solid, subtracted);
-        if let Some((f, s, sub, frame)) = self.cache.faces.get(&sketch)
-            && (*f, s, *sub) == (key.0, &key.1, key.2)
+        let anchored = |[world, local]: [Transform; 2]| {
+            let anchor = match self.found.anchors.get(&leaf) {
+                Some(&(start, on)) => (start, on.place(&local)),
+                None => (leaf, local),
+            };
+            (world, anchor)
+        };
+        if let Some((f, s, sub, frames)) = self.cache.faces.get(&sketch)
+            && (*f, s, *sub) == (*face, &solid, subtracted)
         {
-            return Ok(*frame);
+            return Ok(anchored(*frames));
         }
-        let (_, solid, _) = key;
         let mesh: Arc<Mesh> = solid.source.mesh(self.tolerance);
         let index = match face.face {
             FaceKey::Index(i) => Some(i as usize),
             FaceKey::Swept(origin) => solid.source.swept_face(origin),
         };
         let found = index.and_then(|i| mesh.faces.get(i)).ok_or(FeatureError::MissingFace)?;
-        let Surface::Plane { origin, normal } = found.surface.placed(&solid.transform) else {
-            return Err(FeatureError::NotPlanar);
-        };
-        let normal = if found.reversed != subtracted { -normal } else { normal };
-        let frame = plane_frame(origin, normal);
-        self.cache.faces.insert(sketch, (*face, solid, subtracted, frame));
-        Ok(frame)
+        let frames = face_frame(&solid, found, found.reversed != subtracted).ok_or(FeatureError::NotPlanar)?;
+        let anchor = anchored(frames);
+        self.cache.faces.insert(sketch, (*face, solid, subtracted, frames));
+        Ok(anchor)
     }
 
     /// Places a sketch's references where the model is now and solves it
@@ -488,6 +505,7 @@ impl State<'_> {
             }
         }
         self.found.solids = (self.found.solids.into_iter()).map(|(leaf, made)| (name(leaf), made)).collect();
+        self.found.anchors = (self.found.anchors.into_iter()).map(|(leaf, (start, frame))| (name(leaf), (name(start), frame))).collect();
         // Nodes of failed features that no body reached are dropped.
         let reached: Vec<BodyId> = {
             let mut reached = Vec::new();
@@ -505,6 +523,7 @@ impl State<'_> {
         bodies.retain(|body| reached.contains(&body.id));
         self.found.owners.retain(|operand, _| reached.contains(operand));
         self.found.solids.retain(|leaf, _| reached.contains(leaf));
+        self.found.anchors.retain(|leaf, (start, _)| reached.contains(leaf) && reached.contains(start));
         self.found.bodies = bodies;
         self.found
     }
@@ -520,10 +539,36 @@ fn selected(sketch: &Sketch, wanted: &[RegionName]) -> Result<Vec<Region>, Featu
     regions.filter(|r| !r.is_empty()).ok_or(FeatureError::MissingRegion)
 }
 
-/// A frame at `origin` whose Z is `normal`.
-pub(super) fn plane_frame(origin: Vec3, normal: Vec3) -> Transform {
+/// The frame a sketch on `face` of `solid` takes, `None` for a face that is
+/// not flat: in the world, and relative to the solid's unscaled axes, where
+/// it is built, so that it lies exactly on a face along those axes whatever
+/// the solid's turn. Z is the face's normal, turned around with `flip`, X
+/// by the rule for planes in the world.
+pub(super) fn face_frame(solid: &Solid, face: &Face, flip: bool) -> Option<[Transform; 2]> {
+    let Surface::Plane { origin, normal } = face.surface else {
+        return None;
+    };
+    let s = solid.transform.scale;
+    let origin = Vec3::new(origin.x * s.x, origin.y * s.y, origin.z * s.z);
+    let normal = Vec3::new(normal.x / s.x, normal.y / s.y, normal.z / s.z).normalize();
+    let normal = if flip { -normal } else { normal };
+    let axes = solid.transform.rigid();
+    let x = axes.rotation.inverse().rotate(plane_x(axes.rotation.rotate(normal)));
+    let local = frame_along(origin, normal, x);
+    Some([axes.place(&local), local])
+}
+
+/// The X of a plane's frame: the world's X laid onto the plane, the world's
+/// Y where X stands nearly upright on it.
+fn plane_x(normal: Vec3) -> Vec3 {
     let reference = if normal.x.abs() > 0.9 { Vec3::Y } else { Vec3::X };
-    let x = (reference - normal * reference.dot(normal)).normalize();
+    (reference - normal * reference.dot(normal)).normalize()
+}
+
+/// A frame at `origin` whose Z is `normal` and whose X is `x` laid onto its
+/// plane. Its turn is the shortest one onto `normal`, then one around it,
+/// so a normal along an axis makes a turn that keeps that axis exactly.
+fn frame_along(origin: Vec3, normal: Vec3, x: Vec3) -> Transform {
     let turn = Quat::between(Vec3::Z, normal);
     let turned = turn.rotate(Vec3::X);
     let angle = turned.cross(x).dot(normal).atan2(turned.dot(x));
