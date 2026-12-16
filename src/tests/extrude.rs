@@ -8,7 +8,7 @@ use crate::app::tool_input::Keys;
 use crate::doc::{
     BodyId, Combine, Command, Document, Extrude, Feature, FeatureId, FeatureKind, Op, Recipe, SketchFeature, SketchPlane,
 };
-use crate::kernel::Shape;
+use crate::kernel::{Shape, sweep::Origin};
 use crate::math::{Quat, Transform, Vec3};
 use crate::render::{OrbitCamera, Unit, ViewPreset};
 use crate::sketch::{Anchor, Sketch};
@@ -376,4 +376,97 @@ fn through_runs_past_the_body_and_the_panel_shows_how_far() {
     assert!(!new.through, "a new body runs through nothing");
     assert!(new.set_through(true).is_err());
     assert_eq!(extrude_of(doc.features().last().unwrap()).op, Combine::With(Op::Difference, block));
+}
+
+/// A rectangle on the top plane extruded from `from` to `to` as one step,
+/// with the extrude's id.
+fn extruded(from: f64, to: f64) -> (Document, FeatureId) {
+    let (mut doc, sketch) = rectangle_on_top();
+    let regions = doc.regions(sketch).iter().map(|r| r.name.clone()).collect();
+    let extrude = doc.new_feature(FeatureKind::Extrude(Extrude { sketch, regions, from, to, op: Combine::New, through: false }));
+    let id = extrude.id;
+    assert!(doc.commit(doc.adding(vec![extrude])));
+    (doc, id)
+}
+
+fn pulling(doc: &Document, extrude: FeatureId, cap: Origin) -> Result<ExtrudeTool, &'static str> {
+    let v = viewport();
+    let middle = [v.offset.x as f64 + 600.0, v.offset.y as f64 + 400.0];
+    ExtrudeTool::pulling(doc, extrude, cap, camera(ViewPreset::Front), v, middle)
+}
+
+fn extent(doc: &Document, id: FeatureId) -> (f64, f64) {
+    let extrude = extrude_of(doc.feature(id).unwrap());
+    (extrude.from, extrude.to)
+}
+
+/// How far the pointer's motion up by `pixels` drags along the top plane's
+/// normal, seen from the front.
+fn drag_up(pixels: f64) -> f64 {
+    let (mut doc, sketch) = rectangle_on_top();
+    let mut fresh = tool(&mut doc, sketch, ViewPreset::Front);
+    fresh.pointer.motion(0.0, -pixels, Keys::default());
+    fresh.update(Keys::default(), Unit::Mm, 1.0);
+    fresh.values.distance
+}
+
+#[test]
+fn pulling_a_cap_moves_it_with_the_pointer_and_edits_the_extrude_in_one_step() {
+    let (mut doc, id) = extruded(0.0, 5.0);
+    let mut pull = pulling(&doc, id, Origin::End).unwrap();
+    assert_eq!(pull.values.distance, 5.0);
+    assert!((pull.pivot.z - 5.0).abs() < 1e-12, "the tool reads at the cap");
+    pull.pointer.motion(0.0, -50.0, Keys::default());
+    pull.update(Keys::default(), Unit::Mm, 1.0);
+    preview(&mut doc, &pull);
+    assert!(matches!(pull.values.preview(&doc), Command::SetFeatures(_)), "the extrude is there: it is changed");
+    let moved = drag_up(50.0);
+    assert!(moved > 0.0);
+    assert!((extent(&doc, id).1 - (5.0 + moved)).abs() < 1e-9);
+    type_value(&mut pull, "8");
+    preview(&mut doc, &pull);
+    assert!(matches!(pull.values.command(), Command::SetFeatures(_)));
+    assert!(doc.commit(pull.values.command()));
+    assert_eq!(extent(&doc, id), (0.0, 8.0));
+    assert_eq!(doc.features().len(), 2, "nothing added");
+
+    // The adjust panel amends the edit, and one undo brings the old extent back.
+    let op = LastOp::Extrude(pull.values.clone()).with(Field::Distance, 3.0).unwrap();
+    doc.amend(op.command());
+    assert_eq!(extent(&doc, id), (0.0, 3.0));
+    assert!(doc.undo());
+    assert_eq!(extent(&doc, id), (0.0, 5.0));
+}
+
+#[test]
+fn a_symmetric_extrude_keeps_both_caps_following() {
+    let moved = drag_up(40.0);
+    for (cap, way) in [(Origin::End, 1.0), (Origin::Start, -1.0)] {
+        let (mut doc, id) = extruded(-3.0, 3.0);
+        let mut pull = pulling(&doc, id, cap).unwrap();
+        assert!(pull.values.symmetric);
+        pull.pointer.motion(0.0, -40.0, Keys::default());
+        pull.update(Keys::default(), Unit::Mm, 1.0);
+        preview(&mut doc, &pull);
+        let half = 3.0 + way * moved;
+        let (from, to) = extent(&doc, id);
+        assert!((from + half).abs() < 1e-9 && (to - half).abs() < 1e-9, "{cap:?}: {from} to {to}");
+    }
+}
+
+#[test]
+fn a_cap_on_the_sketch_and_an_extrude_through_its_target_are_not_pulled() {
+    let (doc, id) = extruded(0.0, 5.0);
+    assert!(pulling(&doc, id, Origin::Start).is_err(), "the cap on the sketch's plane");
+    let (doc, id) = extruded(-5.0, 0.0);
+    assert!(pulling(&doc, id, Origin::End).is_err());
+    assert!(pulling(&doc, id, Origin::Start).is_ok());
+
+    let (mut doc, _, sketch) = circle_on_a_box();
+    let mut through = tool(&mut doc, sketch, ViewPreset::Front);
+    assert!(through.set_op(SweepOp::Cut));
+    through.values.set_through(true).unwrap();
+    preview(&mut doc, &through);
+    assert!(doc.commit(through.values.command()));
+    assert!(pulling(&doc, through.values.sweep.id(), Origin::End).is_err());
 }

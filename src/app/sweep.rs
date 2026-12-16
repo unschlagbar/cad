@@ -36,6 +36,15 @@ impl SweepOp {
         }
     }
 
+    fn of(combine: Combine) -> Self {
+        match combine {
+            Combine::New => Self::New,
+            Combine::With(Op::Union, _) => Self::Join,
+            Combine::With(Op::Difference, _) => Self::Cut,
+            Combine::With(Op::Intersection, _) => Self::Intersect,
+        }
+    }
+
     fn op(self) -> Option<Op> {
         match self {
             Self::New => None,
@@ -57,8 +66,9 @@ pub struct Sweep {
     id: FeatureId,
     pub sketch: FeatureId,
     pub regions: Vec<RegionName>,
-    /// Where the feature goes in the list.
-    at: usize,
+    /// Where the feature goes in the list; `None` when it is there, and
+    /// the step edits it.
+    at: Option<usize>,
     /// The body join, cut and intersect take, if any.
     target: Option<BodyId>,
     pub op: SweepOp,
@@ -72,23 +82,28 @@ impl Sweep {
     /// else makes a new body; join, cut and intersect take that body, else
     /// the only body there is.
     pub fn new(doc: &mut Document, sketch: FeatureId, regions: Vec<RegionName>) -> Option<Self> {
-        let face = match &doc.feature(sketch)?.kind {
-            FeatureKind::Sketch(SketchFeature { plane: SketchPlane::OnFace { face, .. }, .. }) => doc.face_body(face),
-            _ => None,
-        };
-        let only = match doc.tops().map(|body| body.id).collect::<Vec<_>>()[..] {
-            [only] => Some(only),
-            _ => None,
-        };
+        let (face, only) = bodies_for(doc, sketch)?;
         Some(Self {
             id: doc.new_feature_id(),
             sketch,
             regions,
-            at: doc.rollback(),
+            at: Some(doc.rollback()),
             target: face.or(only),
             op: if face.is_some() { SweepOp::Join } else { SweepOp::New },
             on_face: face.is_some(),
         })
+    }
+
+    /// The values of sweep feature `id` of `doc`, which is there: its step
+    /// edits it. Join, cut and intersect take its body, else the one `new`
+    /// would take.
+    pub fn editing(doc: &Document, id: FeatureId, sketch: FeatureId, regions: Vec<RegionName>, combine: Combine) -> Option<Self> {
+        let (face, only) = bodies_for(doc, sketch)?;
+        let target = match combine {
+            Combine::With(_, target) => Some(target),
+            Combine::New => face.or(only),
+        };
+        Some(Self { id, sketch, regions, at: None, target, op: SweepOp::of(combine), on_face: face.is_some() })
     }
 
     /// Takes `op`; join, cut and intersect only with a body to take. Returns
@@ -170,11 +185,28 @@ impl Sweep {
         }
     }
 
-    /// The step: the feature's add, which takes the document from before
-    /// the first preview to `kind`.
+    /// The step, which takes the document from before the first preview
+    /// to `kind`: the feature's add, or its change where it was there.
     pub fn command(&self, kind: FeatureKind) -> Command {
-        Command::AddFeatures(vec![(self.at, self.feature(kind))])
+        match self.at {
+            Some(at) => Command::AddFeatures(vec![(at, self.feature(kind))]),
+            None => Command::SetFeatures(vec![self.feature(kind)]),
+        }
     }
+}
+
+/// For a sweep of `sketch`: the body whose face it lies on, and the only
+/// body there is. `None` without the sketch.
+fn bodies_for(doc: &Document, sketch: FeatureId) -> Option<(Option<BodyId>, Option<BodyId>)> {
+    let face = match &doc.feature(sketch)?.kind {
+        FeatureKind::Sketch(SketchFeature { plane: SketchPlane::OnFace { face, .. }, .. }) => doc.face_body(face),
+        _ => None,
+    };
+    let only = match doc.tops().map(|body| body.id).collect::<Vec<_>>()[..] {
+        [only] => Some(only),
+        _ => None,
+    };
+    Some((face, only))
 }
 
 impl App {

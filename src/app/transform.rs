@@ -391,14 +391,18 @@ impl App {
         self.update_transform();
     }
 
-    /// `G`, `R` or `S`: switches a running transform to `tool`, else starts it.
+    /// `G`, `R` or `S`: switches a running transform to `tool`, else starts
+    /// it; `G` on an extrude's cap drags the cap instead.
     pub(super) fn transform_key(&mut self, event_loop: &ActiveEventLoop, tool: Tool) {
-        match &mut self.modal {
-            Some(Modal::Transform { tool: running, .. }) => {
-                running.set_tool(tool);
-                self.update_transform();
-            }
-            _ => self.start_transform(event_loop, tool, None),
+        if let Some(Modal::Transform { tool: running, .. }) = &mut self.modal {
+            running.set_tool(tool);
+            self.update_transform();
+        } else if tool == Tool::Move
+            && let Some((feature, cap)) = self.selected_cap()
+        {
+            self.start_pull(event_loop, feature, cap);
+        } else {
+            self.start_transform(event_loop, tool, None);
         }
     }
 

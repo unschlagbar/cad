@@ -2,7 +2,9 @@
 //! distance the pointer drags or a typed value, with an op on the body the
 //! sketch lies on. The feature is previewed in the document until the tool
 //! is confirmed (one step) or cancelled. The adjust panel shows its values
-//! while it runs and changes them once it is committed.
+//! while it runs and changes them once it is committed. On a cap of an
+//! extrude that is there (`G`), the tool edits it: the cap follows the
+//! pointer.
 
 use std::fmt::Write;
 
@@ -18,8 +20,8 @@ use super::{
     tool_input::{Keys, Typed, VirtualCursor, length_step, snap},
 };
 use crate::{
-    doc::{Combine, Command, Document, Extrude, FeatureId, FeatureKind},
-    kernel::region::RegionName,
+    doc::{Combine, Command, Document, Extrude, FaceKey, FeatureId, FeatureKind, Selected},
+    kernel::{Element, region::RegionName, sweep::Origin},
     math::{Vec3, ray_plane},
     render::{Display, OrbitCamera, Renderer, Unit},
 };
@@ -103,6 +105,26 @@ impl Extrusion {
         }
     }
 
+    /// The values of extrude `id` of `doc`, for a tool that edits it, or
+    /// why its extent is not one the tool keeps.
+    fn of(doc: &Document, id: FeatureId) -> Result<Self, &'static str> {
+        let Some(FeatureKind::Extrude(extrude)) = doc.feature(id).map(|f| &f.kind) else {
+            return Err("It is not an extrude");
+        };
+        if extrude.through {
+            return Err("It runs through its target: it has no cap to drag");
+        }
+        let (from, to) = (extrude.from, extrude.to);
+        let (symmetric, distance) = match () {
+            _ if from == -to => (true, to - from),
+            _ if from == 0.0 => (false, to),
+            _ if to == 0.0 => (false, from),
+            _ => return Err("Its extent starts off its sketch"),
+        };
+        let sweep = Sweep::editing(doc, id, extrude.sketch, extrude.regions.clone(), extrude.op).ok_or("Its sketch is gone")?;
+        Ok(Self { sweep, symmetric, distance, through: false })
+    }
+
     /// Whether committing makes an extrude: one with a length, or through.
     pub fn makes_something(&self) -> bool {
         self.through || self.distance != 0.0
@@ -124,6 +146,11 @@ pub struct ExtrudeTool {
     /// On a body's face the op follows the drag until one is chosen: out of
     /// the body joins, into it cuts.
     op_follows: bool,
+    /// The distance the pointer drags from, and how much it changes per
+    /// millimetre of drag along the normal: on a cap, as far as the cap
+    /// follows the pointer.
+    from: f64,
+    per_drag: f64,
     /// On the sketch's plane, in the middle of the regions.
     pub pivot: Vec3,
     pub normal: Vec3,
@@ -146,10 +173,50 @@ impl ExtrudeTool {
         viewport: Rect2D,
         cursor: [f64; 2],
     ) -> Option<Self> {
-        let frame = doc.frame(sketch)?;
         let sweep = Sweep::new(doc, sketch, regions)?;
-        let [x, y] = sweep.middle(doc)?;
-        let pivot = frame.matrix().transform_point(Vec3::new(x, y, 0.0));
+        let op_follows = sweep.on_face;
+        let values = Extrusion { sweep, symmetric: false, distance: 0.0, through: false };
+        Self::with(doc, values, op_follows, 0.0, 1.0, camera, viewport, cursor)
+    }
+
+    /// The tool on cap `cap` of extrude `feature` of `doc`, which follows
+    /// the pointer, or why it cannot be dragged.
+    pub fn pulling(
+        doc: &Document,
+        feature: FeatureId,
+        cap: Origin,
+        camera: OrbitCamera,
+        viewport: Rect2D,
+        cursor: [f64; 2],
+    ) -> Result<Self, &'static str> {
+        let values = Extrusion::of(doc, feature)?;
+        let d = values.distance;
+        let (height, per_drag) = match (values.symmetric, cap) {
+            (true, Origin::End) => (d.abs() / 2.0, 2.0),
+            (true, _) => (-d.abs() / 2.0, -2.0),
+            (false, Origin::End) if d > 0.0 => (d, 1.0),
+            (false, Origin::Start) if d < 0.0 => (d, 1.0),
+            (false, _) => return Err("This cap lies on its sketch: drag its other cap"),
+        };
+        Self::with(doc, values, false, height, per_drag, camera, viewport, cursor).ok_or("Its sketch is gone")
+    }
+
+    /// The tool on `values`, its pivot `height` along the normal off the
+    /// sketch's plane.
+    #[allow(clippy::too_many_arguments)]
+    fn with(
+        doc: &Document,
+        values: Extrusion,
+        op_follows: bool,
+        height: f64,
+        per_drag: f64,
+        camera: OrbitCamera,
+        viewport: Rect2D,
+        cursor: [f64; 2],
+    ) -> Option<Self> {
+        let frame = doc.frame(values.sweep.sketch)?;
+        let [x, y] = values.sweep.middle(doc)?;
+        let pivot = frame.matrix().transform_point(Vec3::new(x, y, height));
         let normal = frame.rotation.rotate(Vec3::Z);
         let forward = camera.forward();
         let side = forward - normal * forward.dot(normal);
@@ -160,11 +227,11 @@ impl ExtrudeTool {
             }
             false => Reading::Plane(side),
         };
-        let op_follows = sweep.on_face;
-        let values = Extrusion { sweep, symmetric: false, distance: 0.0, through: false };
         Some(Self {
+            from: values.distance,
             values,
             op_follows,
+            per_drag,
             pivot,
             normal,
             camera,
@@ -189,7 +256,7 @@ impl ExtrudeTool {
         let distance = match self.typed.value() {
             Some(typed) => unit.to_mm(typed),
             None => {
-                let dragged = self.dragged();
+                let dragged = self.from + self.per_drag * self.dragged();
                 match keys.snap {
                     true => snap(dragged, length_step(&self.camera, self.viewport, self.pivot, unit, scale, keys.fine)),
                     false => dragged,
@@ -252,6 +319,38 @@ impl App {
         let Some(tool) = ExtrudeTool::new(&mut self.doc, sketch, regions, self.view.camera, viewport, cursor) else {
             return;
         };
+        self.run_extrude(event_loop, tool);
+    }
+
+    /// `G` on a cap of an extrude: the extrude tool on it, or why not in
+    /// the status line.
+    pub(super) fn start_pull(&mut self, event_loop: &ActiveEventLoop, feature: FeatureId, cap: Origin) {
+        if self.view.finish() {
+            self.redraw.mark(RedrawFlags::CAMERA);
+        }
+        let Some(viewport) = self.renderer.as_ref().and_then(Renderer::viewport) else {
+            return;
+        };
+        let cursor = [self.cursor.x, self.cursor.y];
+        match ExtrudeTool::pulling(&self.doc, feature, cap, self.view.camera, viewport, cursor) {
+            Ok(tool) => self.run_extrude(event_loop, tool),
+            Err(why) => self.notice = Some(why.into()),
+        }
+    }
+
+    /// The cap of an extrude that is the whole selection, with its feature.
+    pub(super) fn selected_cap(&self) -> Option<(FeatureId, Origin)> {
+        let [Selected::Element(body, Element::Face(face))] = self.selection.items() else {
+            return None;
+        };
+        let face = self.doc.face_ref(*body, *face)?;
+        let FaceKey::Swept(cap @ (Origin::Start | Origin::End)) = face.face else {
+            return None;
+        };
+        matches!(self.doc.feature(face.feature)?.kind, FeatureKind::Extrude(_)).then_some((face.feature, cap))
+    }
+
+    fn run_extrude(&mut self, event_loop: &ActiveEventLoop, tool: ExtrudeTool) {
         self.ui.clear_hover();
         self.hover_viewport(None);
         let Some(window) = &self.window else { return };
