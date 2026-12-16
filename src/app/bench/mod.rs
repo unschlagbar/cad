@@ -17,7 +17,9 @@
 //! triangles: the Hole tool clicked at the viewport's centre, then the
 //! diameter dragged through the adjust panel at the rate of raw motion,
 //! each result timed from the step that asked for it to the frame that drew
-//! it. Times on screen
+//! it, and after a second to settle an extrude drag: a circle on a box's
+//! top face extruded by `E` and raw motion upward, its results timed the
+//! same way. Times on screen
 //! come from the renderer's [`Shown`] reports, which arrive a frame or more
 //! after the frame was drawn.
 
@@ -42,7 +44,7 @@ use super::{
     App, files::FACE_ANGLE, frame_stats::FrameSample, properties::LastOp, redraw::RedrawFlags, shortcuts::Action,
 };
 use crate::{
-    doc::{BodyId, Document, PickMode},
+    doc::{BodyId, Document, FeatureKind, PickMode, Selected, SketchFeature, SketchPlane},
     io::write_stl,
     kernel::{
         Shape,
@@ -50,6 +52,7 @@ use crate::{
         import::import,
     },
     math::{Transform, Vec3},
+    sketch::Sketch,
     render::{GpuTime, OrbitCamera, Renderer, Shown},
     ui::Field,
 };
@@ -96,6 +99,12 @@ const HOLE_DIAMETERS: [f64; 2] = [0.5, 5.0];
 const HOLE_AIM: Duration = Duration::from_millis(300);
 /// From the click until the hole's first result is drawn.
 const HOLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The extrude drag: a circle of this radius on the top of a box of this
+/// edge, dragged this many raw motions of a pixel upward, one per
+/// millisecond.
+const EXTRUDE_RADIUS: f64 = 2.0;
+const EXTRUDE_BOX: f64 = 10.0;
+const EXTRUDE_STEPS: u32 = 1000;
 /// Task Manager's MB.
 const MB: f64 = 1024.0 * 1024.0;
 
@@ -147,6 +156,18 @@ enum Phase {
     Hole {
         mesh: bool,
         state: HoleState,
+        next: Instant,
+    },
+    /// After the hole drags, until their last jobs ran out.
+    ExtrudeSettle {
+        until: Instant,
+    },
+    /// The extrude drag on `body`: `step` is the next motion, due at
+    /// `next`, and `generation` the result drawn last.
+    Extrude {
+        body: BodyId,
+        step: u32,
+        generation: u64,
         next: Instant,
     },
     Done,
@@ -219,6 +240,8 @@ pub struct Bench {
     /// it, in ms from the step that asked for it, and the mesh's triangles.
     hole_steps: [Vec<f64>; 2],
     hole_mesh_triangles: Option<usize>,
+    /// How old each result of the extrude drag was when a frame drew it.
+    extrude_steps: Vec<f64>,
     refresh_hz: Option<f64>,
     /// The device's name, which the history's baselines match on.
     gpu: Option<String>,
@@ -261,6 +284,7 @@ impl Bench {
             import_working_set: None,
             hole_steps: [Vec::new(), Vec::new()],
             hole_mesh_triangles: None,
+            extrude_steps: Vec::new(),
             refresh_hz: None,
             gpu: None,
             unshown_input: None,
@@ -295,8 +319,9 @@ impl Bench {
             Phase::Settle { until }
             | Phase::Idle { until, .. }
             | Phase::SceneSettle { until }
-            | Phase::ImportSettle { until } => Some(until),
-            Phase::Hole { next, .. } => Some(next),
+            | Phase::ImportSettle { until }
+            | Phase::ExtrudeSettle { until } => Some(until),
+            Phase::Hole { next, .. } | Phase::Extrude { next, .. } => Some(next),
             Phase::Pick {
                 next, asked: None, ..
             } => Some(next),
@@ -362,6 +387,24 @@ impl Bench {
                 self.start_hole(app, now, false);
             }
             Phase::Hole { mesh, state, next } => self.hole_step(app, event_loop, now, mesh, state, next),
+            Phase::ExtrudeSettle { until } if now >= until => self.start_extrude(app, event_loop, now),
+            Phase::Extrude { body, step, generation, next } if now >= next => {
+                if app.derived.failed() {
+                    self.phase = Phase::Failed("an extrude could not be computed");
+                    return event_loop.exit();
+                }
+                if step == EXTRUDE_STEPS {
+                    if self.extrude_steps.is_empty() {
+                        self.phase = Phase::Failed("the extrude drag drew no result");
+                        return event_loop.exit();
+                    }
+                    app.run(event_loop, Action::ConfirmModal);
+                    self.phase = Phase::Done;
+                    return event_loop.exit();
+                }
+                app.mouse_motion(0.0, -1.0);
+                self.phase = Phase::Extrude { body, step: step + 1, generation, next: next + MOTION_INTERVAL };
+            }
             Phase::Pick {
                 step,
                 asked: Some((asked, spent)),
@@ -574,6 +617,34 @@ impl Bench {
         };
     }
 
+    /// Replaces the document with a box and a circle sketched on its top
+    /// face, selects the circle's region and starts the extrude on it, as
+    /// `E` would.
+    fn start_extrude(&mut self, app: &mut App, event_loop: &ActiveEventLoop, now: Instant) {
+        let mut doc = Document::default();
+        let block = doc.new_solid(Shape::Box { size: Vec3::ONE * EXTRUDE_BOX }, Transform::IDENTITY);
+        let body = block.id.body();
+        doc.commit(doc.adding(vec![block]));
+        let top = (0..doc.face_count(body))
+            .filter_map(|f| Some((doc.face_ref(body, f)?, doc.face_frame(body, f)?)))
+            .find(|(_, frame)| frame.rotation.rotate(Vec3::Z).z > 0.5);
+        let Some((face, fallback)) = top else {
+            self.phase = Phase::Failed("the box has no top face");
+            return event_loop.exit();
+        };
+        let mut sketch = Sketch::new();
+        let _ = sketch.add_circle(Sketch::ORIGIN, EXTRUDE_RADIUS);
+        let plane = SketchPlane::OnFace { face, fallback };
+        let feature = doc.new_feature(FeatureKind::Sketch(SketchFeature { plane, sketch, references: Default::default() }));
+        let id = feature.id;
+        doc.commit(doc.adding(vec![feature]));
+        let regions: Vec<Selected> = doc.regions(id).iter().map(|r| Selected::Region(id, r.name.clone())).collect();
+        app.replace_document(doc);
+        app.selection.replace(regions);
+        app.run(event_loop, Action::Extrude);
+        self.phase = Phase::Extrude { body, step: 0, generation: 0, next: now };
+    }
+
     /// Runs the hole drag's state that is due.
     fn hole_step(
         &mut self,
@@ -605,10 +676,7 @@ impl Bench {
                 app.adjust_last_op(Field::Diameter, ValueChange::Commit(shown));
                 match mesh {
                     false => self.start_hole(app, now, true),
-                    true => {
-                        self.phase = Phase::Done;
-                        event_loop.exit();
-                    }
+                    true => self.phase = Phase::ExtrudeSettle { until: now + SETTLE },
                 }
                 return;
             }
@@ -695,6 +763,12 @@ impl Bench {
                 };
                 if let Some((state, next)) = state {
                     self.phase = Phase::Hole { mesh, state, next };
+                }
+            }
+            Phase::Extrude { body, step, generation, next } if flags.contains(RedrawFlags::GEOMETRY) => {
+                if let Some(shown) = app.derived.shown(body).filter(|shown| shown.generation != generation) {
+                    self.extrude_steps.push(ms(Instant::now() - shown.asked));
+                    self.phase = Phase::Extrude { body, step, generation: shown.generation, next };
                 }
             }
             Phase::Import { dropped } if flags.contains(RedrawFlags::GEOMETRY) => {
@@ -1176,6 +1250,21 @@ impl Bench {
                 "ms",
                 report::max(&self.hole_steps[1]),
                 Limit::AtMost(100.0),
+            ),
+            measure(
+                "extrude_drag_median_ms",
+                "extrude on a box: result age, median",
+                "ms",
+                report::median(&mut self.extrude_steps),
+                Limit::None,
+            )
+            .watched(0.5),
+            measure(
+                "extrude_drag_max_ms",
+                "extrude on a box: result age, max",
+                "ms",
+                report::max(&self.extrude_steps),
+                Limit::AtMost(16.0),
             ),
         ]
     }

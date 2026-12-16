@@ -22,14 +22,15 @@ use crate::{
     kernel::{Element, Surface, sweep::Origin},
     math::Vec3,
     render::{Display, OrbitCamera, Renderer, Unit},
-    sketch::{ConstraintId, Entity, EntityId, Placing, Sketch},
+    sketch::{Entity, EntityId, Placing, Sketch},
 };
 
 pub struct PullTool {
     /// The sketch feature, with the evaluated sketch the drag starts from.
     sketch: FeatureId,
     base: SketchFeature,
-    placing: Placing,
+    /// The dimension it drags.
+    pub placing: Placing,
     /// The name of the dimension.
     pub name: &'static str,
     /// The value the sketch took last, and the sketch with it.
@@ -92,11 +93,6 @@ impl PullTool {
             pointer: VirtualCursor::new(viewport, cursor),
             typed: Typed::default(),
         })
-    }
-
-    /// The dimension it drags.
-    pub fn constraint(&self) -> ConstraintId {
-        self.placing.constraint
     }
 
     /// Sets the value for the current input: typed, or as far as makes the

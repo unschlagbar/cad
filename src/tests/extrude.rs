@@ -511,7 +511,7 @@ fn pulling_a_side_drags_the_dimension_that_places_it_in_one_step() {
     let v = viewport();
     let middle = [v.offset.x as f64 + 600.0, v.offset.y as f64 + 400.0];
     let mut pull = PullTool::new(&doc, body, face, camera(ViewPreset::Front), v, middle).unwrap();
-    assert_eq!(pull.constraint(), dimension);
+    assert_eq!(pull.placing.constraint, dimension);
     assert!((pull.line.direction - Vec3::X).length() < 1e-12, "the side faces +X");
     pull.pointer.motion(30.0, 0.0, Keys::default());
     pull.update(Keys::default(), Unit::Mm, 1.0);
