@@ -523,8 +523,14 @@ impl App {
     }
 
     /// An edit in the last operation's panel: previews and the commit
-    /// change the step in place, a cancel restores it.
+    /// change the step in place, a cancel restores it. While a tool
+    /// previews its operation the step is not there yet, so an edit that
+    /// arrives then (typing in the panel the tool's start ended) changes
+    /// nothing.
     pub(super) fn adjust_last_op(&mut self, field: Field, change: ValueChange) {
+        if self.doc.previewing() {
+            return;
+        }
         let Some(op) = &self.panels.last_op else {
             return;
         };
