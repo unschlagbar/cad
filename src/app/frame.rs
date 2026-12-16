@@ -56,8 +56,21 @@ impl App {
                 tool.write_value(&mut self.tool_value, &self.display);
                 let [x, y] = tool.pointer.on_screen();
                 let guide = ToolGuide {
-                    pivot: tool.pivot,
-                    axes: [Some((tool.normal, None)), None],
+                    pivot: tool.line.pivot,
+                    axes: [Some((tool.line.direction, None)), None],
+                    cursor: Some(Vec2::new(x as f32, y as f32)),
+                    to_cursor: false,
+                    value: &self.tool_value,
+                };
+                (None, Some(guide))
+            }
+            Some(Modal::Pull { tool, .. }) => {
+                self.tool_value.clear();
+                tool.write_value(&mut self.tool_value, &self.display);
+                let [x, y] = tool.pointer.on_screen();
+                let guide = ToolGuide {
+                    pivot: tool.line.pivot,
+                    axes: [Some((tool.line.direction, None)), None],
                     cursor: Some(Vec2::new(x as f32, y as f32)),
                     to_cursor: false,
                     value: &self.tool_value,

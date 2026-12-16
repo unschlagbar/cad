@@ -12,6 +12,7 @@ use winit::{
 use super::{
     App,
     extrude::ExtrudeTool,
+    pull::PullTool,
     properties::LastOp,
     revolve::{AxisPick, RevolveTool},
     redraw::RedrawFlags,
@@ -62,6 +63,12 @@ pub enum Modal {
         tool: Box<ExtrudeTool>,
         grab: PointerGrab,
     },
+    /// `G` on a side of an extrude: the dimension that places its curve,
+    /// previewed in the document until it is confirmed or cancelled.
+    Pull {
+        tool: Box<PullTool>,
+        grab: PointerGrab,
+    },
     /// `Shift+R` without a selected line: a click on one is the axis.
     RevolveAxis(AxisPick),
     /// `Shift+R` on regions of a sketch around a line of it, previewed in
@@ -94,6 +101,7 @@ impl Modal {
             Self::BoxSelect { .. } => &[Context::BoxSelect, Context::Global],
             Self::Transform { .. } => &[Context::Transform],
             Self::Extrude { .. } => &[Context::Extrude],
+            Self::Pull { .. } => &[Context::Pull],
             Self::RevolveAxis(_) | Self::Revolve { .. } => &[Context::Revolve],
         }
     }
@@ -101,9 +109,11 @@ impl Modal {
     /// The pointer grab of a modal that reads raw motion.
     pub fn grab(&self) -> Option<&PointerGrab> {
         match self {
-            Self::Camera { grab, .. } | Self::Transform { grab, .. } | Self::Extrude { grab, .. } | Self::Revolve { grab, .. } => {
-                Some(grab)
-            }
+            Self::Camera { grab, .. }
+            | Self::Transform { grab, .. }
+            | Self::Extrude { grab, .. }
+            | Self::Pull { grab, .. }
+            | Self::Revolve { grab, .. } => Some(grab),
             Self::BoxSelect { .. } | Self::RevolveAxis(_) => None,
         }
     }
@@ -113,6 +123,7 @@ impl Modal {
         match self {
             Self::Transform { tool, .. } => Some(&mut tool.typed),
             Self::Extrude { tool, .. } => Some(&mut tool.typed),
+            Self::Pull { tool, .. } => Some(&mut tool.typed),
             Self::Revolve { tool, .. } => Some(&mut tool.typed),
             Self::Camera { .. } | Self::BoxSelect { .. } | Self::RevolveAxis(_) => None,
         }
@@ -209,7 +220,7 @@ impl App {
                     self.end_modal(event_loop, true);
                 }
             }
-            Some(Modal::Extrude { .. } | Modal::Revolve { .. }) => {
+            Some(Modal::Extrude { .. } | Modal::Pull { .. } | Modal::Revolve { .. }) => {
                 if pressed(MouseButton::Left, ElementState::Pressed) {
                     self.end_modal(event_loop, false);
                 } else if pressed(MouseButton::Right, ElementState::Pressed) {
@@ -242,6 +253,7 @@ impl App {
             }
             Some(Modal::Transform { .. }) => self.move_transform(dx, dy),
             Some(Modal::Extrude { .. }) => self.move_extrude(dx, dy),
+            Some(Modal::Pull { .. }) => self.move_pull(dx, dy),
             Some(Modal::Revolve { .. }) => self.move_revolve(dx, dy),
             _ if self.ui_grab.is_some() => {
                 self.ui.pointer_motion(dx, dy);
@@ -294,6 +306,7 @@ impl App {
                 }
             }
             Modal::Extrude { tool, .. } => self.end_extrude(&tool, cancel),
+            Modal::Pull { tool, .. } => self.end_pull(&tool, cancel),
             Modal::RevolveAxis(_) => self.redraw.mark(RedrawFlags::OVERLAY),
             Modal::Revolve { tool, .. } => self.end_revolve(&tool, cancel),
         }
@@ -331,6 +344,7 @@ impl App {
         match self.modal {
             Some(Modal::Transform { .. }) => self.update_transform(),
             Some(Modal::Extrude { .. }) => self.update_extrude(),
+            Some(Modal::Pull { .. }) => self.update_pull(),
             Some(Modal::Revolve { .. }) => self.update_revolve(),
             _ => {}
         }

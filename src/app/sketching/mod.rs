@@ -399,7 +399,7 @@ impl App {
 
 /// Why the sketch did not take a constraint, naming the constraints it
 /// follows from or contradicts.
-fn refusal(sketch: &Sketch, what: &str, refused: &Refused) -> String {
+pub(super) fn refusal(sketch: &Sketch, what: &str, refused: &Refused) -> String {
     let names = |ids: &[ConstraintId]| {
         let names: Vec<&str> = ids.iter().filter_map(|&id| sketch.constraint(id)).map(Constraint::name).collect();
         names.join(", ")

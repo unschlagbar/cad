@@ -10,6 +10,7 @@ use iron_oxide::ui::Ui;
 
 use super::{
     extrude::ExtrudeTool,
+    pull::PullTool,
     revolve::RevolveTool,
     modal::{CameraDrag, Modal},
     sketching::SketchMode,
@@ -87,6 +88,7 @@ impl StatusLine {
             }
             Some(Modal::Transform { tool, .. }) => transforming(t, tool, display),
             Some(Modal::Extrude { tool, .. }) => extruding(t, tool, display),
+            Some(Modal::Pull { tool, .. }) => pulling(t, tool, display),
             Some(Modal::RevolveAxis(pick)) => match pick.hovered {
                 Some(_) => write!(t, "Revolve{SEPARATOR}Click to turn around this line{SEPARATOR}Esc cancel"),
                 None => write!(t, "Revolve{SEPARATOR}Click a line of the sketch as the axis{SEPARATOR}Esc cancel"),
@@ -190,6 +192,15 @@ fn extruding(t: &mut String, tool: &ExtrudeTool, display: &Display) -> std::fmt:
         t,
         "{SEPARATOR}N new{SEPARATOR}J join{SEPARATOR}X cut{SEPARATOR}I intersect{SEPARATOR}S symmetric{SEPARATOR}T through{SEPARATOR}Type a value{SEPARATOR}Ctrl snap{SEPARATOR}Shift fine{SEPARATOR}Enter confirm{SEPARATOR}Esc cancel"
     )
+}
+
+fn pulling(t: &mut String, tool: &PullTool, display: &Display) -> std::fmt::Result {
+    write!(t, "Push and pull{SEPARATOR}{} ", tool.name)?;
+    tool.write_value(t, display);
+    if let Some(error) = &tool.error {
+        write!(t, "{SEPARATOR}{error}")?;
+    }
+    write!(t, "{SEPARATOR}Type a value{SEPARATOR}Ctrl snap{SEPARATOR}Shift fine{SEPARATOR}Enter confirm{SEPARATOR}Esc cancel")
 }
 
 fn revolving(t: &mut String, tool: &RevolveTool, display: &Display) -> std::fmt::Result {

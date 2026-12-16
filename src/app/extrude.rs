@@ -17,29 +17,14 @@ use super::{
     properties::LastOp,
     redraw::RedrawFlags,
     sweep::{Sweep, SweepOp},
-    tool_input::{Keys, Typed, VirtualCursor, length_step, snap},
+    tool_input::{AlongLine, Keys, Typed, VirtualCursor, snap},
 };
 use crate::{
-    doc::{Combine, Command, Document, Extrude, FaceKey, FeatureId, FeatureKind, Selected},
-    kernel::{Element, region::RegionName, sweep::Origin},
-    math::{Vec3, ray_plane},
+    doc::{Combine, Command, Document, Extrude, FeatureId, FeatureKind},
+    kernel::{region::RegionName, sweep::Origin},
+    math::Vec3,
     render::{Display, OrbitCamera, Renderer, Unit},
 };
-
-/// Where the view looks along the normal closer than this, the pointer's
-/// vertical motion drags the distance: the sine of 10°.
-const ALONG_VIEW: f64 = 0.17;
-
-/// How the pointer becomes a distance, decided when the tool starts.
-#[derive(Clone, Copy, Debug)]
-enum Reading {
-    /// Where the ray meets the plane through the normal with this normal,
-    /// the one that faces the view most.
-    Plane(Vec3),
-    /// The view looks along the normal: millimetres per pixel of upward
-    /// motion, negative where the normal points away from the viewer.
-    Vertical(f64),
-}
 
 /// An extrude's values, what its feature and its step are made of: the
 /// running tool's, and the adjust panel's once it is committed.
@@ -151,12 +136,9 @@ pub struct ExtrudeTool {
     /// follows the pointer.
     from: f64,
     per_drag: f64,
-    /// On the sketch's plane, in the middle of the regions.
-    pub pivot: Vec3,
-    pub normal: Vec3,
-    camera: OrbitCamera,
-    viewport: Rect2D,
-    reading: Reading,
+    /// Along the sketch's normal, through the middle of the regions on the
+    /// sketch's plane, or on the cap.
+    pub line: AlongLine,
     pub pointer: VirtualCursor,
     pub typed: Typed,
 }
@@ -218,25 +200,12 @@ impl ExtrudeTool {
         let [x, y] = values.sweep.middle(doc)?;
         let pivot = frame.matrix().transform_point(Vec3::new(x, y, height));
         let normal = frame.rotation.rotate(Vec3::Z);
-        let forward = camera.forward();
-        let side = forward - normal * forward.dot(normal);
-        let reading = match side.length() < ALONG_VIEW {
-            true => {
-                let per_pixel = camera.world_per_pixel(viewport.extent.height, pivot);
-                Reading::Vertical(if normal.dot(forward) < 0.0 { per_pixel } else { -per_pixel })
-            }
-            false => Reading::Plane(side),
-        };
         Some(Self {
             from: values.distance,
             values,
             op_follows,
             per_drag,
-            pivot,
-            normal,
-            camera,
-            viewport,
-            reading,
+            line: AlongLine::new(pivot, normal, camera, viewport),
             pointer: VirtualCursor::new(viewport, cursor),
             typed: Typed::default(),
         })
@@ -256,9 +225,9 @@ impl ExtrudeTool {
         let distance = match self.typed.value() {
             Some(typed) => unit.to_mm(typed),
             None => {
-                let dragged = self.from + self.per_drag * self.dragged();
+                let dragged = self.from + self.per_drag * self.line.dragged(&self.pointer);
                 match keys.snap {
-                    true => snap(dragged, length_step(&self.camera, self.viewport, self.pivot, unit, scale, keys.fine)),
+                    true => snap(dragged, self.line.step(unit, scale, keys.fine)),
                     false => dragged,
                 }
             }
@@ -268,23 +237,6 @@ impl ExtrudeTool {
         if self.op_follows {
             let into = values.distance < 0.0 && !values.symmetric;
             values.sweep.op = if into { SweepOp::Cut } else { SweepOp::Join };
-        }
-    }
-
-    /// The distance the pointer dragged since the start, along the normal.
-    fn dragged(&self) -> f64 {
-        match self.reading {
-            Reading::Plane(facing) => {
-                let on_plane = |pixel| {
-                    let (origin, direction) = self.camera.ray(self.viewport, pixel)?;
-                    ray_plane(origin, direction, self.pivot, facing)
-                };
-                match (on_plane(self.pointer.start), on_plane(self.pointer.now)) {
-                    (Some(from), Some(to)) => (to - from).dot(self.normal),
-                    _ => 0.0,
-                }
-            }
-            Reading::Vertical(per_pixel) => (self.pointer.start[1] - self.pointer.now[1]) * per_pixel,
         }
     }
 
@@ -322,35 +274,7 @@ impl App {
         self.run_extrude(event_loop, tool);
     }
 
-    /// `G` on a cap of an extrude: the extrude tool on it, or why not in
-    /// the status line.
-    pub(super) fn start_pull(&mut self, event_loop: &ActiveEventLoop, feature: FeatureId, cap: Origin) {
-        if self.view.finish() {
-            self.redraw.mark(RedrawFlags::CAMERA);
-        }
-        let Some(viewport) = self.renderer.as_ref().and_then(Renderer::viewport) else {
-            return;
-        };
-        let cursor = [self.cursor.x, self.cursor.y];
-        match ExtrudeTool::pulling(&self.doc, feature, cap, self.view.camera, viewport, cursor) {
-            Ok(tool) => self.run_extrude(event_loop, tool),
-            Err(why) => self.notice = Some(why.into()),
-        }
-    }
-
-    /// The cap of an extrude that is the whole selection, with its feature.
-    pub(super) fn selected_cap(&self) -> Option<(FeatureId, Origin)> {
-        let [Selected::Element(body, Element::Face(face))] = self.selection.items() else {
-            return None;
-        };
-        let face = self.doc.face_ref(*body, *face)?;
-        let FaceKey::Swept(cap @ (Origin::Start | Origin::End)) = face.face else {
-            return None;
-        };
-        matches!(self.doc.feature(face.feature)?.kind, FeatureKind::Extrude(_)).then_some((face.feature, cap))
-    }
-
-    fn run_extrude(&mut self, event_loop: &ActiveEventLoop, tool: ExtrudeTool) {
+    pub(super) fn run_extrude(&mut self, event_loop: &ActiveEventLoop, tool: ExtrudeTool) {
         self.ui.clear_hover();
         self.hover_viewport(None);
         let Some(window) = &self.window else { return };

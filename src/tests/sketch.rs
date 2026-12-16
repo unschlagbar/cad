@@ -655,3 +655,53 @@ fn an_end_joined_by_a_coincident_constraint_is_detached_by_dropping_it() {
     assert_eq!(sketch.detach(second, c), Some(c));
     assert!(sketch.constraints().all(|(_, c)| !matches!(c, Constraint::Coincident(..))));
 }
+
+/// The line of `sketch` whose points all have `x` (`vertical`) or `y` there.
+fn line_at(sketch: &Sketch, vertical: bool, at: f64) -> EntityId {
+    let axis = usize::from(!vertical);
+    (sketch.entities())
+        .find(|(_, e)| match **e {
+            Entity::Line { start, end } => [start, end].iter().all(|&p| (sketch.point(p).unwrap()[axis] - at).abs() < 1e-9),
+            _ => false,
+        })
+        .map(|(id, _)| id)
+        .unwrap()
+}
+
+#[test]
+fn a_rectangles_side_is_placed_by_the_dimension_with_an_end_on_it() {
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Free([10.0, 0.0]), Anchor::Free([50.0, 30.0])).unwrap();
+    let bottom = line_at(&sketch, false, 0.0);
+    let Entity::Line { start, end } = *sketch.entity(bottom).unwrap() else { unreachable!() };
+    let left_corner = if sketch.point(start).unwrap()[0] < 20.0 { start } else { end };
+    let length = sketch.constrain(Constraint::Length { line: bottom, value: 40.0 }).unwrap();
+    let offset = Constraint::AxisDistance { a: Sketch::ORIGIN, b: left_corner, vertical: false, value: 10.0 };
+    let offset = sketch.constrain(offset).unwrap();
+
+    let right = line_at(&sketch, true, 50.0);
+    let placing = sketch.placing(right, [50.0, 15.0], [1.0, 0.0]).unwrap();
+    assert_eq!((placing.constraint, placing.value), (length, 40.0), "the width, not the offset that moves it all");
+    assert!((placing.per_value - 1.0).abs() < 1e-6);
+    // Both have an end on the left side: the newer one places it.
+    let left = line_at(&sketch, true, 10.0);
+    let placing = sketch.placing(left, [10.0, 15.0], [-1.0, 0.0]).unwrap();
+    assert_eq!(placing.constraint, offset);
+    assert!((placing.per_value + 1.0).abs() < 1e-6, "a larger offset moves the left side in");
+}
+
+#[test]
+fn a_circle_is_placed_by_its_diameter_at_half_the_rate_and_a_free_line_by_nothing() {
+    let mut sketch = Sketch::new();
+    let circle = sketch.add_circle(Sketch::ORIGIN, 5.0).unwrap();
+    let diameter = sketch.constrain(Constraint::Diameter { curve: circle, value: 10.0 }).unwrap();
+    let out = sketch.placing(circle, [5.0, 0.0], [1.0, 0.0]).unwrap();
+    assert_eq!(out.constraint, diameter);
+    assert!((out.per_value - 0.5).abs() < 1e-6);
+    let into = sketch.placing(circle, [0.0, 5.0], [0.0, -1.0]).unwrap();
+    assert!((into.per_value + 0.5).abs() < 1e-6, "a hole's wall faces its centre");
+
+    let mut free = Sketch::new();
+    let (line, _) = free.draw_line(Anchor::Free([0.0, 3.0]), Anchor::Free([9.0, 3.0])).unwrap();
+    assert_eq!(free.placing(line, [4.0, 3.0], [0.0, 1.0]), None);
+}

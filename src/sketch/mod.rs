@@ -7,12 +7,14 @@ mod draw;
 mod dual;
 mod label;
 mod offer;
+mod placing;
 mod reference;
 mod solver;
 
 pub use draw::Anchor;
 pub use label::Measured;
 pub use offer::{ConstraintKind, Picked};
+pub use placing::Placing;
 pub use reference::Reference;
 
 use std::collections::{BTreeMap, BTreeSet};

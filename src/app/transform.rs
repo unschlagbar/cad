@@ -392,15 +392,15 @@ impl App {
     }
 
     /// `G`, `R` or `S`: switches a running transform to `tool`, else starts
-    /// it; `G` on an extrude's cap drags the cap instead.
+    /// it; `G` on a face of an extrude pushes or pulls it instead.
     pub(super) fn transform_key(&mut self, event_loop: &ActiveEventLoop, tool: Tool) {
         if let Some(Modal::Transform { tool: running, .. }) = &mut self.modal {
             running.set_tool(tool);
             self.update_transform();
         } else if tool == Tool::Move
-            && let Some((feature, cap)) = self.selected_cap()
+            && let Some((body, face, extrude, origin)) = self.selected_extrude_face()
         {
-            self.start_pull(event_loop, feature, cap);
+            self.start_pull(event_loop, body, face, extrude, origin);
         } else {
             self.start_transform(event_loop, tool, None);
         }

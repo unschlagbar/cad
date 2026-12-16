@@ -38,6 +38,7 @@ mod modal;
 mod modeling;
 mod project;
 pub(crate) mod properties;
+pub(crate) mod pull;
 mod redraw;
 mod selecting;
 pub(crate) mod shortcuts;

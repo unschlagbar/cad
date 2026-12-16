@@ -2,6 +2,7 @@ use pyronyx::vk::{Extent2D, Offset2D, Rect2D};
 
 use crate::app::extrude::ExtrudeTool;
 use crate::app::properties::LastOp;
+use crate::app::pull::PullTool;
 use crate::ui::Field;
 use crate::app::sweep::SweepOp;
 use crate::app::tool_input::Keys;
@@ -181,7 +182,7 @@ fn looking_along_the_normal_the_pointer_drags_up_toward_the_viewer() {
         let mut tool = tool(&mut doc, sketch, view);
         tool.pointer.motion(0.0, -50.0, Keys::default());
         tool.update(Keys::default(), Unit::Mm, 1.0);
-        let expected = 50.0 * camera(view).world_per_pixel(viewport().extent.height, tool.pivot);
+        let expected = 50.0 * camera(view).world_per_pixel(viewport().extent.height, tool.line.pivot);
         assert!((tool.values.distance - sign * expected).abs() < 1e-9, "{view:?}: {}", tool.values.distance);
     }
 }
@@ -192,7 +193,7 @@ fn ctrl_snaps_the_dragged_distance_to_the_move_step() {
     let mut tool = tool(&mut doc, sketch, ViewPreset::Front);
     tool.pointer.motion(0.0, -77.0, Keys::default());
     tool.update(Keys { snap: true, fine: false }, Unit::Mm, 1.0);
-    let step = crate::app::tool_input::length_step(&camera(ViewPreset::Front), viewport(), tool.pivot, Unit::Mm, 1.0, false);
+    let step = crate::app::tool_input::length_step(&camera(ViewPreset::Front), viewport(), tool.line.pivot, Unit::Mm, 1.0, false);
     assert!(tool.values.distance > 0.0);
     assert!((tool.values.distance / step - (tool.values.distance / step).round()).abs() < 1e-9);
 }
@@ -415,7 +416,7 @@ fn pulling_a_cap_moves_it_with_the_pointer_and_edits_the_extrude_in_one_step() {
     let (mut doc, id) = extruded(0.0, 5.0);
     let mut pull = pulling(&doc, id, Origin::End).unwrap();
     assert_eq!(pull.values.distance, 5.0);
-    assert!((pull.pivot.z - 5.0).abs() < 1e-12, "the tool reads at the cap");
+    assert!((pull.line.pivot.z - 5.0).abs() < 1e-12, "the tool reads at the cap");
     pull.pointer.motion(0.0, -50.0, Keys::default());
     pull.update(Keys::default(), Unit::Mm, 1.0);
     preview(&mut doc, &pull);
@@ -469,4 +470,79 @@ fn a_cap_on_the_sketch_and_an_extrude_through_its_target_are_not_pulled() {
     preview(&mut doc, &through);
     assert!(doc.commit(through.values.command()));
     assert!(pulling(&doc, through.values.sweep.id(), Origin::End).is_err());
+}
+
+/// A 4 by 2 rectangle from the origin with its width dimensioned, extruded
+/// 5 up as a new body: the document, the body, the sketch, the width's
+/// dimension and the face swept from the rectangle's side at `x`.
+fn dimensioned_block(x: f64) -> (Document, BodyId, FeatureId, crate::sketch::ConstraintId, u32) {
+    let mut sketch = Sketch::new();
+    sketch.draw_rectangle(Anchor::Point(Sketch::ORIGIN), Anchor::Free([4.0, 2.0])).unwrap();
+    let line_where = |sketch: &Sketch, test: &dyn Fn([f64; 2], [f64; 2]) -> bool| {
+        (sketch.entities())
+            .find_map(|(id, e)| match *e {
+                crate::sketch::Entity::Line { start, end } => test(sketch.point(start)?, sketch.point(end)?).then_some(id),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let bottom = line_where(&sketch, &|a, b| a[1] == 0.0 && b[1] == 0.0);
+    let width = sketch.constrain(crate::sketch::Constraint::Length { line: bottom, value: 4.0 }).unwrap();
+    let side = line_where(&sketch, &|a, b| a[0] == x && b[0] == x);
+    let mut doc = Document::default();
+    let id = add_sketch(&mut doc, SketchPlane::Placed(Transform::IDENTITY), sketch);
+    let regions = doc.regions(id).iter().map(|r| r.name.clone()).collect();
+    let extrude = doc.new_feature(FeatureKind::Extrude(Extrude { sketch: id, regions, from: 0.0, to: 5.0, op: Combine::New, through: false }));
+    let body = extrude.id.body();
+    assert!(doc.commit(doc.adding(vec![extrude])));
+    let face = (0..doc.face_count(body))
+        .find(|&f| doc.face_ref(body, f).is_some_and(|r| r.face == crate::doc::FaceKey::Swept(Origin::Side(side.0))))
+        .unwrap();
+    (doc, body, id, width, face)
+}
+
+fn width(doc: &Document, sketch: FeatureId, width: crate::sketch::ConstraintId) -> f64 {
+    doc.sketch(sketch).unwrap().constraint(width).unwrap().value().unwrap()
+}
+
+#[test]
+fn pulling_a_side_drags_the_dimension_that_places_it_in_one_step() {
+    let (mut doc, body, sketch, dimension, face) = dimensioned_block(4.0);
+    let v = viewport();
+    let middle = [v.offset.x as f64 + 600.0, v.offset.y as f64 + 400.0];
+    let mut pull = PullTool::new(&doc, body, face, camera(ViewPreset::Front), v, middle).unwrap();
+    assert_eq!(pull.constraint(), dimension);
+    assert!((pull.line.direction - Vec3::X).length() < 1e-12, "the side faces +X");
+    pull.pointer.motion(30.0, 0.0, Keys::default());
+    pull.update(Keys::default(), Unit::Mm, 1.0);
+    doc.preview(pull.command());
+    let moved = 30.0 * camera(ViewPreset::Front).world_per_pixel(v.extent.height, pull.line.pivot);
+    assert!((width(&doc, sketch, dimension) - (4.0 + moved)).abs() < 1e-6, "the side follows the pointer");
+    pull.typed.type_char('7');
+    pull.update(Keys::default(), Unit::Mm, 1.0);
+    doc.preview(pull.command());
+    assert!(doc.commit(pull.command()));
+    assert_eq!(width(&doc, sketch, dimension), 7.0);
+    assert!(doc.errors().is_empty());
+    assert!(doc.undo());
+    assert_eq!(width(&doc, sketch, dimension), 4.0, "one step");
+
+    // A value the sketch cannot take keeps the last one and says why.
+    let mut pull = PullTool::new(&doc, body, face, camera(ViewPreset::Front), v, middle).unwrap();
+    pull.typed.type_char('-');
+    pull.typed.type_char('2');
+    pull.update(Keys::default(), Unit::Mm, 1.0);
+    assert!(pull.error.is_some());
+    assert_eq!(pull.value, 4.0);
+}
+
+#[test]
+fn a_side_no_dimension_places_is_not_pulled() {
+    let (doc, id) = extruded(0.0, 5.0);
+    let body = id.body();
+    let side = (0..doc.face_count(body))
+        .find(|&f| matches!(doc.face_ref(body, f).map(|r| r.face), Some(crate::doc::FaceKey::Swept(Origin::Side(_)))))
+        .unwrap();
+    let v = viewport();
+    assert!(PullTool::new(&doc, body, side, camera(ViewPreset::Front), v, [900.0, 420.0]).is_err());
 }

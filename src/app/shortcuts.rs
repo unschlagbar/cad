@@ -27,6 +27,8 @@ pub enum Context {
     Transform,
     /// While the extrude runs, which reads held modifiers as a transform does.
     Extrude,
+    /// While a side of an extrude is pushed or pulled; as `Extrude`.
+    Pull,
     /// While the revolve runs, or its axis is picked; as `Extrude`.
     Revolve,
     /// While a sketch is edited and no modal runs; it replaces `Scene`.
@@ -308,6 +310,9 @@ impl Default for Shortcuts {
                 shortcuts.bind(Context::Revolve, Chord::plain(key), action);
             }
         }
+        for key in [KeyCode::Enter, KeyCode::NumpadEnter] {
+            shortcuts.bind(Context::Pull, Chord::plain(key), Action::ConfirmModal);
+        }
         for (key, tool) in tools {
             for context in [Context::Scene, Context::Transform] {
                 shortcuts.bind(context, Chord::plain(key), Action::Transform(tool));
@@ -370,7 +375,7 @@ impl Default for Shortcuts {
             modifiers: ModifiersState::SHIFT,
         };
         shortcuts.bind(Context::Sketch, shift_c, Action::ConstrainMenu);
-        for context in [Context::Camera, Context::BoxSelect, Context::Transform, Context::Extrude, Context::Revolve] {
+        for context in [Context::Camera, Context::BoxSelect, Context::Transform, Context::Extrude, Context::Pull, Context::Revolve] {
             shortcuts.bind(context, Chord::plain(KeyCode::Escape), Action::CancelModal);
         }
         shortcuts

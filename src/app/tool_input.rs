@@ -1,4 +1,4 @@
-//! What the modal tools (`G`, `R`, `S`, extrude, revolve) read their value
+//! What the modal tools (`G`, `R`, `S`, extrude, revolve, pull) read their value
 //! from: a virtual cursor summed from raw motion, its turn around a point on
 //! screen, a typed number, the modifier keys, and the snap steps of a length
 //! and an angle.
@@ -9,9 +9,13 @@ use iron_oxide::ui::parse_number;
 use pyronyx::vk::Rect2D;
 
 use crate::{
-    math::Vec3,
+    math::{Vec3, ray_plane},
     render::{OrbitCamera, Unit},
 };
+
+/// Where the view looks along a line closer than this, the pointer's
+/// vertical motion drags along it: the sine of 10°.
+const ALONG_VIEW: f64 = 0.17;
 
 /// The characters a value is typed with.
 pub const TYPED: &str = "0123456789.,-";
@@ -158,4 +162,64 @@ pub fn length_step(camera: &OrbitCamera, viewport: Rect2D, at: Vec3, unit: Unit,
     let length = camera.world_per_pixel(viewport.extent.height, at) * SNAP_PIXELS * scale as f64;
     let step = unit.to_mm(10f64.powf(unit.length(length).log10().ceil()));
     if fine { step * FINE } else { step }
+}
+
+/// A length dragged along a line through a point, read as decided when the
+/// tool starts: where the pointer meets the plane through the line that
+/// faces the view most, or, where the view looks along the line within 10°,
+/// from the pointer's vertical motion, up toward the viewer.
+#[derive(Clone, Copy, Debug)]
+pub struct AlongLine {
+    pub pivot: Vec3,
+    /// Unit.
+    pub direction: Vec3,
+    camera: OrbitCamera,
+    viewport: Rect2D,
+    reading: Reading,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Reading {
+    /// The normal of the plane through the line facing the view most.
+    Plane(Vec3),
+    /// Millimetres per pixel of upward motion, negative where the line
+    /// points away from the viewer.
+    Vertical(f64),
+}
+
+impl AlongLine {
+    pub fn new(pivot: Vec3, direction: Vec3, camera: OrbitCamera, viewport: Rect2D) -> Self {
+        let forward = camera.forward();
+        let side = forward - direction * forward.dot(direction);
+        let reading = match side.length() < ALONG_VIEW {
+            true => {
+                let per_pixel = camera.world_per_pixel(viewport.extent.height, pivot);
+                Reading::Vertical(if direction.dot(forward) < 0.0 { per_pixel } else { -per_pixel })
+            }
+            false => Reading::Plane(side),
+        };
+        Self { pivot, direction, camera, viewport, reading }
+    }
+
+    /// How far `pointer` dragged along the line since its start.
+    pub fn dragged(&self, pointer: &VirtualCursor) -> f64 {
+        match self.reading {
+            Reading::Plane(facing) => {
+                let on_plane = |pixel| {
+                    let (origin, direction) = self.camera.ray(self.viewport, pixel)?;
+                    ray_plane(origin, direction, self.pivot, facing)
+                };
+                match (on_plane(pointer.start), on_plane(pointer.now)) {
+                    (Some(from), Some(to)) => (to - from).dot(self.direction),
+                    _ => 0.0,
+                }
+            }
+            Reading::Vertical(per_pixel) => (pointer.start[1] - pointer.now[1]) * per_pixel,
+        }
+    }
+
+    /// The snap step of a length at the pivot (`length_step`).
+    pub fn step(&self, unit: Unit, scale: f32, fine: bool) -> f64 {
+        length_step(&self.camera, self.viewport, self.pivot, unit, scale, fine)
+    }
 }
