@@ -1,7 +1,7 @@
 //! The features a part is made of, in order: what the user edits. Bodies
 //! are what evaluating them gives (`doc/evaluate.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::{BodyId, Hole, ModelRef, Op, Solid, Source, op_name};
 use crate::kernel::region::RegionName;
@@ -54,6 +54,32 @@ impl Feature {
             FeatureKind::Revolve(_) => "Revolve".into(),
             FeatureKind::Boolean { op, .. } => op_name(*op).into(),
             FeatureKind::Hole { .. } => "Hole".into(),
+        }
+    }
+
+    /// What it is called in the feature list before its number: its kind,
+    /// a shape's name, an import's file name.
+    fn kind_name(&self) -> &str {
+        match &self.kind {
+            FeatureKind::Solid(solid) => solid.source.name(),
+            FeatureKind::Sketch(_) => "Sketch",
+            FeatureKind::Extrude(_) => "Extrude",
+            FeatureKind::Revolve(_) => "Revolve",
+            FeatureKind::Boolean { op, .. } => op_name(*op),
+            FeatureKind::Hole { .. } => "Hole",
+        }
+    }
+
+    /// The body its result goes into: the one it makes, else the one it
+    /// changes; none for a sketch.
+    pub fn result_body(&self) -> Option<BodyId> {
+        match &self.kind {
+            FeatureKind::Solid(_) => Some(self.id.body()),
+            FeatureKind::Sketch(_) => None,
+            FeatureKind::Extrude(Extrude { op, .. }) | FeatureKind::Revolve(Revolve { op, .. }) => {
+                Some(op.target().unwrap_or(self.id.body()))
+            }
+            FeatureKind::Boolean { target, .. } | FeatureKind::Hole { target, .. } => Some(*target),
         }
     }
 
@@ -215,4 +241,22 @@ pub struct Revolve {
     pub axis: EntityId,
     pub angle: f64,
     pub op: Combine,
+}
+
+/// The features' names in the feature list: each kind numbered in the order
+/// of the list ("Extrude 2"), an import by its file's name.
+pub fn list_names(features: &[Feature]) -> Vec<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    features
+        .iter()
+        .map(|feature| {
+            let kind = feature.kind_name();
+            if let FeatureKind::Solid(Solid { source: Source::Import(_), .. }) = feature.kind {
+                return kind.to_string();
+            }
+            let count = counts.entry(kind).or_default();
+            *count += 1;
+            format!("{kind} {count}")
+        })
+        .collect()
 }

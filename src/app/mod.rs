@@ -28,6 +28,7 @@ pub(crate) mod bench;
 pub(crate) mod commands;
 mod document;
 pub(crate) mod extrude;
+pub(crate) mod feature_list;
 pub(crate) mod files;
 mod frame;
 mod frame_stats;
@@ -196,6 +197,7 @@ impl App {
         let derived = Derived::new(move || {
             let _ = proxy.send_event(AppEvent::GeometryReady);
         });
+        ui::show_features(&mut ui, feature_list::feature_rows(&doc, &derived));
 
         Self {
             doc,

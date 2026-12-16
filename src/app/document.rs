@@ -44,6 +44,7 @@ impl App {
         self.refresh_sketch_snaps();
         crate::ui::show_history(&mut self.ui, &self.doc);
         self.update_derived(before);
+        self.show_features();
         if self.selection.retain(&self.doc, &self.derived) {
             self.redraw.mark(RedrawFlags::SELECTION);
         }
@@ -54,6 +55,7 @@ impl App {
     /// shows it.
     pub(super) fn document_previewed(&mut self, before: Mark) {
         self.update_derived(before);
+        self.show_features();
         self.redraw.mark(RedrawFlags::GEOMETRY | RedrawFlags::TRANSFORMS | RedrawFlags::OVERLAY);
     }
 
@@ -97,6 +99,7 @@ impl App {
         }
         self.selection.retain(&self.doc, &self.derived);
         self.refresh_sketch_snaps();
+        self.show_features();
         self.redraw.mark(RedrawFlags::GEOMETRY | RedrawFlags::SELECTION | RedrawFlags::OVERLAY);
     }
 

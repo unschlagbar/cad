@@ -217,6 +217,11 @@ impl Derived {
         })
     }
 
+    /// Whether top boolean `id`'s current recipe is being computed.
+    pub fn computing(&self, id: BodyId) -> bool {
+        self.bodies.get(&id).is_some_and(|entry| entry.waiting_since.is_some())
+    }
+
     /// Whether the current recipe of a body could not be computed.
     pub fn failed(&self) -> bool {
         self.bodies.values().any(|entry| entry.failed)

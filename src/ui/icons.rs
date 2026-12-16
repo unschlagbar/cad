@@ -37,6 +37,13 @@ pub const DETACH: &[IconStroke] = &[
     IconStroke::Dot { center: [0.35, -0.35], radius: 0.2 },
 ];
 
+/// A bar across with a grip on each end: the rollback marker.
+pub const ROLLBACK: &[IconStroke] = &[
+    IconStroke::Line([-1.0, 0.0], [1.0, 0.0]),
+    IconStroke::Line([-1.0, -0.4], [-1.0, 0.4]),
+    IconStroke::Line([1.0, -0.4], [1.0, 0.4]),
+];
+
 pub const HOUSE: char = '\u{e0f5}';
 pub const AXES: char = '\u{e2fe}';
 pub const BOX: char = '\u{e061}';

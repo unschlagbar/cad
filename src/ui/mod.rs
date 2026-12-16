@@ -6,7 +6,8 @@ use iron_oxide::{
     rect,
     ui::{
         Absolute, Align, Button, Canvas, CaptionAction, CaptionButton, Container, Dropdown,
-        ElementFlags, FlexAlign, FlexAxis, Layer, MenuEntry, ScrollAxes, ScrollPanel, Section,
+        ElementFlags, FlexAlign, FlexAxis, Layer, ListRow, ListView, MenuEntry, ScrollAxes,
+        ScrollPanel, Section,
         Segmented, Splitter, Text, TextInput, Toggle, Ui, UiElement, UiRef, UiUnit,
     },
 };
@@ -37,6 +38,8 @@ pub const OPEN: u16 = 14;
 pub const SAVE: u16 = 15;
 /// The command search.
 pub const SEARCH: u16 = 16;
+/// The feature list.
+pub const FEATURES: u16 = 17;
 /// The toolbar's buttons, by index from here (`Toolbar`).
 const TOOLBAR_BUTTONS: u16 = 500;
 /// The base messages of the field panels (`FieldPanel`).
@@ -110,6 +113,7 @@ const UNITS_CONTROL: &str = "units";
 const DECIMALS_CONTROL: &str = "decimals";
 const SPLIT: &str = "split";
 const HISTORY: &str = "history";
+const FEATURE_LIST: &str = "features";
 const PROPERTIES: &str = "properties";
 const ADJUST: &str = "adjust";
 
@@ -131,6 +135,7 @@ const ADJUST_MARGIN: f32 = 12.0;
 const PANEL_WIDTH: f32 = 280.0;
 const PANEL_MIN: f32 = 200.0;
 const HISTORY_HEIGHT: f32 = 140.0;
+const FEATURES_HEIGHT: f32 = 220.0;
 const TITLE_BAR_HEIGHT: f32 = 36.0;
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
@@ -313,6 +318,19 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
         )
     );
 
+    let features = node!(
+        Container {
+            width: UiUnit::FILL,
+            height: UiUnit::Px(FEATURES_HEIGHT),
+            color: FIELD,
+            border: [1; 4],
+            border_color: BORDER,
+            ..Default::default()
+        },
+        flags(ElementFlags::Transparent),
+        node!(ListView::new(FEATURES), name(FEATURE_LIST))
+    );
+
     let panel = node!(
         Container {
             width: UiUnit::FILL,
@@ -326,6 +344,7 @@ pub fn build(ui: &mut Ui, doc: &Document, display: &Display) {
                 padding: rect!(12),
                 ..Default::default()
             },
+            section("Features", vec![features]),
             section(
                 "Body",
                 vec![node!(
@@ -463,6 +482,13 @@ pub fn toggle_panel(ui: &mut Ui) {
 pub fn panel_shown(ui: &mut Ui) -> bool {
     ui.get_element_by_name(SPLIT)
         .is_some_and(|split| !Splitter::is_collapsed(split))
+}
+
+/// Shows `rows` in the feature list (`app/feature_list.rs`).
+pub fn show_features(ui: &mut Ui, rows: Vec<ListRow>) {
+    if let Some(list) = ui.get_element_by_name(FEATURE_LIST) {
+        ListView::replace_rows(ui, list, rows);
+    }
 }
 
 /// Lists the document's undo history, the newest step in view.
