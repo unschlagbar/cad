@@ -395,6 +395,7 @@ impl App {
             .map(|&action| ListRow {
                 label: name(action, sketching).into(),
                 detail: self.shortcuts.key(contexts, action),
+                ..Default::default()
             })
             .collect();
         self.commands.searched = actions;
